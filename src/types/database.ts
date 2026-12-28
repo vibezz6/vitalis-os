@@ -14,6 +14,77 @@ export type Database = {
   }
   public: {
     Tables: {
+      custom_exercises: {
+        Row: {
+          created_at: string
+          cue: string
+          default_reps: string
+          default_sets: number
+          equipment: string
+          id: string
+          name: string
+          primary_muscle: string
+          slug: string
+          user_id: string
+          weighted: boolean
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          cue?: string
+          default_reps?: string
+          default_sets?: number
+          equipment?: string
+          id?: string
+          name: string
+          primary_muscle: string
+          slug: string
+          user_id: string
+          weighted?: boolean
+        }
+        Update: {
+          created_at?: string
+          cue?: string
+          default_reps?: string
+          default_sets?: number
+          equipment?: string
+          id?: string
+          name?: string
+          primary_muscle?: string
+          slug?: string
+          user_id?: string
+          weighted?: boolean
+        }
+        Relationships: []
+      }
+      habit_logs: {
+        Row: {
+          completed: boolean
+          day_date: string
+          habit_key: string
+          id: string
+          logged_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          completed?: boolean
+          day_date?: string
+          habit_key: string
+          id?: string
+          logged_at?: string
+          user_id: string
+        }
+        Update: {
+          completed?: boolean
+          day_date?: string
+          habit_key?: string
+          id?: string
+          logged_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       hydration_logs: {
         Row: {
           amount_ml: number
@@ -91,39 +162,91 @@ export type Database = {
         }
         Relationships: []
       }
+      personal_records: {
+        Row: {
+          achieved_at: string
+          best_est_1rm: number
+          best_set_volume: number
+          exercise_name: string
+          exercise_slug: string
+          id: string
+          max_reps: number
+          max_weight_lb: number
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          achieved_at?: string
+          best_est_1rm?: number
+          best_set_volume?: number
+          exercise_name: string
+          exercise_slug: string
+          id?: string
+          max_reps?: number
+          max_weight_lb?: number
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          achieved_at?: string
+          best_est_1rm?: number
+          best_set_volume?: number
+          exercise_name?: string
+          exercise_slug?: string
+          id?: string
+          max_reps?: number
+          max_weight_lb?: number
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       profiles: {
         Row: {
+          audio_chime_enabled: boolean
           created_at: string
           daily_water_goal_ml: number
           demo_mode: boolean
           display_name: string
           height_in: number | null
           id: string
+          manifesto: string
           max_hr: number
+          rest_target_pct: number
           updated_at: string
+          voice_coach_enabled: boolean
           weight_lb: number | null
         }
         ComputedFields: never
         Insert: {
+          audio_chime_enabled?: boolean
           created_at?: string
           daily_water_goal_ml?: number
           demo_mode?: boolean
           display_name?: string
           height_in?: number | null
           id: string
+          manifesto?: string
           max_hr?: number
+          rest_target_pct?: number
           updated_at?: string
+          voice_coach_enabled?: boolean
           weight_lb?: number | null
         }
         Update: {
+          audio_chime_enabled?: boolean
           created_at?: string
           daily_water_goal_ml?: number
           demo_mode?: boolean
           display_name?: string
           height_in?: number | null
           id?: string
+          manifesto?: string
           max_hr?: number
+          rest_target_pct?: number
           updated_at?: string
+          voice_coach_enabled?: boolean
           weight_lb?: number | null
         }
         Relationships: []
@@ -352,8 +475,12 @@ export type Database = {
           exercise_name: string
           exercise_slug: string
           id: string
+          is_pr: boolean
           muscle_group: string
+          peak_hr: number | null
+          recovery_hr: number | null
           reps: number
+          rest_seconds: number | null
           rpe: number | null
           session_id: string
           set_number: number
@@ -367,8 +494,12 @@ export type Database = {
           exercise_name: string
           exercise_slug: string
           id?: string
+          is_pr?: boolean
           muscle_group: string
+          peak_hr?: number | null
+          recovery_hr?: number | null
           reps: number
+          rest_seconds?: number | null
           rpe?: number | null
           session_id: string
           set_number: number
@@ -381,8 +512,12 @@ export type Database = {
           exercise_name?: string
           exercise_slug?: string
           id?: string
+          is_pr?: boolean
           muscle_group?: string
+          peak_hr?: number | null
+          recovery_hr?: number | null
           reps?: number
+          rest_seconds?: number | null
           rpe?: number | null
           session_id?: string
           set_number?: number
@@ -398,6 +533,40 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      workout_templates: {
+        Row: {
+          created_at: string
+          description: string | null
+          exercises: NonNullable<Json>
+          focus: string | null
+          id: string
+          name: string
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          description?: string | null
+          exercises?: NonNullable<Json>
+          focus?: string | null
+          id?: string
+          name: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          description?: string | null
+          exercises?: NonNullable<Json>
+          focus?: string | null
+          id?: string
+          name?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
       }
     }
     Views: {

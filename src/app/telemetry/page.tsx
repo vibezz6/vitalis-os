@@ -1,11 +1,11 @@
 'use client';
 
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useMemo, useState } from 'react';
 import { HudShell } from '@/components/HudShell';
 import { useVitalis } from '@/components/VitalisProvider';
 import { getRecoveryZone } from '@/lib/gym/catalog';
 import type { Json } from '@/types/database';
-import type { WhoopDailyMetric, WhoopWorkout } from '@/types/vitalis';
+import type { PersonalRecord, Profile, WhoopDailyMetric, WhoopWorkout } from '@/types/vitalis';
 
 const ZONE_FILL = {
   green: '#34d399',
@@ -273,26 +273,75 @@ function ZoneBar({ workout }: { workout: WhoopWorkout }) {
   );
 }
 
-export default function TelemetryPage() {
-  const { data, loading, error, refresh, syncWhoop, syncingWhoop, whoopNotice } = useVitalis();
-  const days = useMemo(() => chronological(data?.historyMetrics ?? []), [data?.historyMetrics]);
+function formatPrDate(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value.slice(0, 10);
+  return date.toLocaleDateString();
+}
 
-  const [displayName, setDisplayName] = useState('');
-  const [waterGoal, setWaterGoal] = useState('3000');
-  const [maxHr, setMaxHr] = useState('195');
-  const [weightLb, setWeightLb] = useState('');
-  const [demoMode, setDemoMode] = useState(false);
+function PersonalRecordsTable({ records }: { records: PersonalRecord[] }) {
+  return (
+    <section className="rounded-2xl border border-white/10 bg-white/[0.035] p-4">
+      <h2 className="text-lg font-semibold text-white">Personal Records · Hall of Fame</h2>
+      <div className="mt-4 overflow-x-auto">
+        <table className="min-w-full text-left text-sm">
+          <thead className="font-mono text-[10px] uppercase tracking-[0.16em] text-slate-500">
+            <tr>
+              <th className="px-3 py-2 font-medium">Exercise</th>
+              <th className="px-3 py-2 font-medium">Max Weight</th>
+              <th className="px-3 py-2 font-medium">Max Reps</th>
+              <th className="px-3 py-2 font-medium">Est. 1RM</th>
+              <th className="px-3 py-2 font-medium">Best Set Volume</th>
+              <th className="px-3 py-2 font-medium">Date</th>
+            </tr>
+          </thead>
+          <tbody>
+            {records.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="px-3 py-4 text-slate-500">
+                  No personal records logged yet. Chase a PR in Room Gym.
+                </td>
+              </tr>
+            ) : (
+              records.map((record) => (
+                <tr key={record.id} className="border-t border-white/5">
+                  <td className="px-3 py-2 text-slate-100">{record.exercise_name}</td>
+                  <td className="px-3 py-2 font-mono text-slate-200">{record.max_weight_lb} lb</td>
+                  <td className="px-3 py-2 font-mono text-slate-200">{record.max_reps}</td>
+                  <td className="px-3 py-2 font-mono text-emerald-200">{record.best_est_1rm}</td>
+                  <td className="px-3 py-2 font-mono text-cyan-200">{record.best_set_volume}</td>
+                  <td className="px-3 py-2 font-mono text-slate-400">{formatPrDate(record.achieved_at)}</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+function ProfileCalibrationForm({
+  profile,
+  onSaved,
+}: {
+  profile: Profile;
+  onSaved: () => Promise<void>;
+}) {
+  const [displayName, setDisplayName] = useState(profile.display_name);
+  const [waterGoal, setWaterGoal] = useState(String(profile.daily_water_goal_ml));
+  const [maxHr, setMaxHr] = useState(String(profile.max_hr));
+  const [weightLb, setWeightLb] = useState(profile.weight_lb == null ? '' : String(profile.weight_lb));
+  const [demoMode, setDemoMode] = useState(profile.demo_mode);
+  const [restTargetPct, setRestTargetPct] = useState(profile.rest_target_pct);
+  const [voiceCoachEnabled, setVoiceCoachEnabled] = useState(profile.voice_coach_enabled);
+  const [audioChimeEnabled, setAudioChimeEnabled] = useState(profile.audio_chime_enabled);
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!data) return;
-    setDisplayName(data.profile.display_name);
-    setWaterGoal(String(data.profile.daily_water_goal_ml));
-    setMaxHr(String(data.profile.max_hr));
-    setWeightLb(data.profile.weight_lb == null ? '' : String(data.profile.weight_lb));
-    setDemoMode(data.profile.demo_mode);
-  }, [data]);
+  const parsedMaxHr = Number(maxHr);
+  const safeMaxHr = Number.isInteger(parsedMaxHr) && parsedMaxHr >= 120 && parsedMaxHr <= 230 ? parsedMaxHr : profile.max_hr;
+  const targetRecoveryBpm = Math.round((safeMaxHr * restTargetPct) / 100);
 
   async function handleProfileSave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -300,16 +349,19 @@ export default function TelemetryPage() {
     setSaveMessage(null);
     try {
       const parsedWater = Number(waterGoal);
-      const parsedMaxHr = Number(maxHr);
+      const nextMaxHr = Number(maxHr);
       const parsedWeight = weightLb.trim() === '' ? null : Number(weightLb);
       if (!Number.isInteger(parsedWater) || parsedWater < 1000 || parsedWater > 10000) {
         throw new Error('Daily water goal must be between 1000 and 10000 ml.');
       }
-      if (!Number.isInteger(parsedMaxHr) || parsedMaxHr < 120 || parsedMaxHr > 230) {
+      if (!Number.isInteger(nextMaxHr) || nextMaxHr < 120 || nextMaxHr > 230) {
         throw new Error('Max heart rate must be between 120 and 230.');
       }
       if (parsedWeight != null && (!Number.isFinite(parsedWeight) || parsedWeight < 50 || parsedWeight > 600)) {
         throw new Error('Weight must be between 50 and 600 lb.');
+      }
+      if (!Number.isInteger(restTargetPct) || restTargetPct < 50 || restTargetPct > 85) {
+        throw new Error('Rest target must be between 50% and 85% of max heart rate.');
       }
 
       const res = await fetch('/api/profile', {
@@ -318,16 +370,19 @@ export default function TelemetryPage() {
         body: JSON.stringify({
           display_name: displayName.trim(),
           daily_water_goal_ml: parsedWater,
-          max_hr: parsedMaxHr,
+          max_hr: nextMaxHr,
           weight_lb: parsedWeight,
           demo_mode: demoMode,
+          rest_target_pct: restTargetPct,
+          voice_coach_enabled: voiceCoachEnabled,
+          audio_chime_enabled: audioChimeEnabled,
         }),
       });
       if (!res.ok) {
         const payload = (await res.json().catch(() => null)) as { error?: string } | null;
         throw new Error(payload?.error || 'Unable to save profile');
       }
-      await refresh();
+      await onSaved();
       setSaveMessage('Calibration saved.');
     } catch (err) {
       setSaveMessage(err instanceof Error ? err.message : 'Unable to save profile');
@@ -335,6 +390,142 @@ export default function TelemetryPage() {
       setSaving(false);
     }
   }
+
+  return (
+    <section className="rounded-2xl border border-white/10 bg-white/[0.035] p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <h2 className="text-lg font-semibold text-white">Profile & Biometric Calibration</h2>
+        <a
+          href="/api/export"
+          className="inline-flex h-10 items-center rounded-full border border-cyan-300/40 bg-cyan-400/10 px-4 text-xs font-medium text-cyan-100 hover:bg-cyan-400/20"
+        >
+          Download MalexOS JSON Backup
+        </a>
+      </div>
+      <form className="mt-4 grid gap-4 sm:grid-cols-2" onSubmit={(event) => void handleProfileSave(event)}>
+        <div>
+          <label htmlFor="display-name" className="mb-1 block text-xs text-slate-400">
+            Display name
+          </label>
+          <input
+            id="display-name"
+            required
+            maxLength={60}
+            value={displayName}
+            onChange={(event) => setDisplayName(event.target.value)}
+            className="h-11 w-full rounded-xl border border-white/10 bg-black/30 px-3 text-sm text-white outline-none focus:ring-2 focus:ring-cyan-300/40"
+          />
+        </div>
+        <div>
+          <label htmlFor="water-goal" className="mb-1 block text-xs text-slate-400">
+            Daily water goal (ml)
+          </label>
+          <input
+            id="water-goal"
+            inputMode="numeric"
+            required
+            value={waterGoal}
+            onChange={(event) => setWaterGoal(event.target.value)}
+            className="h-11 w-full rounded-xl border border-white/10 bg-black/30 px-3 text-sm text-white outline-none focus:ring-2 focus:ring-cyan-300/40"
+          />
+        </div>
+        <div>
+          <label htmlFor="max-hr" className="mb-1 block text-xs text-slate-400">
+            Max heart rate
+          </label>
+          <input
+            id="max-hr"
+            inputMode="numeric"
+            required
+            value={maxHr}
+            onChange={(event) => setMaxHr(event.target.value)}
+            className="h-11 w-full rounded-xl border border-white/10 bg-black/30 px-3 text-sm text-white outline-none focus:ring-2 focus:ring-cyan-300/40"
+          />
+        </div>
+        <div>
+          <label htmlFor="weight-lb" className="mb-1 block text-xs text-slate-400">
+            Weight (lb)
+          </label>
+          <input
+            id="weight-lb"
+            inputMode="decimal"
+            value={weightLb}
+            onChange={(event) => setWeightLb(event.target.value)}
+            className="h-11 w-full rounded-xl border border-white/10 bg-black/30 px-3 text-sm text-white outline-none focus:ring-2 focus:ring-cyan-300/40"
+          />
+        </div>
+        <div className="sm:col-span-2 rounded-2xl border border-rose-400/20 bg-rose-500/[0.05] p-4">
+          <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-rose-200/80">
+            Live Bluetooth Coach Settings
+          </p>
+          <label htmlFor="rest-target-pct" className="mt-3 mb-1 block text-xs text-slate-400">
+            Rest target · {restTargetPct}% Max HR
+          </label>
+          <input
+            id="rest-target-pct"
+            type="range"
+            min={50}
+            max={85}
+            step={1}
+            value={restTargetPct}
+            onChange={(event) => setRestTargetPct(Number(event.target.value))}
+            className="w-full accent-rose-300"
+          />
+          <p className="mt-2 font-mono text-sm text-rose-100">
+            Target Recovery BPM = {targetRecoveryBpm}
+          </p>
+          <label className="mt-4 flex items-center gap-3 text-sm text-slate-200">
+            <input
+              type="checkbox"
+              checked={voiceCoachEnabled}
+              onChange={(event) => setVoiceCoachEnabled(event.target.checked)}
+              className="h-4 w-4 rounded border-white/20 bg-black/40"
+            />
+            Voice coach enabled
+          </label>
+          <label className="mt-3 flex items-center gap-3 text-sm text-slate-200">
+            <input
+              type="checkbox"
+              checked={audioChimeEnabled}
+              onChange={(event) => setAudioChimeEnabled(event.target.checked)}
+              className="h-4 w-4 rounded border-white/20 bg-black/40"
+            />
+            Audio chime enabled
+          </label>
+        </div>
+        <div className="sm:col-span-2">
+          <label className="flex items-center gap-3 text-sm text-slate-200">
+            <input
+              type="checkbox"
+              checked={demoMode}
+              onChange={(event) => setDemoMode(event.target.checked)}
+              className="h-4 w-4 rounded border-white/20 bg-black/40"
+            />
+            Demo mode
+          </label>
+        </div>
+        <div className="sm:col-span-2">
+          <button
+            type="submit"
+            disabled={saving}
+            className="h-11 rounded-full bg-white px-5 text-sm font-semibold text-slate-950 hover:bg-slate-200 disabled:opacity-50"
+          >
+            {saving ? 'Saving…' : 'Save calibration'}
+          </button>
+          {saveMessage ? (
+            <p className="mt-2 text-sm text-slate-400" role="status">
+              {saveMessage}
+            </p>
+          ) : null}
+        </div>
+      </form>
+    </section>
+  );
+}
+
+export default function TelemetryPage() {
+  const { data, loading, error, refresh, syncWhoop, syncingWhoop, whoopNotice } = useVitalis();
+  const days = useMemo(() => chronological(data?.historyMetrics ?? []), [data?.historyMetrics]);
 
   return (
     <HudShell>
@@ -352,7 +543,7 @@ export default function TelemetryPage() {
             <div className="space-y-5">
               <header>
                 <p className="font-mono text-[11px] uppercase tracking-[0.28em] text-indigo-300/80">
-                  Vitalis // WHOOP Telemetry
+                  MalexOS // Telemetry, PR Vault & Calibration
                 </p>
                 <h1 className="mt-1 text-2xl font-semibold tracking-tight text-white sm:text-3xl">
                   Deep Calibration
@@ -496,87 +687,13 @@ export default function TelemetryPage() {
                 </ul>
               </section>
 
-              <section className="rounded-2xl border border-white/10 bg-white/[0.035] p-4">
-                <h2 className="text-lg font-semibold text-white">Profile & Biometric Calibration</h2>
-                <form className="mt-4 grid gap-4 sm:grid-cols-2" onSubmit={(event) => void handleProfileSave(event)}>
-                  <div>
-                    <label htmlFor="display-name" className="mb-1 block text-xs text-slate-400">
-                      Display name
-                    </label>
-                    <input
-                      id="display-name"
-                      required
-                      maxLength={60}
-                      value={displayName}
-                      onChange={(event) => setDisplayName(event.target.value)}
-                      className="h-11 w-full rounded-xl border border-white/10 bg-black/30 px-3 text-sm text-white outline-none focus:ring-2 focus:ring-cyan-300/40"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="water-goal" className="mb-1 block text-xs text-slate-400">
-                      Daily water goal (ml)
-                    </label>
-                    <input
-                      id="water-goal"
-                      inputMode="numeric"
-                      required
-                      value={waterGoal}
-                      onChange={(event) => setWaterGoal(event.target.value)}
-                      className="h-11 w-full rounded-xl border border-white/10 bg-black/30 px-3 text-sm text-white outline-none focus:ring-2 focus:ring-cyan-300/40"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="max-hr" className="mb-1 block text-xs text-slate-400">
-                      Max heart rate
-                    </label>
-                    <input
-                      id="max-hr"
-                      inputMode="numeric"
-                      required
-                      value={maxHr}
-                      onChange={(event) => setMaxHr(event.target.value)}
-                      className="h-11 w-full rounded-xl border border-white/10 bg-black/30 px-3 text-sm text-white outline-none focus:ring-2 focus:ring-cyan-300/40"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="weight-lb" className="mb-1 block text-xs text-slate-400">
-                      Weight (lb)
-                    </label>
-                    <input
-                      id="weight-lb"
-                      inputMode="decimal"
-                      value={weightLb}
-                      onChange={(event) => setWeightLb(event.target.value)}
-                      className="h-11 w-full rounded-xl border border-white/10 bg-black/30 px-3 text-sm text-white outline-none focus:ring-2 focus:ring-cyan-300/40"
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="flex items-center gap-3 text-sm text-slate-200">
-                      <input
-                        type="checkbox"
-                        checked={demoMode}
-                        onChange={(event) => setDemoMode(event.target.checked)}
-                        className="h-4 w-4 rounded border-white/20 bg-black/40"
-                      />
-                      Demo mode
-                    </label>
-                  </div>
-                  <div className="sm:col-span-2">
-                    <button
-                      type="submit"
-                      disabled={saving}
-                      className="h-11 rounded-full bg-white px-5 text-sm font-semibold text-slate-950 hover:bg-slate-200 disabled:opacity-50"
-                    >
-                      {saving ? 'Saving…' : 'Save calibration'}
-                    </button>
-                    {saveMessage ? (
-                      <p className="mt-2 text-sm text-slate-400" role="status">
-                        {saveMessage}
-                      </p>
-                    ) : null}
-                  </div>
-                </form>
-              </section>
+              <PersonalRecordsTable records={data.personalRecords} />
+
+              <ProfileCalibrationForm
+                key={data.profile.updated_at}
+                profile={data.profile}
+                onSaved={refresh}
+              />
             </div>
           )}
       </div>

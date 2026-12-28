@@ -3,10 +3,10 @@ import Link from 'next/link';
 export default function PrivacyPage() {
   return (
     <main className="mx-auto flex min-h-full w-full max-w-3xl flex-1 flex-col px-4 py-10">
-      <p className="font-mono text-[11px] tracking-[0.32em] text-cyan-200">VITALIS // PRIVACY</p>
+      <p className="font-mono text-[11px] tracking-[0.32em] text-cyan-200">MALEX // OS</p>
       <h1 className="mt-2 text-3xl font-semibold text-white">Privacy Policy</h1>
       <p className="mt-3 text-sm leading-6 text-slate-400">
-        Vitalis HUD is an open-source, self-hosted personal biometric dashboard. This page explains how
+        MalexOS is an open-source, self-hosted personal biometric operating system. This page explains how
         WHOOP and related biometric data are handled on a private instance.
       </p>
 
@@ -14,7 +14,7 @@ export default function PrivacyPage() {
         <div>
           <h2 className="text-lg font-medium text-white">Who this dashboard serves</h2>
           <p className="mt-2">
-            Each Vitalis HUD deployment is intended for a single owner. The application is not a
+            Each MalexOS deployment is intended for a single owner. The application is not a
             multi-tenant consumer service, and it does not operate a shared analytics platform.
           </p>
         </div>
@@ -33,7 +33,7 @@ export default function PrivacyPage() {
           <p className="mt-2">
             Biometric data is never sold, rented, or shared with third parties for advertising,
             profiling, or resale. WHOOP is contacted only to authorize access and sync the owner&apos;s
-            own metrics into this private dashboard.
+            own metrics into this private Bio-OS.
           </p>
         </div>
 
@@ -41,7 +41,7 @@ export default function PrivacyPage() {
           <h2 className="text-lg font-medium text-white">Live heart rate</h2>
           <p className="mt-2">
             Optional Web Bluetooth heart-rate streaming stays in the browser session on the owner&apos;s
-            device. Live BPM values are used to drive the HUD and are not published to a public feed.
+            device. Live BPM values are used to drive MalexOS and are not published to a public feed.
           </p>
         </div>
 
@@ -58,14 +58,14 @@ export default function PrivacyPage() {
           <h2 className="text-lg font-medium text-white">Contact</h2>
           <p className="mt-2">
             Privacy questions for a given deployment should be directed to the owner who hosts that
-            Vitalis HUD instance.
+            MalexOS instance.
           </p>
         </div>
       </section>
 
       <p className="mt-10">
         <Link href="/" className="text-cyan-300 underline-offset-4 hover:underline">
-          Back to Bio-HUD
+          Back to MalexOS
         </Link>
       </p>
     </main>

@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { FormEvent, useEffect, useId, useState } from 'react';
+import { FormEvent, useId, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 
 type AuthTab = 'signin' | 'claim';
@@ -10,6 +10,15 @@ type AuthTab = 'signin' | 'claim';
 interface SetupResponse {
   allowed?: boolean;
   error?: string;
+}
+
+function getInitialAuthError(): string | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('error') === 'unauthorized_account') {
+    return 'This MalexOS instance is locked to its owner account.';
+  }
+  return null;
 }
 
 export default function LoginPage() {
@@ -21,15 +30,8 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(() => getInitialAuthError());
   const [status, setStatus] = useState<string | null>(null);
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('error') === 'unauthorized_account') {
-      setError('This Vitalis HUD instance is locked to its owner account.');
-    }
-  }, []);
 
   const switchTab = (next: AuthTab) => {
     setTab(next);
@@ -97,10 +99,10 @@ export default function LoginPage() {
   return (
     <main className="flex min-h-full flex-1 items-center justify-center px-4 py-10">
       <section className="w-full max-w-md rounded-3xl border border-cyan-400/20 bg-[#070b14]/80 p-6 shadow-[0_0_60px_rgba(34,211,238,0.12)] backdrop-blur-xl">
-        <p className="font-mono text-[11px] tracking-[0.32em] text-cyan-200">VITALIS // BIO-LOCK</p>
-        <h1 className="mt-2 text-3xl font-semibold text-white">Access the Bio-HUD</h1>
+        <p className="font-mono text-[11px] tracking-[0.32em] text-cyan-200">MALEX // OS</p>
+        <h1 className="mt-2 text-3xl font-semibold text-white">Access MalexOS</h1>
         <p className="mt-2 text-sm text-slate-400">
-          Single-owner password lock for this self-hosted biometric dashboard.
+          Single-owner password lock for this self-hosted personal Bio-OS.
         </p>
 
         <div className="mt-6 grid grid-cols-2 gap-2" role="tablist" aria-label="Authentication mode">

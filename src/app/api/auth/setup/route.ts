@@ -16,7 +16,7 @@ export async function POST(request: Request) {
   const allowed = isAllowedOwnerEmail(parsed.data.email);
   if (!allowed) {
     return NextResponse.json(
-      { allowed: false, error: 'This Vitalis HUD instance is locked to its owner email.' },
+      { allowed: false, error: 'This MalexOS instance is locked to its owner email.' },
       { status: 403 },
     );
   }

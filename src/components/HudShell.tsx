@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useVitalis } from '@/components/VitalisProvider';
 import { createClient } from '@/lib/supabase/client';
 
@@ -10,7 +10,7 @@ const NAV_LINKS = [
   { href: '/', label: 'Bio-HUD' },
   { href: '/workouts', label: 'Room Gym' },
   { href: '/telemetry', label: 'Telemetry' },
-  { href: '/notes', label: 'Notes' },
+  { href: '/notes', label: 'Mind Vault' },
 ] as const;
 
 function isActivePath(pathname: string, href: string): boolean {
@@ -21,14 +21,10 @@ function isActivePath(pathname: string, href: string): boolean {
 export function HudShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { data, ble, connectBle, disconnectBle, syncWhoop, syncingWhoop, whoopNotice } = useVitalis();
+  const { data, ble, connectBle, disconnectBle, startBleSimulation, syncWhoop, syncingWhoop, whoopNotice } =
+    useVitalis();
   const [signingOut, setSigningOut] = useState(false);
   const [bleHintOpen, setBleHintOpen] = useState(false);
-  const [bleReady, setBleReady] = useState(false);
-
-  useEffect(() => {
-    setBleReady(true);
-  }, []);
 
   const bleLabel = useMemo(() => {
     if (ble.connecting) return 'LINKING…';
@@ -37,12 +33,12 @@ export function HudShell({ children }: { children: ReactNode }) {
     return 'GO LIVE HR';
   }, [ble.connected, ble.connecting, ble.liveBpm]);
 
-  const bleUnsupported = bleReady && !ble.supported;
+  const bleUnsupported = typeof window !== 'undefined' && !ble.supported;
   const bleHelp = bleUnsupported
-    ? 'Web Bluetooth is not supported in this browser. Open Vitalis HUD in Chrome or Edge on desktop or Android.'
+    ? 'Web Bluetooth is not supported in this browser. Open MalexOS in Chrome or Edge on desktop or Android.'
     : ble.error
       ? ble.error
-      : 'Enable Heart Rate Broadcast in the WHOOP app, then tap GO LIVE HR to stream live BPM.';
+      : 'Enable Heart Rate Broadcast in the WHOOP app, then tap GO LIVE HR to stream live BPM. Use Sim HR to preview the live coach anytime.';
 
   const handleSignOut = async () => {
     setSigningOut(true);
@@ -58,14 +54,28 @@ export function HudShell({ children }: { children: ReactNode }) {
     }
   };
 
+  const handleLiveHrClick = () => {
+    if (!ble.supported) {
+      setBleHintOpen(true);
+      return;
+    }
+    void connectBle();
+  };
+
   return (
     <div className="flex min-h-full flex-1 flex-col">
       <header className="sticky top-0 z-40 border-b border-cyan-400/15 bg-[#070b14]/75 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-3 px-4 py-3">
           <Link href="/" className="flex min-h-[48px] items-center gap-2 pr-2">
             <span className="vitalis-status-dot inline-block h-2.5 w-2.5 rounded-full bg-emerald-400" />
-            <span className="font-mono text-sm tracking-[0.22em] text-cyan-100">VITALIS // HUD</span>
+            <span className="font-mono text-sm tracking-[0.22em] text-cyan-100">MALEX // OS</span>
           </Link>
+
+          {data?.levelInfo ? (
+            <span className="hidden min-h-[36px] items-center rounded-full border border-emerald-400/30 bg-emerald-400/10 px-3 font-mono text-[11px] tracking-[0.16em] text-emerald-100 shadow-[0_0_18px_rgba(16,185,129,0.22)] sm:inline-flex">
+              LVL {data.levelInfo.level} · {data.levelInfo.rankTitle}
+            </span>
+          ) : null}
 
           <nav className="hidden flex-1 items-center gap-1 md:flex" aria-label="Primary">
             {NAV_LINKS.map((link) => {
@@ -109,25 +119,30 @@ export function HudShell({ children }: { children: ReactNode }) {
                   </button>
                 </div>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (bleUnsupported) {
-                      setBleHintOpen(true);
-                      return;
-                    }
-                    void connectBle();
-                  }}
-                  onFocus={() => setBleHintOpen(true)}
-                  onBlur={() => setBleHintOpen(false)}
-                  onMouseEnter={() => setBleHintOpen(true)}
-                  onMouseLeave={() => setBleHintOpen(false)}
-                  disabled={ble.connecting}
-                  className="min-h-[48px] rounded-full border border-rose-400/40 bg-rose-500/10 px-3 font-mono text-xs tracking-wide text-rose-100 hover:bg-rose-500/20 disabled:opacity-60"
-                  aria-describedby="ble-hr-help"
-                >
-                  {bleLabel}
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleLiveHrClick}
+                    onFocus={() => setBleHintOpen(true)}
+                    onBlur={() => setBleHintOpen(false)}
+                    onMouseEnter={() => setBleHintOpen(true)}
+                    onMouseLeave={() => setBleHintOpen(false)}
+                    disabled={ble.connecting}
+                    className="min-h-[48px] rounded-full border border-rose-400/40 bg-rose-500/10 px-3 font-mono text-xs tracking-wide text-rose-100 hover:bg-rose-500/20 disabled:opacity-60"
+                    aria-describedby="ble-hr-help"
+                  >
+                    {bleLabel}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      startBleSimulation();
+                    }}
+                    className="min-h-[48px] rounded-full border border-white/10 bg-white/[0.03] px-3 font-mono text-[11px] tracking-wide text-slate-300 hover:border-cyan-300/30 hover:bg-cyan-400/10 hover:text-cyan-100"
+                  >
+                    Sim HR
+                  </button>
+                </div>
               )}
               {bleHintOpen || ble.error ? (
                 <p

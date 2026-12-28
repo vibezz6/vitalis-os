@@ -5,8 +5,8 @@ import { FormEvent, useMemo, useState } from 'react';
 import { HudShell } from '@/components/HudShell';
 import { BodyHologram3D } from '@/components/BodyHologram3D';
 import { useVitalis } from '@/components/VitalisProvider';
-import { MUSCLE_LABELS, ROOM_GYM_EXERCISES, getRecoveryZone } from '@/lib/gym/catalog';
-import type { MuscleGroup, MuscleReadiness, RecoveryZone } from '@/types/vitalis';
+import { HABIT_DEFINITIONS, MUSCLE_LABELS, ROOM_GYM_EXERCISES, getRecoveryZone } from '@/lib/gym/catalog';
+import type { ActivityDayCell, MalexLevelInfo, MuscleGroup, MuscleReadiness, RecoveryZone } from '@/types/vitalis';
 
 const MUSCLE_ORDER: MuscleGroup[] = ['chest', 'back', 'shoulders', 'arms', 'core', 'legs'];
 const QUICK_MOODS = ['Locked In', 'Energized', 'Calm', 'Tired', 'Grateful'] as const;
@@ -110,6 +110,81 @@ function Sparkline({ values }: { values: number[] }) {
   );
 }
 
+function heatmapTone(score: number): string {
+  if (score >= 4) return 'bg-emerald-300 shadow-[0_0_10px_rgba(52,211,153,0.55)]';
+  if (score === 3) return 'bg-emerald-400/80';
+  if (score === 2) return 'bg-cyan-400/70';
+  if (score === 1) return 'bg-cyan-700/80';
+  return 'bg-white/10';
+}
+
+function heatmapTooltip(cell: ActivityDayCell): string {
+  return `${cell.date} · ${cell.workouts} workout${cell.workouts === 1 ? '' : 's'} · ${cell.notes} note${cell.notes === 1 ? '' : 's'} · ${cell.habitsDone} habit${cell.habitsDone === 1 ? '' : 's'} · hydration ${cell.hydrationHit ? 'hit' : 'open'}`;
+}
+
+function OperatorRankBar({
+  levelInfo,
+  heatmap,
+}: {
+  levelInfo: MalexLevelInfo;
+  heatmap: ActivityDayCell[];
+}) {
+  return (
+    <section
+      className="rounded-2xl border border-emerald-400/20 bg-[linear-gradient(135deg,rgba(16,185,129,0.12),rgba(34,211,238,0.06),rgba(255,255,255,0.02))] p-4"
+      aria-label="Operator rank and 28-day consistency"
+    >
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+        <div className="min-w-[220px]">
+          <p className="font-mono text-[10px] uppercase tracking-[0.24em] text-emerald-200/80">
+            Operator Rank
+          </p>
+          <div className="mt-2 flex flex-wrap items-end gap-3">
+            <p className="font-mono text-3xl font-semibold text-white">
+              LVL {levelInfo.level}
+            </p>
+            <p className="pb-1 text-sm text-emerald-100">{levelInfo.rankTitle}</p>
+          </div>
+          <p className="mt-1 font-mono text-xs text-slate-400">
+            {levelInfo.totalXp.toLocaleString()} XP · {levelInfo.xpIntoLevel}/{levelInfo.xpForNextLevel} to next
+          </p>
+          <div
+            className="mt-3 h-2.5 overflow-hidden rounded-full bg-white/10"
+            role="meter"
+            aria-label="XP progress"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={levelInfo.progressPct}
+          >
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-cyan-300 via-emerald-300 to-emerald-400 shadow-[0_0_18px_rgba(52,211,153,0.55)]"
+              style={{ width: `${Math.min(100, Math.max(0, levelInfo.progressPct))}%` }}
+            />
+          </div>
+        </div>
+        <div className="flex-1">
+          <p className="mb-2 font-mono text-[10px] uppercase tracking-[0.24em] text-cyan-200/80">
+            28-Day Consistency
+          </p>
+          <div className="grid grid-cols-7 gap-1.5 sm:grid-cols-[repeat(14,minmax(0,1fr))] lg:grid-cols-[repeat(28,minmax(0,1fr))]">
+            {heatmap.map((cell) => (
+              <span key={cell.date} className="group relative">
+                <span
+                  className={`block h-4 w-full rounded-[4px] ${heatmapTone(cell.score)}`}
+                  title={heatmapTooltip(cell)}
+                />
+                <span className="pointer-events-none absolute bottom-[calc(100%+8px)] left-1/2 z-20 hidden w-52 -translate-x-1/2 rounded-xl border border-white/10 bg-[#070b14]/95 p-2 text-[11px] leading-4 text-slate-200 shadow-xl group-hover:block group-focus-within:block">
+                  {heatmapTooltip(cell)}
+                </span>
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function HudSkeleton() {
   return (
     <div className="space-y-5" aria-busy="true" aria-live="polite">
@@ -145,6 +220,8 @@ export default function HomePage() {
     refresh,
     logHydration,
     undoHydration,
+    toggleHabit,
+    updateManifesto,
     ble,
   } = useVitalis();
 
@@ -154,6 +231,10 @@ export default function HomePage() {
   const [noteSaving, setNoteSaving] = useState(false);
   const [noteMessage, setNoteMessage] = useState<string | null>(null);
   const [hydrating, setHydrating] = useState(false);
+  const [habitBusy, setHabitBusy] = useState<string | null>(null);
+  const [manifestoEditing, setManifestoEditing] = useState(false);
+  const [manifestoDraft, setManifestoDraft] = useState('');
+  const [manifestoSaving, setManifestoSaving] = useState(false);
 
   const today = data?.todayMetrics;
   const recoveryScore = today?.recovery_score ?? null;
@@ -189,6 +270,25 @@ export default function HomePage() {
       await logHydration(amountMl, drinkType);
     } finally {
       setHydrating(false);
+    }
+  }
+
+  async function handleHabitToggle(habitKey: string) {
+    setHabitBusy(habitKey);
+    try {
+      await toggleHabit(habitKey);
+    } finally {
+      setHabitBusy(null);
+    }
+  }
+
+  async function handleManifestoSave() {
+    setManifestoSaving(true);
+    try {
+      await updateManifesto(manifestoDraft.trim());
+      setManifestoEditing(false);
+    } finally {
+      setManifestoSaving(false);
     }
   }
 
@@ -239,23 +339,117 @@ export default function HomePage() {
           ) : !data ? (
             <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-6">
               <h1 className="text-lg font-semibold">Session locked</h1>
-              <p className="mt-2 text-sm text-slate-400">Sign in to open the Vitalis command center.</p>
+              <p className="mt-2 text-sm text-slate-400">Sign in to open the MalexOS command center.</p>
             </div>
           ) : (
             <div className="space-y-5">
               <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
                 <div>
                   <p className="font-mono text-[11px] uppercase tracking-[0.28em] text-cyan-300/80">
-                    Vitalis // Bio-Command
+                    MalexOS // Bio-Command
                   </p>
                   <h1 className="mt-1 text-2xl font-semibold tracking-tight text-white sm:text-3xl">
-                    {data.profile.display_name}&apos;s Recovery HUD
+                    {data.profile.display_name}&apos;s Personal Bio-OS
                   </h1>
                 </div>
                 <p className="font-mono text-xs text-slate-400">
                   Live BPM source · {ble.connected ? ble.deviceName || 'WHOOP BLE' : 'Resting heart rate'}
                 </p>
               </header>
+
+              <OperatorRankBar levelInfo={data.levelInfo} heatmap={data.activityHeatmap} />
+
+              <section
+                className="rounded-2xl border border-white/10 bg-white/[0.035] p-4"
+                aria-label="Daily micro-habits"
+              >
+                <p className="font-mono text-[10px] uppercase tracking-[0.24em] text-slate-400">
+                  Daily Micro-Habits
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {HABIT_DEFINITIONS.map((habit) => {
+                    const done = data.habits.todayKeys.includes(habit.key);
+                    const streak = data.habits.streaks[habit.key] ?? 0;
+                    return (
+                      <button
+                        key={habit.key}
+                        type="button"
+                        aria-pressed={done}
+                        disabled={habitBusy === habit.key}
+                        onClick={() => void handleHabitToggle(habit.key)}
+                        className={`inline-flex min-h-[44px] items-center gap-2 rounded-full border px-3 py-2 text-xs transition disabled:opacity-60 ${
+                          done
+                            ? 'border-emerald-300/60 bg-emerald-400/15 text-emerald-100 shadow-[0_0_16px_rgba(16,185,129,0.22)]'
+                            : 'border-white/10 bg-black/20 text-slate-300 hover:border-cyan-400/40'
+                        }`}
+                      >
+                        <span>{habit.shortLabel}</span>
+                        {streak > 0 ? (
+                          <span className="font-mono text-[10px] text-amber-200">🔥 {streak}</span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section
+                className="rounded-2xl border border-cyan-400/20 bg-white/[0.035] p-4"
+                aria-label="Pinned daily manifesto"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="font-mono text-[10px] uppercase tracking-[0.24em] text-cyan-300/80">
+                      Daily Manifesto
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500">Your #1 focus for today</p>
+                  </div>
+                  {manifestoEditing ? (
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={manifestoSaving}
+                        onClick={() => void handleManifestoSave()}
+                        className="rounded-full bg-cyan-300 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-200 disabled:opacity-50"
+                      >
+                        {manifestoSaving ? 'Saving…' : 'Save'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setManifestoEditing(false)}
+                        className="rounded-full border border-white/15 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/5"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setManifestoDraft(data.profile.manifesto);
+                        setManifestoEditing(true);
+                      }}
+                      className="rounded-full border border-white/15 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/5"
+                    >
+                      Edit
+                    </button>
+                  )}
+                </div>
+                {manifestoEditing ? (
+                  <textarea
+                    value={manifestoDraft}
+                    onChange={(event) => setManifestoDraft(event.target.value)}
+                    maxLength={280}
+                    rows={3}
+                    className="mt-3 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none ring-cyan-300/40 focus:ring-2"
+                    placeholder="Write the one outcome that matters today."
+                  />
+                ) : (
+                  <p className="mt-3 text-sm leading-6 text-slate-100">
+                    {data.profile.manifesto.trim() || 'Pin a daily manifesto so MalexOS keeps your #1 focus in view.'}
+                  </p>
+                )}
+              </section>
 
               {data.usingDemoTelemetry ? (
                 <aside className="flex flex-col gap-3 rounded-2xl border border-cyan-400/20 bg-cyan-400/[0.06] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
@@ -736,10 +930,10 @@ export default function HomePage() {
                   <article className="rounded-2xl border border-white/10 bg-white/[0.035] p-4">
                     <div className="flex items-center justify-between">
                       <p className="font-mono text-[10px] uppercase tracking-[0.24em] text-slate-400">
-                        Pinned / Recent Notes
+                        Mind Vault
                       </p>
                       <Link href="/notes" className="text-xs text-cyan-300 hover:text-cyan-200">
-                        Open vault →
+                        Mind Vault →
                       </Link>
                     </div>
                     <ul className="mt-3 space-y-2">

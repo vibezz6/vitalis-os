@@ -9,6 +9,10 @@ const ProfilePatchSchema = z.object({
   height_in: z.number().min(36).max(96).nullable().optional(),
   max_hr: z.number().int().min(120).max(230).optional(),
   demo_mode: z.boolean().optional(),
+  rest_target_pct: z.number().int().min(50).max(85).optional(),
+  voice_coach_enabled: z.boolean().optional(),
+  audio_chime_enabled: z.boolean().optional(),
+  manifesto: z.string().trim().max(280).optional(),
 });
 
 export async function PATCH(request: Request) {
@@ -23,7 +27,10 @@ export async function PATCH(request: Request) {
 
   const { data, error } = await supabase
     .from('profiles')
-    .upsert({ id: user.id, ...parsed.data, updated_at: new Date().toISOString() }, { onConflict: 'id' })
+    .upsert(
+      { id: user.id, ...parsed.data, updated_at: new Date().toISOString() },
+      { onConflict: 'id' },
+    )
     .select('*')
     .single();
 

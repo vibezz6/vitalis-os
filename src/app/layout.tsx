@@ -14,9 +14,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'VITALIS // Bio-HUD',
+  title: 'MalexOS // Personal Bio-OS',
   description:
-    'Open-source self-hosted personal biometric HUD with WHOOP telemetry, live heart rate, and an interactive 3D body hologram.',
+    'Open-source self-hosted personal biometric OS with WHOOP telemetry, live heart rate, and an interactive 3D body hologram.',
 };
 
 export const viewport: Viewport = {

@@ -185,7 +185,19 @@ export function BodyHologram3D({
   const [webglFailed, setWebglFailed] = useState(false);
   const [hoveredMuscle, setHoveredMuscle] = useState<MuscleGroup | null>(null);
 
-  liveRef.current = {
+  useEffect(() => {
+    liveRef.current = {
+      recoveryScore,
+      sleepPerformance,
+      bpm,
+      isLiveBpm,
+      liveZoneColor,
+      hydrationRatio,
+      muscleReadiness,
+      selectedMuscle,
+    };
+    onSelectRef.current = onSelectMuscle;
+  }, [
     recoveryScore,
     sleepPerformance,
     bpm,
@@ -194,8 +206,8 @@ export function BodyHologram3D({
     hydrationRatio,
     muscleReadiness,
     selectedMuscle,
-  };
-  onSelectRef.current = onSelectMuscle;
+    onSelectMuscle,
+  ]);
 
   useEffect(() => {
     const host = canvasHostRef.current;
@@ -203,7 +215,9 @@ export function BodyHologram3D({
     if (!host || !container) return;
 
     if (!detectWebGL()) {
-      setWebglFailed(true);
+      queueMicrotask(() => {
+        setWebglFailed(true);
+      });
       return;
     }
 
@@ -215,11 +229,9 @@ export function BodyHologram3D({
         powerPreference: 'high-performance',
       });
     } catch {
-      setWebglFailed(true);
+      queueMicrotask(() => setWebglFailed(true));
       return;
     }
-
-    setWebglFailed(false);
 
     const geometries = new Set<THREE.BufferGeometry>();
     const materials = new Set<THREE.Material>();
