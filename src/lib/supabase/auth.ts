@@ -1,0 +1,27 @@
+import { createClient } from './server';
+
+export function isAllowedOwnerEmail(email: string | undefined | null): boolean {
+  const allowed = process.env.ALLOWED_OWNER_EMAIL?.trim().toLowerCase();
+  if (!allowed) return true;
+  if (!email) return false;
+  return email.trim().toLowerCase() === allowed;
+}
+
+export async function getAuthenticatedOwner() {
+  const supabase = await createClient();
+  const {
+    data: { user },
+    error,
+  } = await supabase.auth.getUser();
+
+  if (error || !user) {
+    return { supabase, user: null, forbidden: false };
+  }
+
+  if (!isAllowedOwnerEmail(user.email)) {
+    await supabase.auth.signOut();
+    return { supabase, user: null, forbidden: true };
+  }
+
+  return { supabase, user, forbidden: false };
+}

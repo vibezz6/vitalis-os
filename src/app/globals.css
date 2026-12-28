@@ -1,0 +1,130 @@
+@import 'tailwindcss';
+
+:root {
+  color-scheme: dark;
+  --background: #05080f;
+  --foreground: #e2e8f0;
+  --vitalis-emerald: #10b981;
+  --vitalis-cyan: #22d3ee;
+  --vitalis-amber: #f59e0b;
+  --vitalis-crimson: #ef4444;
+  --vitalis-obsidian: #070b14;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-space-grotesk);
+  --font-mono: var(--font-jetbrains-mono);
+}
+
+html,
+body {
+  min-height: 100%;
+}
+
+body {
+  background-color: #05080f;
+  background-image:
+    radial-gradient(ellipse 90% 55% at 50% -8%, rgba(16, 185, 129, 0.18), transparent 58%),
+    radial-gradient(ellipse 55% 40% at 88% 12%, rgba(34, 211, 238, 0.12), transparent 52%),
+    radial-gradient(ellipse 48% 38% at 8% 88%, rgba(16, 185, 129, 0.1), transparent 50%),
+    linear-gradient(rgba(34, 211, 238, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(16, 185, 129, 0.035) 1px, transparent 1px);
+  background-size: auto, auto, auto, 44px 44px, 44px 44px;
+  background-attachment: fixed;
+  color: var(--foreground);
+  font-family: var(--font-space-grotesk), ui-sans-serif, system-ui, sans-serif;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(34 211 238 / 0.48) rgb(5 8 15 / 0.72);
+}
+
+@supports not (scrollbar-color: auto) {
+  * {
+    scrollbar-width: auto;
+  }
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: rgb(5 8 15 / 0.72);
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: rgb(34 211 238 / 0.42);
+    border-radius: 999px;
+    border: 2px solid rgb(5 8 15 / 0.72);
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: rgb(16 185 129 / 0.7);
+  }
+}
+
+@keyframes vitalis-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes vitalis-scanline {
+  0% {
+    transform: translateY(-120%);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.55;
+  }
+  88% {
+    opacity: 0.55;
+  }
+  100% {
+    transform: translateY(220%);
+    opacity: 0;
+  }
+}
+
+@keyframes vitalis-status-dot {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgb(16 185 129 / 0.55);
+    opacity: 1;
+  }
+  70% {
+    box-shadow: 0 0 0 8px rgb(16 185 129 / 0);
+    opacity: 0.7;
+  }
+}
+
+.vitalis-pulse {
+  animation: vitalis-pulse 1.8s ease-in-out infinite;
+}
+
+.vitalis-scanline {
+  animation: vitalis-scanline 4.8s linear infinite;
+}
+
+.vitalis-status-dot {
+  animation: vitalis-status-dot 1.8s ease-out infinite;
+}
+
+:focus-visible {
+  outline: 2px solid #22d3ee;
+  outline-offset: 3px;
+}
+
+::selection {
+  background: rgb(16 185 129 / 0.35);
+  color: #f8fafc;
+}

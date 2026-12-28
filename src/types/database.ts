@@ -1,0 +1,539 @@
+export type Json =
+  | string
+  | number
+  | boolean
+  | null
+  | { [key: string]: Json | undefined }
+  | Json[]
+
+export type Database = {
+  // Allows to automatically instantiate createClient with right options
+  // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
+  __InternalSupabase: {
+    PostgrestVersion: "17.2"
+  }
+  public: {
+    Tables: {
+      hydration_logs: {
+        Row: {
+          amount_ml: number
+          day_date: string
+          drink_type: string
+          id: string
+          logged_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          amount_ml: number
+          day_date?: string
+          drink_type?: string
+          id?: string
+          logged_at?: string
+          user_id: string
+        }
+        Update: {
+          amount_ml?: number
+          day_date?: string
+          drink_type?: string
+          id?: string
+          logged_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      personal_notes: {
+        Row: {
+          content: string
+          created_at: string
+          energy_level: number | null
+          hydration_snapshot_ml: number | null
+          id: string
+          mood: string | null
+          pinned: boolean
+          recovery_snapshot: number | null
+          sleep_snapshot: number | null
+          tags: string[]
+          title: string
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          content: string
+          created_at?: string
+          energy_level?: number | null
+          hydration_snapshot_ml?: number | null
+          id?: string
+          mood?: string | null
+          pinned?: boolean
+          recovery_snapshot?: number | null
+          sleep_snapshot?: number | null
+          tags?: string[]
+          title: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          content?: string
+          created_at?: string
+          energy_level?: number | null
+          hydration_snapshot_ml?: number | null
+          id?: string
+          mood?: string | null
+          pinned?: boolean
+          recovery_snapshot?: number | null
+          sleep_snapshot?: number | null
+          tags?: string[]
+          title?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      profiles: {
+        Row: {
+          created_at: string
+          daily_water_goal_ml: number
+          demo_mode: boolean
+          display_name: string
+          height_in: number | null
+          id: string
+          max_hr: number
+          updated_at: string
+          weight_lb: number | null
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          daily_water_goal_ml?: number
+          demo_mode?: boolean
+          display_name?: string
+          height_in?: number | null
+          id: string
+          max_hr?: number
+          updated_at?: string
+          weight_lb?: number | null
+        }
+        Update: {
+          created_at?: string
+          daily_water_goal_ml?: number
+          demo_mode?: boolean
+          display_name?: string
+          height_in?: number | null
+          id?: string
+          max_hr?: number
+          updated_at?: string
+          weight_lb?: number | null
+        }
+        Relationships: []
+      }
+      whoop_connections: {
+        Row: {
+          access_token: string
+          created_at: string
+          expires_at: string
+          last_synced_at: string | null
+          refresh_token: string | null
+          scope: string | null
+          updated_at: string
+          user_id: string
+          whoop_user_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          access_token: string
+          created_at?: string
+          expires_at: string
+          last_synced_at?: string | null
+          refresh_token?: string | null
+          scope?: string | null
+          updated_at?: string
+          user_id: string
+          whoop_user_id?: string | null
+        }
+        Update: {
+          access_token?: string
+          created_at?: string
+          expires_at?: string
+          last_synced_at?: string | null
+          refresh_token?: string | null
+          scope?: string | null
+          updated_at?: string
+          user_id?: string
+          whoop_user_id?: string | null
+        }
+        Relationships: []
+      }
+      whoop_daily_metrics: {
+        Row: {
+          avg_hr: number | null
+          awake_min: number | null
+          cycle_id: string | null
+          day_date: string
+          deep_min: number | null
+          hrv_rmssd_milli: number | null
+          id: string
+          kilojoule: number | null
+          light_min: number | null
+          max_hr: number | null
+          recovery_score: number | null
+          rem_min: number | null
+          respiratory_rate: number | null
+          resting_heart_rate: number | null
+          skin_temp_celsius: number | null
+          sleep_consistency: number | null
+          sleep_debt_min: number | null
+          sleep_duration_min: number | null
+          sleep_efficiency: number | null
+          sleep_performance: number | null
+          spo2_percentage: number | null
+          strain: number | null
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          avg_hr?: number | null
+          awake_min?: number | null
+          cycle_id?: string | null
+          day_date: string
+          deep_min?: number | null
+          hrv_rmssd_milli?: number | null
+          id?: string
+          kilojoule?: number | null
+          light_min?: number | null
+          max_hr?: number | null
+          recovery_score?: number | null
+          rem_min?: number | null
+          respiratory_rate?: number | null
+          resting_heart_rate?: number | null
+          skin_temp_celsius?: number | null
+          sleep_consistency?: number | null
+          sleep_debt_min?: number | null
+          sleep_duration_min?: number | null
+          sleep_efficiency?: number | null
+          sleep_performance?: number | null
+          spo2_percentage?: number | null
+          strain?: number | null
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          avg_hr?: number | null
+          awake_min?: number | null
+          cycle_id?: string | null
+          day_date?: string
+          deep_min?: number | null
+          hrv_rmssd_milli?: number | null
+          id?: string
+          kilojoule?: number | null
+          light_min?: number | null
+          max_hr?: number | null
+          recovery_score?: number | null
+          rem_min?: number | null
+          respiratory_rate?: number | null
+          resting_heart_rate?: number | null
+          skin_temp_celsius?: number | null
+          sleep_consistency?: number | null
+          sleep_debt_min?: number | null
+          sleep_duration_min?: number | null
+          sleep_efficiency?: number | null
+          sleep_performance?: number | null
+          spo2_percentage?: number | null
+          strain?: number | null
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      whoop_workouts: {
+        Row: {
+          avg_hr: number | null
+          created_at: string
+          end_time: string | null
+          id: string
+          kilojoule: number | null
+          max_hr: number | null
+          sport_name: string | null
+          start_time: string
+          strain: number | null
+          user_id: string
+          whoop_workout_id: string
+          zone_durations: NonNullable<Json>
+        }
+        ComputedFields: never
+        Insert: {
+          avg_hr?: number | null
+          created_at?: string
+          end_time?: string | null
+          id?: string
+          kilojoule?: number | null
+          max_hr?: number | null
+          sport_name?: string | null
+          start_time: string
+          strain?: number | null
+          user_id: string
+          whoop_workout_id: string
+          zone_durations?: NonNullable<Json>
+        }
+        Update: {
+          avg_hr?: number | null
+          created_at?: string
+          end_time?: string | null
+          id?: string
+          kilojoule?: number | null
+          max_hr?: number | null
+          sport_name?: string | null
+          start_time?: string
+          strain?: number | null
+          user_id?: string
+          whoop_workout_id?: string
+          zone_durations?: NonNullable<Json>
+        }
+        Relationships: []
+      }
+      workout_sessions: {
+        Row: {
+          avg_live_hr: number | null
+          created_at: string
+          duration_min: number | null
+          ended_at: string | null
+          focus: string | null
+          id: string
+          max_live_hr: number | null
+          muscles_worked: string[]
+          notes: string | null
+          recovery_at_start: number | null
+          started_at: string
+          title: string
+          total_volume_lb: number
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          avg_live_hr?: number | null
+          created_at?: string
+          duration_min?: number | null
+          ended_at?: string | null
+          focus?: string | null
+          id?: string
+          max_live_hr?: number | null
+          muscles_worked?: string[]
+          notes?: string | null
+          recovery_at_start?: number | null
+          started_at?: string
+          title: string
+          total_volume_lb?: number
+          user_id: string
+        }
+        Update: {
+          avg_live_hr?: number | null
+          created_at?: string
+          duration_min?: number | null
+          ended_at?: string | null
+          focus?: string | null
+          id?: string
+          max_live_hr?: number | null
+          muscles_worked?: string[]
+          notes?: string | null
+          recovery_at_start?: number | null
+          started_at?: string
+          title?: string
+          total_volume_lb?: number
+          user_id?: string
+        }
+        Relationships: []
+      }
+      workout_sets: {
+        Row: {
+          completed_at: string
+          equipment: string
+          exercise_name: string
+          exercise_slug: string
+          id: string
+          muscle_group: string
+          reps: number
+          rpe: number | null
+          session_id: string
+          set_number: number
+          user_id: string
+          weight_lb: number
+        }
+        ComputedFields: never
+        Insert: {
+          completed_at?: string
+          equipment: string
+          exercise_name: string
+          exercise_slug: string
+          id?: string
+          muscle_group: string
+          reps: number
+          rpe?: number | null
+          session_id: string
+          set_number: number
+          user_id: string
+          weight_lb?: number
+        }
+        Update: {
+          completed_at?: string
+          equipment?: string
+          exercise_name?: string
+          exercise_slug?: string
+          id?: string
+          muscle_group?: string
+          reps?: number
+          rpe?: number | null
+          session_id?: string
+          set_number?: number
+          user_id?: string
+          weight_lb?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "workout_sets_session_id_fkey"
+            columns: ["session_id"]
+            isOneToOne: false
+            referencedRelation: "workout_sessions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+    }
+    Views: {
+      [_ in never]: never
+    }
+    Functions: {
+      [_ in never]: never
+    }
+    Enums: {
+      [_ in never]: never
+    }
+    CompositeTypes: {
+      [_ in never]: never
+    }
+  }
+}
+
+type DatabaseWithoutInternals = Omit<Database, "__InternalSupabase">
+
+type DefaultSchema = DatabaseWithoutInternals[Extract<keyof Database, "public">]
+
+export type Tables<
+  DefaultSchemaTableNameOrOptions extends
+    | keyof (DefaultSchema["Tables"] & DefaultSchema["Views"])
+    | { schema: keyof DatabaseWithoutInternals },
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof (DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"] &
+        DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Views"])
+    : never) = never,
+> = DefaultSchemaTableNameOrOptions extends {
+  schema: keyof DatabaseWithoutInternals
+}
+  ? (DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"] &
+      DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Views"])[TableName] extends {
+      Row: infer R
+    }
+    ? R
+    : never
+  : DefaultSchemaTableNameOrOptions extends keyof (DefaultSchema["Tables"] &
+        DefaultSchema["Views"])
+    ? (DefaultSchema["Tables"] &
+        DefaultSchema["Views"])[DefaultSchemaTableNameOrOptions] extends {
+        Row: infer R
+      }
+      ? R
+      : never
+    : never
+
+export type TablesInsert<
+  DefaultSchemaTableNameOrOptions extends
+    | keyof DefaultSchema["Tables"]
+    | { schema: keyof DatabaseWithoutInternals },
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
+    : never) = never,
+> = DefaultSchemaTableNameOrOptions extends {
+  schema: keyof DatabaseWithoutInternals
+}
+  ? DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"][TableName] extends {
+      Insert: infer I
+    }
+    ? I
+    : never
+  : DefaultSchemaTableNameOrOptions extends keyof DefaultSchema["Tables"]
+    ? DefaultSchema["Tables"][DefaultSchemaTableNameOrOptions] extends {
+        Insert: infer I
+      }
+      ? I
+      : never
+    : never
+
+export type TablesUpdate<
+  DefaultSchemaTableNameOrOptions extends
+    | keyof DefaultSchema["Tables"]
+    | { schema: keyof DatabaseWithoutInternals },
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
+    : never) = never,
+> = DefaultSchemaTableNameOrOptions extends {
+  schema: keyof DatabaseWithoutInternals
+}
+  ? DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"][TableName] extends {
+      Update: infer U
+    }
+    ? U
+    : never
+  : DefaultSchemaTableNameOrOptions extends keyof DefaultSchema["Tables"]
+    ? DefaultSchema["Tables"][DefaultSchemaTableNameOrOptions] extends {
+        Update: infer U
+      }
+      ? U
+      : never
+    : never
+
+export type Enums<
+  DefaultSchemaEnumNameOrOptions extends
+    | keyof DefaultSchema["Enums"]
+    | { schema: keyof DatabaseWithoutInternals },
+  EnumName extends (DefaultSchemaEnumNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof DatabaseWithoutInternals[DefaultSchemaEnumNameOrOptions["schema"]]["Enums"]
+    : never) = never,
+> = DefaultSchemaEnumNameOrOptions extends {
+  schema: keyof DatabaseWithoutInternals
+}
+  ? DatabaseWithoutInternals[DefaultSchemaEnumNameOrOptions["schema"]]["Enums"][EnumName]
+  : DefaultSchemaEnumNameOrOptions extends keyof DefaultSchema["Enums"]
+    ? DefaultSchema["Enums"][DefaultSchemaEnumNameOrOptions]
+    : never
+
+export type CompositeTypes<
+  PublicCompositeTypeNameOrOptions extends
+    | keyof DefaultSchema["CompositeTypes"]
+    | { schema: keyof DatabaseWithoutInternals },
+  CompositeTypeName extends (PublicCompositeTypeNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof DatabaseWithoutInternals[PublicCompositeTypeNameOrOptions["schema"]]["CompositeTypes"]
+    : never) = never,
+> = PublicCompositeTypeNameOrOptions extends {
+  schema: keyof DatabaseWithoutInternals
+}
+  ? DatabaseWithoutInternals[PublicCompositeTypeNameOrOptions["schema"]]["CompositeTypes"][CompositeTypeName]
+  : PublicCompositeTypeNameOrOptions extends keyof DefaultSchema["CompositeTypes"]
+    ? DefaultSchema["CompositeTypes"][PublicCompositeTypeNameOrOptions]
+    : never
+
+export const Constants = {
+  public: {
+    Enums: {},
+  },
+} as const
