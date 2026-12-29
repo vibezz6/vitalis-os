@@ -33,6 +33,7 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   colorScheme: 'dark',
   themeColor: '#0E0E0E',
+  viewportFit: 'cover',
 };
 
 export default function RootLayout({ children }: LayoutProps<'/'>) {
@@ -41,7 +42,7 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
       lang="en"
       className={`dark ${alata.variable} ${instrumentSans.variable} ${sourceCodePro.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col bg-background text-on-surface">
+      <body className="min-h-dvh flex flex-col bg-background text-on-surface">
         <OSProvider>{children}</OSProvider>
       </body>
     </html>

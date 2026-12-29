@@ -2,8 +2,10 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
+import { formatDateInTimeZone, isValidTimeZone } from '@/lib/format';
 
 const CreateHydrationSchema = z.object({
+  id: z.string().uuid().optional(),
   amount_ml: z.number().int().min(50).max(5000),
   drink_type: z.enum(['water', 'electrolytes', 'protein', 'tea']).default('water'),
   day_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -19,15 +21,41 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Invalid hydration amount' }, { status: 400 });
   }
 
-  const dayDate = parsed.data.day_date || new Date().toISOString().slice(0, 10);
+  let dayDate = parsed.data.day_date;
+  if (!dayDate) {
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('timezone')
+      .eq('id', user.id)
+      .maybeSingle();
+    const tz = isValidTimeZone(profile?.timezone) ? profile.timezone : 'America/New_York';
+    dayDate = formatDateInTimeZone(new Date(), tz);
+  }
+
+  // Idempotent insert when client supplies a UUID
+  if (parsed.data.id) {
+    const { data: existing } = await supabase
+      .from('hydration_logs')
+      .select('*')
+      .eq('id', parsed.data.id)
+      .eq('user_id', user.id)
+      .maybeSingle();
+    if (existing) {
+      return NextResponse.json({ log: existing }, { status: 200 });
+    }
+  }
+
+  const insertPayload = {
+    ...(parsed.data.id ? { id: parsed.data.id } : {}),
+    user_id: user.id,
+    day_date: dayDate,
+    amount_ml: parsed.data.amount_ml,
+    drink_type: parsed.data.drink_type,
+  };
+
   const { data, error } = await supabase
     .from('hydration_logs')
-    .insert({
-      user_id: user.id,
-      day_date: dayDate,
-      amount_ml: parsed.data.amount_ml,
-      drink_type: parsed.data.drink_type,
-    })
+    .insert(insertPayload)
     .select('*')
     .single();
 
@@ -46,9 +74,19 @@ export async function DELETE(request: Request) {
 
   const url = new URL(request.url);
   const id = url.searchParams.get('id');
-  const dayDate = url.searchParams.get('day_date') || new Date().toISOString().slice(0, 10);
+  let dayDate = url.searchParams.get('day_date');
 
   if (!id) {
+    if (!dayDate) {
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('timezone')
+        .eq('id', user.id)
+        .maybeSingle();
+      const tz = isValidTimeZone(profile?.timezone) ? profile.timezone : 'America/New_York';
+      dayDate = formatDateInTimeZone(new Date(), tz);
+    }
+
     const { data: latest } = await supabase
       .from('hydration_logs')
       .select('id')

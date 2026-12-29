@@ -2,41 +2,46 @@
 
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
+  Fragment,
   Suspense,
+  useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type FormEvent,
   type KeyboardEvent,
   type ReactNode,
-  type SubmitEvent,
 } from 'react';
-import { Search, X } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, Search } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { useOS } from '@/components/OSProvider';
+import { StudyQuickLogger } from '@/components/StudyQuickLogger';
+import { WaterBottleCard } from '@/components/WaterBottleCard';
 import {
+  formatBottleCount,
   formatDateLong,
   formatDateRelative,
   formatDateShort,
-  formatLiters,
   formatMinutes,
   formatTime24,
+  getHourInTimeZone,
   getRecoveryColorClass,
-  getTimeOfDayNow,
+  getTimeOfDayFromHour,
 } from '@/lib/format';
 import type {
   DailyEntry,
   DaySummary,
   OSPayload,
   QuickNoteItem,
-  StudySession,
   TimeOfDay,
   WhoopWorkout,
 } from '@/types/os';
 
 interface DayDraft {
-  journal_markdown: string;
+  markdown: string;
   day_rating: number | null;
   mood: string | null;
   energy_level: number | null;
@@ -44,14 +49,19 @@ interface DayDraft {
   tags: string[];
 }
 
-interface RemoteDay {
-  entry: DailyEntry | null;
-  studySessions: StudySession[];
+interface DraftBackup extends DayDraft {
+  baseRevision: number;
 }
 
 type EditorMode = 'write' | 'read';
 
-const TIME_OF_DAY_OPTIONS: TimeOfDay[] = ['morning', 'afternoon', 'evening', 'night'];
+type UndoBanner =
+  | { kind: 'delete'; bullet: QuickNoteItem }
+  | { kind: 'promote'; bullet: QuickNoteItem; previousMarkdown: string; promotedMarkdown: string };
+
+const AUTOSAVE_DELAY_MS = 1200;
+const EDITOR_MIN_HEIGHT = 200;
+
 const TIME_OF_DAY_LABELS: Record<TimeOfDay, string> = {
   morning: 'Morning',
   afternoon: 'Afternoon',
@@ -61,7 +71,6 @@ const TIME_OF_DAY_LABELS: Record<TimeOfDay, string> = {
 
 const MOODS = ['Focused', 'Calm', 'High Energy', 'Steady', 'Tired'];
 const RATING_VALUES = [1, 2, 3, 4, 5];
-const STUDY_DURATIONS = [25, 45, 60, 90];
 
 const PROMPT_TEMPLATES: Array<{ label: string; markdown: string }> = [
   {
@@ -79,17 +88,20 @@ const PROMPT_TEMPLATES: Array<{ label: string; markdown: string }> = [
 ];
 
 const inputClass =
-  'w-full rounded-lg border border-outline-subtle bg-surface-container-low px-3 py-2 font-body text-sm text-on-surface placeholder:text-on-surface-muted focus:border-outline';
-const labelClass = 'font-body text-xs text-on-surface-muted';
+  'min-h-11 w-full rounded-lg border border-outline-subtle bg-surface-container-low px-3 py-2 font-body text-[16px] sm:text-[14px] text-on-surface placeholder:text-on-surface-muted focus:border-outline';
 const quietButtonClass =
-  'inline-flex items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3.5 py-1.5 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-50';
-const primaryButtonClass =
-  'rounded-full bg-primary text-on-primary px-5 py-2 text-sm font-medium transition-opacity duration-100 hover:opacity-90 disabled:opacity-50';
+  'inline-flex min-h-9 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3.5 py-1.5 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-50';
+const textButtonClass =
+  'inline-flex min-h-8 items-center justify-center rounded-full px-2 font-body text-xs text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:opacity-40';
+const chevronButtonClass =
+  'inline-flex h-9 w-9 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-30';
 const archivePillClass =
   'rounded-full bg-surface-container-high px-2 py-0.5 font-mono text-[11px] tabular-nums';
+const editorSurfaceClass =
+  'block w-full max-w-none min-h-[200px] rounded-xl border border-outline-subtle bg-surface-container-lowest/60 px-4 py-3 font-body text-[16px] sm:text-[14px] leading-[26px] text-on-surface';
 
 function chipClass(active: boolean): string {
-  return `rounded-full border px-3 py-1 font-body text-xs transition-colors duration-100 ${
+  return `inline-flex min-h-8 items-center rounded-full border px-3 py-1 font-body text-xs transition-colors duration-100 disabled:opacity-40 ${
     active
       ? 'border-primary bg-primary text-on-primary'
       : 'border-outline-subtle bg-surface-container text-on-surface-variant hover:text-on-surface'
@@ -118,36 +130,39 @@ function isTimeOfDay(value: string | null | undefined): value is TimeOfDay {
   return value === 'morning' || value === 'afternoon' || value === 'evening' || value === 'night';
 }
 
-function timeOfDayForHour(hour: number): TimeOfDay {
-  if (hour < 12) return 'morning';
-  if (hour < 17) return 'afternoon';
-  if (hour < 20) return 'evening';
-  return 'night';
-}
-
-function workoutTimeOfDay(w: WhoopWorkout): TimeOfDay {
+function workoutTimeOfDay(w: WhoopWorkout, timeZone: string): TimeOfDay {
   if (isTimeOfDay(w.time_of_day)) return w.time_of_day;
   const ms = Date.parse(w.start_time);
   if (!Number.isFinite(ms)) return 'morning';
   const offset = w.timezone_offset?.trim() ?? '';
-  if (offset === 'Z' || offset === 'UTC') return timeOfDayForHour(new Date(ms).getUTCHours());
+  if (offset === 'Z' || offset === 'UTC') return getTimeOfDayFromHour(new Date(ms).getUTCHours());
   const match = /^([+-])(\d{2}):?(\d{2})$/.exec(offset);
   if (match) {
     const minutes = (match[1] === '-' ? -1 : 1) * (Number(match[2]) * 60 + Number(match[3]));
-    return timeOfDayForHour(new Date(ms + minutes * 60_000).getUTCHours());
+    return getTimeOfDayFromHour(new Date(ms + minutes * 60_000).getUTCHours());
   }
-  return timeOfDayForHour(new Date(ms).getHours());
+  return getTimeOfDayFromHour(getHourInTimeZone(w.start_time, timeZone));
+}
+
+function isComposing(e: KeyboardEvent<HTMLElement>): boolean {
+  return e.nativeEvent.isComposing || e.keyCode === 229;
 }
 
 function isImeSafeEnter(e: KeyboardEvent<HTMLInputElement>): boolean {
-  return e.key === 'Enter' && !e.nativeEvent.isComposing;
+  return e.key === 'Enter' && !isComposing(e);
 }
 
-async function journalRequest<T>(method: 'POST' | 'PATCH', body: Record<string, unknown>): Promise<T> {
+async function journalRequest<T>(
+  method: 'POST' | 'PATCH',
+  body: Record<string, unknown>,
+  keepalive = false,
+): Promise<T> {
+  const payload = JSON.stringify(body);
   const res = await fetch('/api/journal', {
     method,
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: payload,
+    keepalive: keepalive && payload.length < 30_000,
   });
   const json = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) throw new Error(json.error || 'Unable to update this journal entry.');
@@ -158,9 +173,14 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : 'Something went wrong. Please try again.';
 }
 
+function entryRevision(entry: DailyEntry | null | undefined): number {
+  if (!entry || entry.id.startsWith('pending-')) return 0;
+  return entry.revision ?? 0;
+}
+
 function draftFromEntry(entry: DailyEntry | null): DayDraft {
   return {
-    journal_markdown: entry?.journal_markdown ?? '',
+    markdown: entry?.journal_markdown ?? '',
     day_rating: entry?.day_rating ?? null,
     mood: entry?.mood ?? null,
     energy_level: entry?.energy_level ?? null,
@@ -171,7 +191,7 @@ function draftFromEntry(entry: DailyEntry | null): DayDraft {
 
 function draftsEqual(a: DayDraft, b: DayDraft): boolean {
   return (
-    a.journal_markdown === b.journal_markdown &&
+    a.markdown === b.markdown &&
     a.day_rating === b.day_rating &&
     a.mood === b.mood &&
     a.energy_level === b.energy_level &&
@@ -185,7 +205,7 @@ function cleanTags(tags: string[]): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
   for (const raw of tags) {
-    const tag = raw.trim().replace(/^#/, '').slice(0, 32);
+    const tag = raw.trim().replace(/^#+/, '').trim().slice(0, 32);
     const key = tag.toLowerCase();
     if (!tag || seen.has(key)) continue;
     seen.add(key);
@@ -199,7 +219,7 @@ function entryPayload(dayDate: string, draft: DayDraft): Record<string, unknown>
   return {
     action: 'upsert_day',
     day_date: dayDate,
-    journal_markdown: draft.journal_markdown,
+    journal_markdown: draft.markdown,
     day_rating: draft.day_rating,
     mood: draft.mood ? draft.mood.trim().slice(0, 32) || null : null,
     energy_level: draft.energy_level,
@@ -208,12 +228,116 @@ function entryPayload(dayDate: string, draft: DayDraft): Record<string, unknown>
   };
 }
 
+function backupKey(userId: string, selectedDate: string): string {
+  return `malexos:journal-draft:v2:${userId}:${selectedDate}`;
+}
+
+function ratingOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 5
+    ? value
+    : null;
+}
+
+function readBackup(key: string): DraftBackup | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<DraftBackup> | null;
+    if (!parsed || typeof parsed.markdown !== 'string') return null;
+    return {
+      markdown: parsed.markdown.slice(0, 40000),
+      day_rating: ratingOrNull(parsed.day_rating),
+      mood: typeof parsed.mood === 'string' && parsed.mood ? parsed.mood.slice(0, 32) : null,
+      energy_level: ratingOrNull(parsed.energy_level),
+      focus_level: ratingOrNull(parsed.focus_level),
+      tags: Array.isArray(parsed.tags)
+        ? cleanTags(parsed.tags.filter((tag): tag is string => typeof tag === 'string'))
+        : [],
+      baseRevision: typeof parsed.baseRevision === 'number' ? parsed.baseRevision : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeBackup(key: string, draft: DayDraft, baseRevision: number) {
+  const backup: DraftBackup = {
+    markdown: draft.markdown,
+    day_rating: draft.day_rating,
+    mood: draft.mood,
+    energy_level: draft.energy_level,
+    focus_level: draft.focus_level,
+    tags: draft.tags,
+    baseRevision,
+  };
+  try {
+    window.localStorage.setItem(key, JSON.stringify(backup));
+  } catch {
+    // Storage may be unavailable; autosave still runs from memory.
+  }
+}
+
+function clearBackup(key: string) {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore unavailable storage.
+  }
+}
+
+function stripBackup(backup: DraftBackup): DayDraft {
+  const { baseRevision: _baseRevision, ...draft } = backup;
+  void _baseRevision;
+  return draft;
+}
+
+/** Serializes journal writes per day so saves and bullet moves never overlap. */
+const dayQueues = new Map<string, Promise<unknown>>();
+const confirmedEntries = new Map<string, DailyEntry>();
+const dayListeners = new Map<string, Set<(entry: DailyEntry) => void>>();
+
+function enqueue<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const previous = dayQueues.get(key) ?? Promise.resolve();
+  const next = previous.then(task, task);
+  dayQueues.set(
+    key,
+    next.catch(() => undefined),
+  );
+  return next;
+}
+
+function publishEntry(key: string, entry: DailyEntry) {
+  const known = confirmedEntries.get(key);
+  if (known && entryRevision(known) > entryRevision(entry)) return;
+  confirmedEntries.set(key, entry);
+  dayListeners.get(key)?.forEach((listener) => listener(entry));
+}
+
+function newestEntry(...entries: Array<DailyEntry | null | undefined>): DailyEntry | null {
+  let best: DailyEntry | null = null;
+  for (const entry of entries) {
+    if (!entry) continue;
+    if (!best || entryRevision(entry) > entryRevision(best)) best = entry;
+  }
+  return best;
+}
+
+function mergeEntry(live: DailyEntry | null, confirmed: DailyEntry | null): DailyEntry | null {
+  const best = newestEntry(live, confirmed);
+  if (!best || !live || best === live) return best;
+  const pending = live.quick_notes.filter(
+    (b) => b.pending && !best.quick_notes.some((other) => other.id === b.id),
+  );
+  return pending.length > 0 ? { ...best, quick_notes: [...best.quick_notes, ...pending] } : best;
+}
+
 function dayPreview(entry: DailyEntry | null): string {
   const bullet = entry?.quick_notes[0]?.text.trim();
   if (bullet) return bullet;
   const line = entry?.journal_markdown
     .split('\n')
-    .map((l) => l.replace(/^\s*(#{1,6}\s+|[-*•]\s+)/, '').trim())
+    .map((l) => l.replace(/^\s*(#{1,6}\s+|[-*•]\s+|\d+\.\s+)/, '').trim())
     .find((l) => l.length > 0);
   return line || 'Quiet day — click to add notes';
 }
@@ -238,6 +362,34 @@ function appendBlock(base: string, block: string): string {
   return trimmed ? `${trimmed}\n\n${block}` : block;
 }
 
+function findHeading(markdown: string, label: string): number {
+  const target = label.toLowerCase();
+  let offset = 0;
+  for (const line of markdown.split('\n')) {
+    const match = /^\s*#{1,6}\s+(.*?)\s*$/.exec(line);
+    if (match && match[1].toLowerCase() === target) return offset + line.length;
+    offset += line.length + 1;
+  }
+  return -1;
+}
+
+function undoPromotion(current: string, previous: string, promoted: string): string {
+  if (current === promoted) return previous;
+  const base = previous.trimEnd();
+  const inserted = base ? promoted.slice(base.length) : promoted;
+  const index = inserted ? current.lastIndexOf(inserted) : -1;
+  if (index >= 0) return current.slice(0, index) + current.slice(index + inserted.length);
+  return previous;
+}
+
+function resizeEditor(el: HTMLTextAreaElement) {
+  const scrollY = window.scrollY;
+  el.style.height = 'auto';
+  const border = el.offsetHeight - el.clientHeight;
+  el.style.height = `${Math.max(EDITOR_MIN_HEIGHT, el.scrollHeight + border)}px`;
+  if (window.scrollY !== scrollY) window.scrollTo({ top: scrollY });
+}
+
 function JournalFallback() {
   return (
     <p role="status" className="py-16 text-center font-body text-sm text-on-surface-muted">
@@ -260,6 +412,9 @@ function JournalRoute() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const { data, loading, error, refresh } = useOS();
+  const requested = searchParams.get('date');
+  const [override, setOverride] = useState<{ from: string | null; date: string } | null>(null);
+  if (override && override.from !== requested) setOverride(null);
 
   if (!data) {
     if (loading) return <JournalFallback />;
@@ -275,16 +430,62 @@ function JournalRoute() {
     );
   }
 
-  const requested = searchParams.get('date');
+  const todayDate = data.todayDate;
+  const urlDate = isValidDay(requested) && requested <= todayDate ? requested : todayDate;
   const selectedDate =
-    isValidDay(requested) && requested <= data.todayDate ? requested : data.todayDate;
+    override && override.from === requested && override.date <= todayDate ? override.date : urlDate;
 
   function selectDate(next: string) {
-    if (!data || !isValidDay(next) || next > data.todayDate) return;
+    if (!isValidDay(next) || next > todayDate || next === selectedDate) return;
+    setOverride({ from: requested, date: next });
     router.replace(`/journal?date=${next}`, { scroll: false });
   }
 
-  return <JournalArchive data={data} selectedDate={selectedDate} onSelectDate={selectDate} />;
+  return (
+    <JournalArchive
+      key={data.user.id}
+      data={data}
+      selectedDate={selectedDate}
+      onSelectDate={selectDate}
+    />
+  );
+}
+
+function DatePicker({
+  selectedDate,
+  todayDate,
+  onSelectDate,
+}: {
+  selectedDate: string;
+  todayDate: string;
+  onSelectDate: (day: string) => void;
+}) {
+  const relative = formatDateRelative(selectedDate, todayDate);
+  const label =
+    relative === 'Today' || relative === 'Yesterday'
+      ? `${formatDateShort(selectedDate)} · ${relative}`
+      : formatDateShort(selectedDate);
+
+  return (
+    <label className="relative inline-flex min-h-10 min-w-0 flex-1 cursor-pointer items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3 font-mono text-[12px] tabular-nums text-on-surface focus-within:border-outline">
+      <span className="truncate">{label}</span>
+      <input
+        type="date"
+        aria-label="Choose journal date"
+        value={selectedDate}
+        max={todayDate}
+        onChange={(e) => onSelectDate(e.target.value)}
+        onClick={(e) => {
+          try {
+            e.currentTarget.showPicker?.();
+          } catch {
+            // The native control still opens on its own.
+          }
+        }}
+        className="absolute inset-0 h-full w-full cursor-pointer opacity-0 text-[16px] sm:text-[14px]"
+      />
+    </label>
+  );
 }
 
 function JournalArchive({
@@ -297,241 +498,233 @@ function JournalArchive({
   onSelectDate: (day: string) => void;
 }) {
   const uid = useId();
+  const { applyEntryUpdate } = useOS();
   const todayDate = data.todayDate;
   const dayArchive = data.dayArchive;
   const [query, setQuery] = useState('');
-  const [drafts, setDrafts] = useState<Record<string, DayDraft>>({});
-  const [remoteDays, setRemoteDays] = useState<Record<string, RemoteDay>>({});
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [loadedDays, setLoadedDays] = useState<Record<string, true>>({});
   const [remoteError, setRemoteError] = useState<{ day: string; message: string } | null>(null);
   const [remoteAttempt, setRemoteAttempt] = useState(0);
 
+  const showSearch = dayArchive.length > 7 && data.dailyEntries.length > 5;
   const archivedDay = dayArchive.find((d) => d.dayDate === selectedDate) ?? null;
+  const cachedEntry = data.dailyEntries.find((e) => e.day_date === selectedDate) ?? null;
   const oldestEntry = data.dailyEntries[data.dailyEntries.length - 1]?.day_date;
-  const entryOutOfWindow =
-    !archivedDay?.entry &&
-    data.dailyEntries.length >= 180 &&
+  const needsRemote =
+    (!cachedEntry || cachedEntry.id.startsWith('pending-')) &&
+    data.dailyEntries.length >= 100 &&
     oldestEntry != null &&
-    selectedDate < oldestEntry;
-  const studyOutOfWindow =
-    selectedDate < shiftDay(todayDate, -95) || data.studySessions.length >= 300;
-  const needsRemote = entryOutOfWindow || studyOutOfWindow;
-  const remote = remoteDays[selectedDate];
+    selectedDate < oldestEntry &&
+    !loadedDays[selectedDate];
 
   useEffect(() => {
-    if (!needsRemote || remote) return;
+    if (!needsRemote) return;
     const controller = new AbortController();
     const day = selectedDate;
-    Promise.all([
-      fetch(`/api/journal?day_date=${day}`, { cache: 'no-store', signal: controller.signal }),
-      fetch(`/api/study?day_date=${day}`, { cache: 'no-store', signal: controller.signal }),
-    ])
-      .then(async ([journalRes, studyRes]) => {
-        if (!journalRes.ok || !studyRes.ok) throw new Error('Unable to load this day.');
-        const journal = (await journalRes.json()) as { entry?: DailyEntry | null };
-        const study = (await studyRes.json()) as { sessions?: StudySession[] };
+    fetch(`/api/journal?day_date=${day}`, { cache: 'no-store', signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok) throw new Error('Unable to load this day.');
+        const json = (await res.json()) as { entry?: DailyEntry | null };
         if (controller.signal.aborted) return;
-        setRemoteDays((prev) => ({
-          ...prev,
-          [day]: { entry: journal.entry ?? null, studySessions: study.sessions ?? [] },
-        }));
+        if (json.entry) applyEntryUpdate(json.entry);
+        setLoadedDays((prev) => ({ ...prev, [day]: true }));
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
         setRemoteError({ day, message: errorMessage(err) });
       });
     return () => controller.abort();
-  }, [needsRemote, remote, selectedDate, remoteAttempt]);
+  }, [needsRemote, selectedDate, remoteAttempt, applyEntryUpdate]);
 
-  const filteredDays = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return q ? dayArchive.filter((day) => matchesQuery(day, q, todayDate)) : dayArchive;
-  }, [dayArchive, query, todayDate]);
+  const activeQuery = showSearch ? query.trim().toLowerCase() : '';
+  const filteredDays = useMemo(
+    () =>
+      activeQuery ? dayArchive.filter((day) => matchesQuery(day, activeQuery, todayDate)) : dayArchive,
+    [dayArchive, activeQuery, todayDate],
+  );
 
-  const baseDay: DaySummary = archivedDay ?? {
+  const fallbackStudy = archivedDay
+    ? archivedDay.studySessions
+    : data.studySessions.filter((s) => s.day_date === selectedDate);
+  const day: DaySummary = archivedDay ?? {
     dayDate: selectedDate,
-    whoop:
-      data.historyMetrics.find((m) => m.day_date === selectedDate) ??
-      (data.latestMetrics?.day_date === selectedDate ? data.latestMetrics : null),
+    whoop: data.allHistoryMetrics.find((m) => m.day_date === selectedDate) ?? null,
     whoopWorkouts: [],
-    workoutSessions: [],
+    workoutSessions: data.workoutSessions.filter((s) => s.day_date === selectedDate),
     hydrationMl: data.hydration.byDay[selectedDate] ?? 0,
-    studySessions: data.studySessions.filter((s) => s.day_date === selectedDate),
-    studyMinutes: 0,
-    entry: data.dailyEntries.find((e) => e.day_date === selectedDate) ?? null,
-  };
-
-  const studySessions = remote && studyOutOfWindow ? remote.studySessions : baseDay.studySessions;
-  const day: DaySummary = {
-    ...baseDay,
-    entry: remote && entryOutOfWindow ? remote.entry : baseDay.entry,
-    studySessions,
-    studyMinutes: studySessions.reduce((acc, s) => acc + s.duration_min, 0),
-    hydrationMl: data.hydration.byDay[selectedDate] ?? baseDay.hydrationMl,
+    studySessions: fallbackStudy,
+    studyMinutes: fallbackStudy.reduce((acc, s) => acc + s.duration_min, 0),
+    entry: cachedEntry,
   };
 
   const visibleDays =
-    !archivedDay && !query.trim()
+    !archivedDay && !activeQuery
       ? [...filteredDays, day].sort((a, b) => (a.dayDate < b.dayDate ? 1 : -1))
       : filteredDays;
 
   const remoteFailed = remoteError?.day === selectedDate ? remoteError.message : null;
-  const remotePending = needsRemote && !remote && !remoteFailed;
 
-  function setDraft(dayDate: string, next: DayDraft | null) {
-    setDrafts((prev) => {
-      const copy = { ...prev };
-      if (next) copy[dayDate] = next;
-      else delete copy[dayDate];
-      return copy;
-    });
-  }
-
-  function clearDraftIfUnchanged(dayDate: string, snapshot: DayDraft) {
-    setDrafts((prev) => {
-      const current = prev[dayDate];
-      if (!current || !draftsEqual(current, snapshot)) return prev;
-      const copy = { ...prev };
-      delete copy[dayDate];
-      return copy;
-    });
-  }
-
-  function updateRemoteEntry(dayDate: string, entry: DailyEntry) {
-    setRemoteDays((prev) =>
-      prev[dayDate] ? { ...prev, [dayDate]: { ...prev[dayDate], entry } } : prev,
-    );
-  }
-
-  async function reloadRemoteStudy(dayDate: string) {
-    if (!remoteDays[dayDate]) return;
-    const res = await fetch(`/api/study?day_date=${dayDate}`, { cache: 'no-store' });
-    if (!res.ok) return;
-    const json = (await res.json()) as { sessions?: StudySession[] };
-    setRemoteDays((prev) =>
-      prev[dayDate]
-        ? { ...prev, [dayDate]: { ...prev[dayDate], studySessions: json.sessions ?? [] } }
-        : prev,
-    );
+  function pickFromArchive(next: string) {
+    setArchiveOpen(false);
+    onSelectDate(next);
   }
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start pt-2">
-      <aside
-        aria-label="Day Archive"
-        className="flex min-w-0 flex-col gap-4 lg:sticky lg:top-24 lg:col-span-4"
-      >
-        <div className="flex items-baseline justify-between gap-3">
+    <div className="flex flex-col gap-4 pt-2">
+      <div className="flex flex-col gap-3 lg:hidden">
+        <div className="flex items-center justify-between gap-3">
           <h1 className="font-headline text-[28px] leading-[34px] text-on-surface">Journal</h1>
-          <span className="font-mono text-[12px] tabular-nums text-on-surface-variant">
-            {dayArchive.length} days
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <label htmlFor={`${uid}-date`} className="sr-only">
-            Jump to date
-          </label>
-          <input
-            id={`${uid}-date`}
-            type="date"
-            value={selectedDate}
-            max={todayDate}
-            onChange={(e) => onSelectDate(e.target.value)}
-            className="min-w-0 flex-1 rounded-lg border border-outline-subtle bg-surface-container-low px-3 py-2 font-mono text-sm tabular-nums text-on-surface focus:border-outline"
-          />
-          {selectedDate < todayDate ? (
-            <button
-              type="button"
-              className={quietButtonClass}
-              onClick={() => onSelectDate(todayDate)}
-            >
-              Today
-            </button>
-          ) : null}
-        </div>
-
-        <search className="relative flex items-center">
-          <label htmlFor={`${uid}-search`} className="sr-only">
-            Filter notes, bullets, tags, or subjects
-          </label>
-          <Search
-            className="pointer-events-none absolute left-3 h-4 w-4 text-on-surface-muted"
-            aria-hidden="true"
-          />
-          <input
-            id={`${uid}-search`}
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter notes, bullets, tags, or subjects"
-            className="w-full rounded-lg border border-outline-subtle bg-surface-container-low py-2 pr-3 pl-9 font-body text-sm text-on-surface placeholder:text-on-surface-muted focus:border-outline"
-          />
-        </search>
-
-        <p role="status" className="sr-only">
-          {query.trim() ? `${filteredDays.length} matching days` : ''}
-        </p>
-
-        {visibleDays.length === 0 ? (
-          <p className="rounded-xl border border-outline-subtle bg-surface p-4 font-body text-[13px] text-on-surface-muted">
-            No days match that search.
-          </p>
-        ) : (
-          <ul className="flex max-h-[420px] flex-col gap-2 overflow-y-auto p-0.5 lg:max-h-[calc(100vh-17rem)]">
-            {visibleDays.map((item) => (
-              <li key={item.dayDate}>
-                <ArchiveRow
-                  day={item}
-                  todayDate={todayDate}
-                  active={item.dayDate === selectedDate}
-                  unsaved={
-                    drafts[item.dayDate] != null &&
-                    !draftsEqual(drafts[item.dayDate], draftFromEntry(item.entry))
-                  }
-                  onSelect={() => onSelectDate(item.dayDate)}
-                />
-              </li>
-            ))}
-          </ul>
-        )}
-      </aside>
-
-      <div className="min-w-0 lg:col-span-8">
-        {remotePending ? (
-          <p
-            role="status"
-            className="rounded-2xl border border-outline-subtle bg-surface p-8 font-body text-sm text-on-surface-muted"
+          <button
+            type="button"
+            aria-expanded={archiveOpen}
+            aria-controls={`${uid}-archive`}
+            onClick={() => setArchiveOpen((open) => !open)}
+            className={`${quietButtonClass} gap-1.5`}
           >
-            Loading {formatDateLong(selectedDate)}…
-          </p>
-        ) : remoteFailed && !remote ? (
-          <div className="flex flex-col items-start gap-3 rounded-2xl border border-outline-subtle bg-surface p-8">
-            <p role="alert" className="font-body text-sm text-on-surface">
-              {remoteFailed}
-            </p>
-            <button
-              type="button"
-              className={quietButtonClass}
-              onClick={() => {
-                setRemoteError(null);
-                setRemoteAttempt((n) => n + 1);
-              }}
-            >
-              Try again
-            </button>
+            Archive ({dayArchive.length})
+            <ChevronDown
+              className={`h-3.5 w-3.5 transition-transform duration-150 ${archiveOpen ? 'rotate-180' : ''}`}
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+        <nav aria-label="Journal day navigation" className="flex items-center gap-2">
+          <button
+            type="button"
+            className={`${quietButtonClass} min-h-10 shrink-0`}
+            onClick={() => onSelectDate(shiftDay(selectedDate, -1))}
+          >
+            ← Prev
+          </button>
+          <DatePicker selectedDate={selectedDate} todayDate={todayDate} onSelectDate={onSelectDate} />
+          <button
+            type="button"
+            className={`${quietButtonClass} min-h-10 shrink-0`}
+            disabled={selectedDate >= todayDate}
+            onClick={() => onSelectDate(shiftDay(selectedDate, 1))}
+          >
+            Next →
+          </button>
+        </nav>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        <aside
+          id={`${uid}-archive`}
+          aria-label="Day Archive"
+          className={`${archiveOpen ? 'flex' : 'hidden lg:flex'} min-w-0 flex-col gap-4 lg:sticky lg:top-24 lg:col-span-4`}
+        >
+          <div className="hidden items-baseline justify-between gap-3 lg:flex">
+            <h1 className="font-headline text-[28px] leading-[34px] text-on-surface">Journal</h1>
+            <span className="font-mono text-[12px] tabular-nums text-on-surface-variant">
+              {dayArchive.length} {dayArchive.length === 1 ? 'day' : 'days'}
+            </span>
           </div>
-        ) : (
-          <DayWorkspace
-            key={selectedDate}
-            day={day}
-            selectedDate={selectedDate}
-            draft={drafts[selectedDate] ?? null}
-            onDraftChange={(next) => setDraft(selectedDate, next)}
-            onDraftSaved={(snapshot) => clearDraftIfUnchanged(selectedDate, snapshot)}
-            onEntryUpdated={(entry) => updateRemoteEntry(selectedDate, entry)}
-            onStudyChanged={() => reloadRemoteStudy(selectedDate)}
-          />
-        )}
+
+          <div className="hidden items-center gap-2 lg:flex">
+            <label htmlFor={`${uid}-date`} className="sr-only">
+              Jump to date
+            </label>
+            <input
+              id={`${uid}-date`}
+              type="date"
+              value={selectedDate}
+              max={todayDate}
+              onChange={(e) => onSelectDate(e.target.value)}
+              className="min-h-10 min-w-0 flex-1 rounded-lg border border-outline-subtle bg-surface-container-low px-3 py-2 font-mono text-[16px] sm:text-[14px] tabular-nums text-on-surface focus:border-outline"
+            />
+            {selectedDate < todayDate ? (
+              <button
+                type="button"
+                className={quietButtonClass}
+                onClick={() => onSelectDate(todayDate)}
+              >
+                Today
+              </button>
+            ) : null}
+          </div>
+
+          {showSearch ? (
+            <search className="relative flex items-center">
+              <label htmlFor={`${uid}-search`} className="sr-only">
+                Filter notes, bullets, tags, or subjects
+              </label>
+              <Search
+                className="pointer-events-none absolute left-3 h-4 w-4 text-on-surface-muted"
+                aria-hidden="true"
+              />
+              <input
+                id={`${uid}-search`}
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Filter notes, bullets, tags, or subjects"
+                className="min-h-10 w-full rounded-lg border border-outline-subtle bg-surface-container-low py-2 pr-3 pl-9 font-body text-[16px] sm:text-[14px] text-on-surface placeholder:text-on-surface-muted focus:border-outline"
+              />
+            </search>
+          ) : null}
+
+          <p role="status" className="sr-only">
+            {activeQuery ? `${filteredDays.length} matching days` : ''}
+          </p>
+
+          {visibleDays.length === 0 ? (
+            <p className="rounded-xl border border-outline-subtle bg-surface p-4 font-body text-[13px] text-on-surface-muted">
+              No days match that search.
+            </p>
+          ) : (
+            <ul className="flex max-h-[50vh] flex-col gap-2 overflow-y-auto p-0.5 lg:max-h-[calc(100vh-17rem)]">
+              {visibleDays.map((item) => (
+                <li key={item.dayDate}>
+                  <ArchiveRow
+                    day={item}
+                    todayDate={todayDate}
+                    bottleSizeMl={data.hydration.bottleSizeMl}
+                    goalBottles={data.hydration.goalBottles}
+                    active={item.dayDate === selectedDate}
+                    onSelect={() => pickFromArchive(item.dayDate)}
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
+        </aside>
+
+        <div className="min-w-0 lg:col-span-8">
+          {needsRemote && remoteFailed ? (
+            <div className="flex flex-col items-start gap-3 rounded-2xl border border-outline-subtle bg-surface p-8">
+              <p role="alert" className="font-body text-sm text-on-surface">
+                {remoteFailed}
+              </p>
+              <button
+                type="button"
+                className={quietButtonClass}
+                onClick={() => {
+                  setRemoteError(null);
+                  setRemoteAttempt((n) => n + 1);
+                }}
+              >
+                Try again
+              </button>
+            </div>
+          ) : needsRemote ? (
+            <p
+              role="status"
+              className="rounded-2xl border border-outline-subtle bg-surface p-8 font-body text-sm text-on-surface-muted"
+            >
+              Loading {formatDateLong(selectedDate)}…
+            </p>
+          ) : (
+            <DayWorkspace
+              key={selectedDate}
+              data={data}
+              day={day}
+              selectedDate={selectedDate}
+              onSelectDate={onSelectDate}
+            />
+          )}
+        </div>
       </div>
     </div>
   );
@@ -540,14 +733,16 @@ function JournalArchive({
 function ArchiveRow({
   day,
   todayDate,
+  bottleSizeMl,
+  goalBottles,
   active,
-  unsaved,
   onSelect,
 }: {
   day: DaySummary;
   todayDate: string;
+  bottleSizeMl: number;
+  goalBottles: number;
   active: boolean;
-  unsaved: boolean;
   onSelect: () => void;
 }) {
   const relative = formatDateRelative(day.dayDate, todayDate);
@@ -555,7 +750,7 @@ function ArchiveRow({
   const rating = day.entry?.day_rating ?? null;
   const recovery = toNumber(day.whoop?.recovery_score);
   const sleep = toNumber(day.whoop?.sleep_duration_min);
-  const bulletCount = day.entry?.quick_notes.length ?? 0;
+  const noteCount = day.entry?.quick_notes.length ?? 0;
   const hasWorkout = day.whoopWorkouts.length > 0 || day.workoutSessions.length > 0;
 
   return (
@@ -577,20 +772,11 @@ function ArchiveRow({
           {relativeTag ? (
             <span className="font-mono text-[11px] text-on-surface-muted">{relativeTag}</span>
           ) : null}
-          {unsaved ? (
-            <span className="font-mono text-[11px] text-on-surface-muted">Unsaved</span>
-          ) : null}
         </span>
         {rating != null ? (
-          <span className="flex items-center gap-1">
-            <span className="sr-only">Day rating {rating} of 5</span>
-            {RATING_VALUES.map((n) => (
-              <span
-                key={n}
-                aria-hidden="true"
-                className={`h-1.5 w-1.5 rounded-full ${n <= rating ? 'bg-on-surface' : 'bg-outline'}`}
-              />
-            ))}
+          <span className="font-mono text-[11px] tabular-nums text-on-surface-variant">
+            <span className="sr-only">Day rating </span>
+            {rating}/5
           </span>
         ) : null}
       </span>
@@ -602,14 +788,13 @@ function ArchiveRow({
       {recovery != null ||
       sleep != null ||
       day.hydrationMl > 0 ||
-      bulletCount > 0 ||
+      noteCount > 0 ||
       day.studyMinutes > 0 ||
       hasWorkout ? (
         <span className="flex flex-wrap items-center gap-1">
           {recovery != null ? (
             <span className={`${archivePillClass} ${getRecoveryColorClass(recovery)}`}>
-              <span className="sr-only">Recovery </span>
-              {Math.round(recovery)}%
+              Rec {Math.round(recovery)}%
             </span>
           ) : null}
           {sleep != null ? (
@@ -620,13 +805,12 @@ function ArchiveRow({
           ) : null}
           {day.hydrationMl > 0 ? (
             <span className={`${archivePillClass} text-water-cyan`}>
-              <span className="sr-only">Hydration </span>
-              {formatLiters(day.hydrationMl)}
+              {formatBottleCount(day.hydrationMl, bottleSizeMl)}/{goalBottles} btl
             </span>
           ) : null}
-          {bulletCount > 0 ? (
+          {noteCount > 0 ? (
             <span className={`${archivePillClass} text-on-surface-muted`}>
-              {bulletCount} bullet{bulletCount === 1 ? '' : 's'}
+              {noteCount} note{noteCount === 1 ? '' : 's'}
             </span>
           ) : null}
           {day.studyMinutes > 0 ? (
@@ -643,39 +827,63 @@ function ArchiveRow({
   );
 }
 
+interface SyncState {
+  draft: DayDraft;
+  saved: DayDraft;
+  revision: number;
+  timer: number | null;
+  tagText: string;
+  inFlight: number;
+}
+
 function DayWorkspace({
+  data,
   day,
   selectedDate,
-  draft: storedDraft,
-  onDraftChange,
-  onDraftSaved,
-  onEntryUpdated,
-  onStudyChanged,
+  onSelectDate,
 }: {
+  data: OSPayload;
   day: DaySummary;
   selectedDate: string;
-  draft: DayDraft | null;
-  onDraftChange: (next: DayDraft) => void;
-  onDraftSaved: (snapshot: DayDraft) => void;
-  onEntryUpdated: (entry: DailyEntry) => void;
-  onStudyChanged: () => Promise<void>;
+  onSelectDate: (day: string) => void;
 }) {
   const uid = useId();
-  const { refresh, logWater } = useOS();
+  const { applyEntryUpdate, appendQuickBullet } = useOS();
+  const todayDate = data.todayDate;
+  const storageKey = backupKey(data.user.id, selectedDate);
   const editorRef = useRef<HTMLTextAreaElement>(null);
 
-  const [latestEntry, setLatestEntry] = useState<DailyEntry | null>(null);
-  const entry =
-    latestEntry &&
-    (!day.entry || Date.parse(latestEntry.updated_at) > Date.parse(day.entry.updated_at))
-      ? latestEntry
-      : day.entry;
-  const saved = draftFromEntry(entry);
-  const draft = storedDraft ?? saved;
-  const dirty = storedDraft != null && !draftsEqual(storedDraft, saved);
+  const [initial] = useState(() => {
+    const entry = newestEntry(day.entry, confirmedEntries.get(storageKey));
+    const saved = draftFromEntry(entry);
+    const backup = readBackup(storageKey);
+    const restored = backup && !draftsEqual(backup, saved) ? stripBackup(backup) : null;
+    return { entry, saved, restored, revision: restored && backup ? backup.baseRevision : entryRevision(entry) };
+  });
 
-  const [mode, setMode] = useState<EditorMode>('write');
-  const [focusToken, setFocusToken] = useState(0);
+  const [confirmed, setConfirmed] = useState<DailyEntry | null>(initial.entry);
+  const entry = mergeEntry(day.entry, confirmed);
+  const [draft, setDraft] = useState<DayDraft>(initial.restored ?? initial.saved);
+  const [saved, setSaved] = useState<DayDraft>(initial.saved);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const syncRef = useRef<SyncState>({
+    draft: initial.restored ?? initial.saved,
+    saved: initial.saved,
+    revision: initial.revision,
+    timer: null,
+    tagText: '',
+    inFlight: 0,
+  });
+
+  const [mode, setMode] = useState<EditorMode>(() =>
+    selectedDate !== todayDate && (initial.restored ?? initial.saved).markdown.trim() !== ''
+      ? 'read'
+      : 'write',
+  );
+  const [caret, setCaret] = useState<{ index: number; token: number } | null>(null);
+  const appliedCaretRef = useRef(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
@@ -683,25 +891,233 @@ function DayWorkspace({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
   const [tagText, setTagText] = useState('');
-  const [waterBusy, setWaterBusy] = useState(false);
+  const [undo, setUndo] = useState<UndoBanner | null>(null);
 
-  useEffect(() => {
-    if (focusToken === 0) return;
-    const el = editorRef.current;
-    if (!el) return;
-    el.focus();
-    const end = el.value.length;
-    el.setSelectionRange(end, end);
-    el.scrollTop = el.scrollHeight;
-  }, [focusToken]);
+  const dirty = !draftsEqual(draft, saved);
+
+  const adoptEntry = useCallback(
+    (next: DailyEntry) => {
+      const sync = syncRef.current;
+      const nextSaved = draftFromEntry(next);
+      const wasClean = draftsEqual(sync.draft, sync.saved);
+      setConfirmed(next);
+      if (wasClean) {
+        sync.draft = nextSaved;
+        sync.saved = nextSaved;
+        sync.revision = entryRevision(next);
+        setDraft(nextSaved);
+        setSaved(nextSaved);
+        return;
+      }
+      if (draftsEqual(sync.draft, nextSaved)) {
+        sync.saved = nextSaved;
+        sync.revision = entryRevision(next);
+        setSaved(nextSaved);
+        const backup = readBackup(storageKey);
+        if (backup && draftsEqual(backup, nextSaved)) clearBackup(storageKey);
+        return;
+      }
+      // Keep local edits; only advance the baseline when the server copy is unchanged.
+      if (draftsEqual(sync.saved, nextSaved)) {
+        sync.revision = Math.max(sync.revision, entryRevision(next));
+      }
+    },
+    [storageKey],
+  );
+
+  const commitEntry = useCallback(
+    (next: DailyEntry) => {
+      publishEntry(storageKey, next);
+      applyEntryUpdate(next);
+    },
+    [applyEntryUpdate, storageKey],
+  );
+
+  const persist = useCallback(
+    async (keepalive: boolean): Promise<boolean> => {
+      const sync = syncRef.current;
+      if (draftsEqual(sync.draft, sync.saved)) return true;
+      const snapshot = sync.draft;
+      sync.inFlight += 1;
+      setSaving(true);
+      setSaveError(null);
+      try {
+        const { entry: savedEntry } = await journalRequest<{ entry: DailyEntry }>(
+          'POST',
+          entryPayload(selectedDate, snapshot),
+          keepalive,
+        );
+        if (!savedEntry) throw new Error('Unable to save this journal entry.');
+        const confirmedDraft = draftFromEntry(savedEntry);
+        sync.saved = confirmedDraft;
+        sync.revision = entryRevision(savedEntry);
+        if (draftsEqual(sync.draft, snapshot)) {
+          sync.draft = confirmedDraft;
+          setDraft(confirmedDraft);
+        }
+        setSaved(confirmedDraft);
+        const backup = readBackup(storageKey);
+        if (backup) {
+          if (draftsEqual(backup, snapshot)) clearBackup(storageKey);
+          else writeBackup(storageKey, stripBackup(backup), sync.revision);
+        }
+        setConfirmed(savedEntry);
+        commitEntry(savedEntry);
+        return true;
+      } catch (err) {
+        setSaveError(errorMessage(err));
+        return false;
+      } finally {
+        sync.inFlight -= 1;
+        setSaving(false);
+      }
+    },
+    [commitEntry, selectedDate, storageKey],
+  );
+
+  const setLocalDraft = useCallback(
+    (next: DayDraft) => {
+      const sync = syncRef.current;
+      sync.draft = next;
+      setDraft(next);
+      if (sync.inFlight === 0 && draftsEqual(next, sync.saved)) clearBackup(storageKey);
+      else writeBackup(storageKey, next, sync.revision);
+    },
+    [storageKey],
+  );
+
+  const commitPendingTag = useCallback(() => {
+    const sync = syncRef.current;
+    const raw = sync.tagText;
+    if (!raw) return;
+    sync.tagText = '';
+    setTagText('');
+    const tags = cleanTags([...sync.draft.tags, ...raw.split(',')]);
+    if (tags.length !== sync.draft.tags.length) setLocalDraft({ ...sync.draft, tags });
+  }, [setLocalDraft]);
+
+  const flush = useCallback(
+    (options: { keepalive?: boolean; includeTag?: boolean } = {}): Promise<boolean> => {
+      const sync = syncRef.current;
+      if (sync.timer != null) {
+        window.clearTimeout(sync.timer);
+        sync.timer = null;
+      }
+      if (options.includeTag) commitPendingTag();
+      if (sync.inFlight === 0 && draftsEqual(sync.draft, sync.saved)) return Promise.resolve(true);
+      sync.inFlight += 1;
+      return enqueue(storageKey, async () => {
+        try {
+          return await persist(options.keepalive ?? false);
+        } finally {
+          sync.inFlight -= 1;
+        }
+      });
+    },
+    [commitPendingTag, persist, storageKey],
+  );
+
+  const schedule = useCallback(() => {
+    const sync = syncRef.current;
+    if (sync.timer != null) window.clearTimeout(sync.timer);
+    sync.timer = window.setTimeout(() => {
+      sync.timer = null;
+      void flush();
+    }, AUTOSAVE_DELAY_MS);
+  }, [flush]);
 
   function update(patch: Partial<DayDraft>) {
-    onDraftChange({ ...draft, ...patch });
+    setLocalDraft({ ...syncRef.current.draft, ...patch });
+    schedule();
   }
 
-  function focusEditor() {
+  useEffect(() => {
+    const listeners = dayListeners.get(storageKey) ?? new Set<(next: DailyEntry) => void>();
+    listeners.add(adoptEntry);
+    dayListeners.set(storageKey, listeners);
+    return () => {
+      listeners.delete(adoptEntry);
+    };
+  }, [adoptEntry, storageKey]);
+
+  const liveEntry = day.entry;
+  useEffect(() => {
+    if (!liveEntry || entryRevision(liveEntry) === 0) return;
+    const known = confirmedEntries.get(storageKey);
+    if (known && entryRevision(known) >= entryRevision(liveEntry)) return;
+    const serverEntry: DailyEntry = {
+      ...liveEntry,
+      quick_notes: liveEntry.quick_notes.filter((b) => !b.pending),
+    };
+    publishEntry(storageKey, serverEntry);
+  }, [liveEntry, storageKey]);
+
+  useEffect(() => {
+    const sync = syncRef.current;
+    const backup = readBackup(storageKey);
+    if (backup && draftsEqual(backup, sync.saved) && draftsEqual(sync.draft, sync.saved)) {
+      clearBackup(storageKey);
+    }
+    if (!draftsEqual(sync.draft, sync.saved)) schedule();
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') void flush({ keepalive: true, includeTag: true });
+    };
+    const onPageHide = () => {
+      void flush({ keepalive: true, includeTag: true });
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void flush({ includeTag: true });
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('keydown', onKeyDown);
+      void flush({ keepalive: true, includeTag: true });
+    };
+  }, [flush, schedule, storageKey]);
+
+  useEffect(() => {
+    if (!undo) return;
+    const id = window.setTimeout(() => setUndo(null), undo.kind === 'delete' ? 6000 : 12000);
+    return () => window.clearTimeout(id);
+  }, [undo]);
+
+  useLayoutEffect(() => {
+    const el = editorRef.current;
+    if (!el || mode !== 'write') return;
+    resizeEditor(el);
+    if (caret && caret.token !== appliedCaretRef.current) {
+      appliedCaretRef.current = caret.token;
+      const index = Math.min(caret.index, el.value.length);
+      el.focus();
+      el.setSelectionRange(index, index);
+    }
+  }, [draft.markdown, mode, caret]);
+
+  useEffect(() => {
+    if (mode !== 'write') return;
+    const el = editorRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let width = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth === width) return;
+      width = el.clientWidth;
+      resizeEditor(el);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [mode]);
+
+  function focusEditorAt(index: number) {
     setMode('write');
-    setFocusToken((n) => n + 1);
+    setCaret((prev) => ({ index, token: (prev?.token ?? 0) + 1 }));
   }
 
   async function run(key: string, task: () => Promise<void>) {
@@ -718,42 +1134,17 @@ function DayWorkspace({
     }
   }
 
-  function rememberEntry(next: DailyEntry) {
-    setLatestEntry(next);
-    onEntryUpdated(next);
-  }
-
-  async function persistDraft(snapshot: DayDraft) {
-    const { entry } = await journalRequest<{ entry: DailyEntry }>(
-      'POST',
-      entryPayload(selectedDate, snapshot),
-    );
-    rememberEntry(entry);
-    return entry;
-  }
-
-  function saveEntry() {
-    const snapshot = draft;
-    void run('save', async () => {
-      await persistDraft(snapshot);
-      await refresh();
-      onDraftSaved(snapshot);
-    });
-  }
-
   function addBullet() {
     const text = bulletText.trim();
     if (!text) return;
-    void run('bullet', async () => {
-      const { entry } = await journalRequest<{ entry: DailyEntry }>('POST', {
-        action: 'append_bullet',
-        day_date: selectedDate,
-        text,
-      });
-      rememberEntry(entry);
-      setBulletText('');
-      await refresh();
-      setNotice('Quick note added.');
+    setBulletText('');
+    setError(null);
+    setNotice('Quick note added.');
+    void appendQuickBullet(selectedDate, text).then((result) => {
+      if (!result.ok) {
+        setError(result.error || 'Could not save quick note.');
+        setBulletText((current) => current || text);
+      }
     });
   }
 
@@ -773,76 +1164,168 @@ function DayWorkspace({
       return;
     }
     void run(`edit-${b.id}`, async () => {
-      const { entry } = await journalRequest<{ entry: DailyEntry }>('PATCH', {
-        action: 'update_bullet',
-        day_date: selectedDate,
-        bullet_id: b.id,
-        text,
+      await enqueue(storageKey, async () => {
+        const result = await journalRequest<{ entry: DailyEntry }>('PATCH', {
+          action: 'update_bullet',
+          day_date: selectedDate,
+          bullet_id: b.id,
+          text,
+        });
+        commitEntry(result.entry);
       });
-      rememberEntry(entry);
       setEditingId(null);
-      await refresh();
       setNotice('Quick note updated.');
     });
   }
 
   function deleteBullet(b: QuickNoteItem) {
     void run(`delete-${b.id}`, async () => {
-      const { entry } = await journalRequest<{ entry: DailyEntry }>('PATCH', {
-        action: 'delete_bullet',
-        day_date: selectedDate,
-        bullet_id: b.id,
+      await enqueue(storageKey, async () => {
+        const result = await journalRequest<{ entry: DailyEntry }>('PATCH', {
+          action: 'delete_bullet',
+          day_date: selectedDate,
+          bullet_id: b.id,
+        });
+        commitEntry(result.entry);
       });
-      rememberEntry(entry);
-      await refresh();
-      setNotice('Quick note deleted.');
+      setUndo({ kind: 'delete', bullet: { id: b.id, text: b.text, created_at: b.created_at } });
     });
+  }
+
+  function replaceMarkdown(nextEntry: DailyEntry) {
+    const sync = syncRef.current;
+    const serverDraft = draftFromEntry(nextEntry);
+    const wasClean = draftsEqual(sync.draft, sync.saved);
+    sync.saved = serverDraft;
+    sync.revision = entryRevision(nextEntry);
+    sync.draft = wasClean ? serverDraft : { ...sync.draft, markdown: serverDraft.markdown };
+    setSaved(serverDraft);
+    setDraft(sync.draft);
+    if (draftsEqual(sync.draft, serverDraft)) clearBackup(storageKey);
+    else {
+      writeBackup(storageKey, sync.draft, sync.revision);
+      schedule();
+    }
+    setConfirmed(nextEntry);
+    commitEntry(nextEntry);
   }
 
   function promoteBullet(b: QuickNoteItem) {
-    const snapshot = draft;
-    const wasDirty = dirty;
     void run(`promote-${b.id}`, async () => {
-      if (wasDirty) await persistDraft(snapshot);
-      const { entry } = await journalRequest<{ entry: DailyEntry }>('PATCH', {
-        action: 'promote_bullet',
-        day_date: selectedDate,
-        bullet_id: b.id,
+      commitPendingTag();
+      const sync = syncRef.current;
+      if (sync.timer != null) {
+        window.clearTimeout(sync.timer);
+        sync.timer = null;
+      }
+      const promoted = await enqueue(storageKey, async () => {
+        if (!(await persist(false))) {
+          throw new Error('Save your journal changes before expanding this note.');
+        }
+        const result = await journalRequest<{
+          entry: DailyEntry;
+          promotedBullet?: QuickNoteItem;
+          previousMarkdown?: string;
+        }>('PATCH', {
+          action: 'promote_bullet',
+          day_date: selectedDate,
+          bullet_id: b.id,
+        });
+        replaceMarkdown(result.entry);
+        return result;
       });
-      rememberEntry(entry);
-      await refresh();
-      onDraftSaved(snapshot);
-      focusEditor();
-      setNotice('Quick note moved into the journal.');
+      const markdown = promoted.entry.journal_markdown;
+      focusEditorAt(markdown.length);
+      const bullet = promoted.promotedBullet ?? b;
+      setUndo({
+        kind: 'promote',
+        bullet: { id: bullet.id, text: bullet.text, created_at: bullet.created_at },
+        previousMarkdown: promoted.previousMarkdown ?? '',
+        promotedMarkdown: markdown,
+      });
     });
   }
 
-  async function addWater() {
-    setWaterBusy(true);
-    setError(null);
-    try {
-      const ok = await logWater(250, selectedDate);
-      if (!ok) throw new Error('Unable to log water.');
-      setNotice('Added 250ml of water.');
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setWaterBusy(false);
-    }
+  function runUndo(banner: UndoBanner) {
+    void run('undo', async () => {
+      commitPendingTag();
+      const sync = syncRef.current;
+      if (sync.timer != null) {
+        window.clearTimeout(sync.timer);
+        sync.timer = null;
+      }
+      await enqueue(storageKey, async () => {
+        if (!(await persist(false))) {
+          throw new Error('Save your journal changes before undoing.');
+        }
+        const current = syncRef.current.saved.markdown;
+        const markdown =
+          banner.kind === 'promote'
+            ? undoPromotion(current, banner.previousMarkdown, banner.promotedMarkdown)
+            : current;
+        const result = await journalRequest<{ entry: DailyEntry }>('PATCH', {
+          action: 'restore_bullet',
+          day_date: selectedDate,
+          bullet: banner.bullet,
+          journal_markdown: markdown,
+        });
+        replaceMarkdown(result.entry);
+      });
+      setUndo(null);
+      setNotice('Quick note restored.');
+    });
   }
 
-  function addTag() {
-    const tag = tagText.trim().replace(/^#/, '');
-    if (!tag) return;
-    if (draft.tags.length >= 15) {
-      setError('You can add up to 15 tags.');
+  function insertTemplate(template: (typeof PROMPT_TEMPLATES)[number]) {
+    const current = syncRef.current.draft.markdown;
+    const existing = findHeading(current, template.label);
+    if (existing >= 0) {
+      setNotice(`${template.label} is already in this entry.`);
+      focusEditorAt(existing);
       return;
     }
-    update({ tags: cleanTags([...draft.tags, tag]) });
-    setTagText('');
+    const next = appendBlock(current, template.markdown);
+    update({ markdown: next });
+    focusEditorAt(next.length);
   }
 
-  function onBulletSubmit(e: SubmitEvent<HTMLFormElement>) {
+  function onEditorKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key !== 'Enter' || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey || isComposing(e)) {
+      return;
+    }
+    const el = e.currentTarget;
+    const { selectionStart, selectionEnd, value } = el;
+    if (selectionStart !== selectionEnd) return;
+    const lineStart = value.lastIndexOf('\n', selectionStart - 1) + 1;
+    const line = value.slice(lineStart, selectionStart);
+    const match = /^(\s*)- (.*)$/.exec(line);
+    if (!match) return;
+    e.preventDefault();
+    if (match[2].trim() === '') {
+      const next = value.slice(0, lineStart) + value.slice(selectionStart);
+      update({ markdown: next });
+      focusEditorAt(lineStart);
+      return;
+    }
+    const insertion = `\n${match[1]}- `;
+    const next = value.slice(0, selectionStart) + insertion + value.slice(selectionStart);
+    if (next.length > 40000) return;
+    update({ markdown: next });
+    focusEditorAt(selectionStart + insertion.length);
+  }
+
+  function onTagChange(value: string) {
+    syncRef.current.tagText = value;
+    setTagText(value);
+  }
+
+  function finishTag() {
+    if (!syncRef.current.tagText) return;
+    commitPendingTag();
+    if (!draftsEqual(syncRef.current.draft, syncRef.current.saved)) schedule();
+  }
+
+  function onBulletSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     addBullet();
   }
@@ -853,9 +1336,8 @@ function DayWorkspace({
   const rhr = toNumber(metrics?.resting_heart_rate);
   const sleep = toNumber(metrics?.sleep_duration_min);
   const strain = toNumber(metrics?.strain);
-  const dayHydrationMl = day.hydrationMl;
   const bullets = entry?.quick_notes ?? [];
-  const promoting = busy?.startsWith('promote-') ?? false;
+  const locked = (busy?.startsWith('promote-') ?? false) || busy === 'undo';
   const moods = draft.mood && !MOODS.includes(draft.mood) ? [...MOODS, draft.mood] : MOODS;
 
   const workoutChips = [
@@ -866,22 +1348,21 @@ function DayWorkspace({
         label: [
           w.sport_name || 'Workout',
           s != null ? `${s.toFixed(1)} Strain` : null,
-          TIME_OF_DAY_LABELS[workoutTimeOfDay(w)],
+          TIME_OF_DAY_LABELS[workoutTimeOfDay(w, data.timezone)],
         ]
           .filter(Boolean)
           .join(' · '),
       };
     }),
     ...day.workoutSessions.map((session) => {
-      const started = new Date(session.started_at);
+      const volume = Math.round(toNumber(session.total_volume_lb) ?? 0);
       return {
         key: `session-${session.id}`,
         label: [
           session.title,
           `${session.sets.length} set${session.sets.length === 1 ? '' : 's'}`,
-          Number.isNaN(started.getTime())
-            ? null
-            : TIME_OF_DAY_LABELS[timeOfDayForHour(started.getHours())],
+          volume > 0 ? `${volume.toLocaleString('en-US')} lb` : null,
+          formatTime24(session.started_at, data.timezone),
         ]
           .filter(Boolean)
           .join(' · '),
@@ -889,56 +1370,78 @@ function DayWorkspace({
     }),
   ];
 
-  const saveStatus = busy === 'save' ? 'Saving…' : dirty ? 'Unsaved changes' : 'Saved';
+  const saveStatus = saving ? 'Saving…' : dirty ? 'Unsaved' : 'Saved';
 
   return (
     <section
       aria-label="Inside-the-Day Workspace"
-      className="rounded-2xl bg-surface border border-outline-subtle p-6 sm:p-8 flex flex-col gap-6"
+      className="flex flex-col gap-6 rounded-2xl border border-outline-subtle bg-surface p-4 sm:p-8"
     >
-      <header className="flex flex-col gap-4 border-b border-outline-subtle pb-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="font-headline text-[20px] leading-7 text-on-surface">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-subtle pb-4">
+        <div className="flex min-w-0 items-center gap-2">
+          <button
+            type="button"
+            aria-label="Previous day"
+            className={chevronButtonClass}
+            onClick={() => onSelectDate(shiftDay(selectedDate, -1))}
+          >
+            <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+          </button>
+          <h2 className="min-w-0 truncate font-headline text-[20px] leading-7 text-on-surface">
             {formatDateLong(selectedDate)}
           </h2>
-          <div className="ml-auto flex items-center gap-3">
-            <span role="status" className="font-mono text-[11px] text-on-surface-muted">
-              {saveStatus}
-            </span>
+          <button
+            type="button"
+            aria-label="Next day"
+            className={chevronButtonClass}
+            disabled={selectedDate >= todayDate}
+            onClick={() => onSelectDate(shiftDay(selectedDate, 1))}
+          >
+            <ChevronRight className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+        <div className="ml-auto flex items-center gap-2">
+          <span role="status" aria-live="polite" className="font-mono text-[11px] text-on-surface-muted">
+            {saveStatus}
+          </span>
+          {dirty && !saving ? (
             <button
               type="button"
-              className={primaryButtonClass}
-              disabled={busy !== null}
-              onClick={saveEntry}
+              className={`${quietButtonClass} min-h-8 px-3 py-1 text-xs`}
+              title="Save (Cmd/Ctrl+S)"
+              onClick={() => void flush({ includeTag: true })}
             >
-              Save Entry
+              Save
             </button>
-          </div>
+          ) : null}
         </div>
+      </header>
 
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3 xl:grid-cols-6">
+      {saveError ? (
+        <p
+          role="alert"
+          className="rounded-xl border border-outline bg-surface-container px-4 py-3 font-body text-[13px] text-on-surface"
+        >
+          {saveError} Your draft is kept on this device.
+        </p>
+      ) : null}
+
+      <section aria-label="Biometrics and hydration" className="flex flex-col gap-3">
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-5">
           <Metric label="Recovery" tone={getRecoveryColorClass(recovery)}>
             {recovery != null ? `${Math.round(recovery)}%` : '—'}
           </Metric>
-          <Metric label="HRV">{hrv != null ? `${Math.round(hrv)} ms` : '—'}</Metric>
-          <Metric label="RHR">{rhr != null ? `${Math.round(rhr)} bpm` : '—'}</Metric>
-          <Metric label="Sleep" tone={sleep != null ? 'text-sleep-indigo' : undefined}>
+          <Metric label="HRV" tone={hrv != null ? 'text-on-surface' : 'text-on-surface-muted'}>
+            {hrv != null ? `${Math.round(hrv)} ms` : '—'}
+          </Metric>
+          <Metric label="RHR" tone={rhr != null ? 'text-on-surface' : 'text-on-surface-muted'}>
+            {rhr != null ? `${Math.round(rhr)} bpm` : '—'}
+          </Metric>
+          <Metric label="Sleep" tone={sleep != null ? 'text-sleep-indigo' : 'text-on-surface-muted'}>
             {formatMinutes(sleep)}
           </Metric>
-          <Metric label="Strain">{strain != null ? strain.toFixed(1) : '—'}</Metric>
-          <Metric label="Hydration" tone="text-water-cyan">
-            <span className="flex flex-wrap items-center gap-2">
-              {formatLiters(dayHydrationMl)}
-              <button
-                type="button"
-                onClick={() => void addWater()}
-                disabled={waterBusy}
-                aria-label={`Add 250ml of water to ${formatDateShort(selectedDate)}`}
-                className="rounded-full border border-outline-subtle bg-surface-container-low px-2 py-0.5 font-mono text-[11px] tabular-nums text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-50"
-              >
-                +250ml
-              </button>
-            </span>
+          <Metric label="Strain" tone={strain != null ? 'text-on-surface' : 'text-on-surface-muted'}>
+            {strain != null ? strain.toFixed(1) : '—'}
           </Metric>
         </dl>
 
@@ -954,7 +1457,9 @@ function DayWorkspace({
             ))}
           </ul>
         ) : null}
-      </header>
+
+        <WaterBottleCard dayDate={selectedDate} variant="inline" />
+      </section>
 
       {error ? (
         <p
@@ -968,7 +1473,10 @@ function DayWorkspace({
         {notice}
       </p>
 
-      <section aria-labelledby={`${uid}-bullets`} className="flex flex-col gap-3">
+      <section
+        aria-labelledby={`${uid}-bullets`}
+        className="flex flex-col gap-3 border-t border-outline-subtle pt-6"
+      >
         <h3 id={`${uid}-bullets`} className="font-body text-xs font-medium text-on-surface-muted">
           Quick notes
         </h3>
@@ -980,8 +1488,14 @@ function DayWorkspace({
             id={`${uid}-bullet`}
             type="text"
             maxLength={600}
+            autoComplete="off"
+            enterKeyHint="send"
             value={bulletText}
-            placeholder="- drop a quick note for this day..."
+            placeholder={
+              selectedDate === todayDate
+                ? 'Quick note for today…'
+                : 'Quick note for ' + formatDateShort(selectedDate) + '…'
+            }
             onChange={(e) => setBulletText(e.target.value)}
             onKeyDown={(e) => {
               if (isImeSafeEnter(e)) {
@@ -991,110 +1505,132 @@ function DayWorkspace({
             }}
             className={`${inputClass} min-w-0 flex-1`}
           />
-          <button
-            type="submit"
-            className={quietButtonClass}
-            disabled={busy !== null || !bulletText.trim()}
-          >
+          <button type="submit" className={`${quietButtonClass} min-h-11`} disabled={!bulletText.trim()}>
             Add
           </button>
         </form>
 
         {bullets.length > 0 ? (
           <ul className="flex flex-col divide-y divide-outline-subtle">
-            {bullets.map((b) => (
-              <li key={b.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5">
-                <span aria-hidden="true" className="font-mono text-sm text-on-surface-muted">
-                  -
-                </span>
-                {editingId === b.id ? (
-                  <form
-                    className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      saveEdit(b);
-                    }}
-                  >
-                    <label htmlFor={`${uid}-edit-${b.id}`} className="sr-only">
-                      Edit quick note
-                    </label>
-                    <input
-                      id={`${uid}-edit-${b.id}`}
-                      type="text"
-                      autoFocus
-                      maxLength={600}
-                      value={editingText}
-                      onChange={(e) => setEditingText(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (isImeSafeEnter(e)) {
-                          e.preventDefault();
-                          saveEdit(b);
-                        } else if (e.key === 'Escape') {
-                          setEditingId(null);
-                        }
+            {bullets.map((b) => {
+              const disabled = busy !== null || Boolean(b.pending);
+              return (
+                <li key={b.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2">
+                  <span aria-hidden="true" className="font-mono text-sm text-on-surface-muted">
+                    -
+                  </span>
+                  {editingId === b.id ? (
+                    <form
+                      className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        saveEdit(b);
                       }}
-                      className={`${inputClass} min-w-0 flex-1`}
-                    />
-                    <button type="submit" className={quietButtonClass} disabled={busy !== null}>
-                      Save
-                    </button>
-                    <button
-                      type="button"
-                      className="px-2 py-1 font-body text-xs text-on-surface-muted hover:text-on-surface"
-                      onClick={() => setEditingId(null)}
                     >
-                      Cancel
-                    </button>
-                  </form>
-                ) : (
-                  <>
-                    <p
-                      className="min-w-0 flex-1 break-words font-body text-sm leading-6 text-on-surface"
-                      onDoubleClick={() => startEdit(b)}
-                      title="Double-click to edit"
-                    >
-                      {b.text}
-                    </p>
-                    <time
-                      dateTime={b.created_at}
-                      className="font-mono text-[11px] tabular-nums text-on-surface-muted"
-                    >
-                      {formatTime24(b.created_at)}
-                    </time>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => startEdit(b)}
-                        disabled={busy !== null}
-                        aria-label={`Edit quick note: ${b.text}`}
-                        className="rounded-full px-2 py-1 font-body text-xs text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:opacity-50"
-                      >
-                        Edit
+                      <label htmlFor={`${uid}-edit-${b.id}`} className="sr-only">
+                        Edit quick note
+                      </label>
+                      <input
+                        id={`${uid}-edit-${b.id}`}
+                        type="text"
+                        autoFocus
+                        maxLength={600}
+                        value={editingText}
+                        onChange={(e) => setEditingText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (isImeSafeEnter(e)) {
+                            e.preventDefault();
+                            saveEdit(b);
+                          } else if (e.key === 'Escape') {
+                            setEditingId(null);
+                          }
+                        }}
+                        className={`${inputClass} min-w-0 flex-1`}
+                      />
+                      <button type="submit" className={quietButtonClass} disabled={busy !== null}>
+                        Save
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => promoteBullet(b)}
-                        disabled={busy !== null}
-                        aria-label={`Expand quick note into journal: ${b.text}`}
-                        className="rounded-full border border-outline-subtle px-2.5 py-1 font-body text-xs text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-50"
-                      >
-                        Expand →
+                      <button type="button" className={textButtonClass} onClick={() => setEditingId(null)}>
+                        Cancel
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => deleteBullet(b)}
-                        disabled={busy !== null}
-                        aria-label={`Delete quick note: ${b.text}`}
-                        className="inline-flex h-6 w-6 items-center justify-center rounded-full text-on-surface-muted transition-colors duration-100 hover:bg-surface-container-high hover:text-on-surface disabled:opacity-50"
+                    </form>
+                  ) : (
+                    <>
+                      <p
+                        className={`min-w-0 flex-1 basis-40 break-words font-body text-sm leading-6 ${
+                          b.pending ? 'text-on-surface-variant' : 'text-on-surface'
+                        }`}
                       >
-                        <X className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                    </div>
-                  </>
-                )}
-              </li>
-            ))}
+                        {b.text}
+                      </p>
+                      <div className="ml-auto flex items-center gap-1">
+                        <time
+                          dateTime={b.created_at}
+                          className="mr-1 font-mono text-[11px] tabular-nums text-on-surface-muted"
+                        >
+                          {formatTime24(b.created_at, data.timezone)}
+                        </time>
+                        <button
+                          type="button"
+                          onClick={() => startEdit(b)}
+                          disabled={disabled}
+                          aria-label={`Edit quick note: ${b.text}`}
+                          className={textButtonClass}
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => promoteBullet(b)}
+                          disabled={disabled}
+                          aria-label={`Expand quick note into journal: ${b.text}`}
+                          className="inline-flex min-h-8 items-center rounded-full border border-outline-subtle px-2.5 font-body text-xs text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-40"
+                        >
+                          Expand →
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteBullet(b)}
+                          disabled={disabled}
+                          aria-label={`Delete quick note: ${b.text}`}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-full font-body text-[16px] text-on-surface-muted transition-colors duration-100 hover:bg-surface-container-high hover:text-on-surface disabled:opacity-40"
+                        >
+                          <span aria-hidden="true">×</span>
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </li>
+              );
+            })}
           </ul>
+        ) : null}
+
+        {undo ? (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-3 rounded-xl border border-outline-subtle bg-surface-container-low px-3 py-1.5 font-body text-[13px] text-on-surface-variant"
+          >
+            <span>
+              {undo.kind === 'promote' ? 'Moved to journal' : 'Note deleted'} ·{' '}
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => runUndo(undo)}
+                className="min-h-8 font-medium text-on-surface underline underline-offset-2 disabled:opacity-50"
+              >
+                Undo
+              </button>
+            </span>
+            <button
+              type="button"
+              aria-label="Dismiss"
+              onClick={() => setUndo(null)}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-full text-on-surface-muted hover:text-on-surface"
+            >
+              <span aria-hidden="true">×</span>
+            </button>
+          </div>
         ) : null}
       </section>
 
@@ -1117,7 +1653,7 @@ function DayWorkspace({
                 type="button"
                 aria-pressed={mode === m}
                 onClick={() => setMode(m)}
-                className={`rounded-full px-3 py-1 font-body text-xs transition-colors duration-100 ${
+                className={`min-h-8 rounded-full px-3.5 font-body text-xs transition-colors duration-100 ${
                   mode === m
                     ? 'bg-surface-container-high text-on-surface'
                     : 'text-on-surface-muted hover:text-on-surface'
@@ -1130,41 +1666,29 @@ function DayWorkspace({
         </div>
 
         <fieldset
-          disabled={promoting}
-          className="flex min-w-0 flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-low p-4"
+          disabled={locked}
+          className="flex min-w-0 flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-low p-3 sm:p-4"
         >
-          <legend className="sr-only">Journal entry details</legend>
-          <ControlRow label="Prompt">
-            {PROMPT_TEMPLATES.map((t) => (
-              <button
-                key={t.label}
-                type="button"
-                className={chipClass(false)}
-                onClick={() => {
-                  update({ journal_markdown: appendBlock(draft.journal_markdown, t.markdown) });
-                  focusEditor();
-                }}
-              >
-                {t.label}
-              </button>
-            ))}
+          <legend className="sr-only">Journal templates and check-in</legend>
+          <ControlRow label="Template">
+            {PROMPT_TEMPLATES.map((t) => {
+              const inserted = findHeading(draft.markdown, t.label) >= 0;
+              return (
+                <button
+                  key={t.label}
+                  type="button"
+                  className={chipClass(false)}
+                  aria-disabled={inserted}
+                  title={inserted ? `${t.label} is already in this entry` : `Insert ${t.label}`}
+                  onClick={() => insertTemplate(t)}
+                >
+                  {inserted ? `✓ ${t.label}` : t.label}
+                </button>
+              );
+            })}
           </ControlRow>
 
-          <ControlRow label="Mood">
-            {moods.map((mood) => (
-              <button
-                key={mood}
-                type="button"
-                aria-pressed={draft.mood === mood}
-                className={chipClass(draft.mood === mood)}
-                onClick={() => update({ mood: draft.mood === mood ? null : mood })}
-              >
-                {mood}
-              </button>
-            ))}
-          </ControlRow>
-
-          <div className="flex flex-wrap gap-x-6 gap-y-3">
+          <div className="flex flex-wrap gap-x-6 gap-y-3 border-t border-outline-subtle pt-3">
             <RatingSelector
               label="Day Rating"
               value={draft.day_rating}
@@ -1182,18 +1706,32 @@ function DayWorkspace({
             />
           </div>
 
+          <ControlRow label="Mood">
+            {moods.map((mood) => (
+              <button
+                key={mood}
+                type="button"
+                aria-pressed={draft.mood === mood}
+                className={chipClass(draft.mood === mood)}
+                onClick={() => update({ mood: draft.mood === mood ? null : mood })}
+              >
+                {mood}
+              </button>
+            ))}
+          </ControlRow>
+
           <ControlRow label="Tags">
             {Array.from(new Set(draft.tags)).map((tag) => (
               <span
                 key={tag}
-                className="inline-flex items-center gap-1 rounded-full border border-outline-subtle bg-surface-container py-0.5 pr-1 pl-2.5 font-mono text-[11px] text-on-surface-variant"
+                className="inline-flex min-h-8 items-center gap-1 rounded-full border border-outline-subtle bg-surface-container pr-1 pl-2.5 font-mono text-[11px] text-on-surface-variant"
               >
                 #{tag}
                 <button
                   type="button"
                   aria-label={`Remove tag ${tag}`}
                   onClick={() => update({ tags: draft.tags.filter((t) => t !== tag) })}
-                  className="inline-flex h-5 w-5 items-center justify-center rounded-full text-on-surface-muted hover:text-on-surface"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-full text-on-surface-muted hover:text-on-surface"
                 >
                   ×
                 </button>
@@ -1205,48 +1743,52 @@ function DayWorkspace({
             <input
               id={`${uid}-tag`}
               type="text"
-              maxLength={32}
+              maxLength={33}
+              autoComplete="off"
               value={tagText}
-              placeholder="+ tag"
-              onChange={(e) => setTagText(e.target.value)}
+              placeholder="#tags"
+              disabled={draft.tags.length >= 15}
+              onChange={(e) => onTagChange(e.target.value)}
+              onBlur={finishTag}
               onKeyDown={(e) => {
-                if (isImeSafeEnter(e)) {
+                if (isImeSafeEnter(e) || (e.key === ',' && !isComposing(e))) {
                   e.preventDefault();
-                  addTag();
+                  finishTag();
                 }
               }}
-              className="w-24 rounded-full border border-outline-subtle bg-surface px-2.5 py-1 font-mono text-[11px] text-on-surface placeholder:text-on-surface-muted"
+              className="min-h-8 w-28 rounded-full border border-outline-subtle bg-surface px-3 py-0.5 font-mono text-[16px] sm:text-[14px] text-on-surface placeholder:text-on-surface-muted focus:border-outline disabled:opacity-40"
             />
           </ControlRow>
         </fieldset>
 
-        {mode === 'write' ? (
-          <div className="flex flex-col">
-            <label htmlFor={`${uid}-editor`} className="sr-only">
-              Journal entry for {formatDateLong(selectedDate)}
-            </label>
-            <textarea
-              id={`${uid}-editor`}
-              ref={editorRef}
-              value={draft.journal_markdown}
-              maxLength={40000}
-              readOnly={promoting}
-              onChange={(e) => update({ journal_markdown: e.target.value })}
-              placeholder="Write about this day. Use # or ## for headings and - for lists."
-              className="font-body text-[16px] leading-[26px] min-h-[240px] w-full resize-y bg-transparent rounded-lg py-2 text-on-surface placeholder:text-on-surface-muted"
-            />
-          </div>
-        ) : (
-          <MarkdownPreview source={draft.journal_markdown} />
-        )}
+        <div className="w-full max-w-none">
+          {mode === 'write' ? (
+            <>
+              <label htmlFor={`${uid}-editor`} className="sr-only">
+                Journal entry for {formatDateLong(selectedDate)}
+              </label>
+              <textarea
+                id={`${uid}-editor`}
+                ref={editorRef}
+                value={draft.markdown}
+                maxLength={40000}
+                readOnly={locked}
+                rows={1}
+                onChange={(e) => update({ markdown: e.target.value })}
+                onKeyDown={onEditorKeyDown}
+                placeholder="Write about this day. Use # for headings and - for lists."
+                className={`${editorSurfaceClass} resize-none overflow-hidden placeholder:text-on-surface-muted focus:border-outline`}
+              />
+            </>
+          ) : (
+            <MarkdownPreview source={draft.markdown} />
+          )}
+        </div>
       </section>
 
-      <StudySection
-        selectedDate={selectedDate}
-        studySessions={day.studySessions}
-        dayStudyMinutes={day.studyMinutes}
-        onChanged={onStudyChanged}
-      />
+      <section aria-label="Study sessions for this day" className="border-t border-outline-subtle pt-6">
+        <StudyQuickLogger dayDate={selectedDate} sessions={day.studySessions} variant="embedded" />
+      </section>
     </section>
   );
 }
@@ -1271,7 +1813,7 @@ function Metric({
 function ControlRow({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div role="group" aria-label={label} className="flex flex-wrap items-center gap-1.5">
-      <span aria-hidden="true" className="w-14 shrink-0 font-body text-xs text-on-surface-muted">
+      <span aria-hidden="true" className="w-16 shrink-0 font-body text-xs text-on-surface-muted">
         {label}
       </span>
       {children}
@@ -1303,7 +1845,7 @@ function RatingSelector({
               aria-pressed={active}
               aria-label={`${label} ${n} of 5`}
               onClick={() => onChange(active ? null : n)}
-              className={`h-7 w-7 rounded-full border font-mono text-[11px] tabular-nums transition-colors duration-100 ${
+              className={`h-8 w-8 rounded-full border font-mono text-[11px] tabular-nums transition-colors duration-100 ${
                 active
                   ? 'border-primary bg-primary text-on-primary'
                   : 'border-outline-subtle bg-surface-container text-on-surface-variant hover:text-on-surface'
@@ -1319,8 +1861,9 @@ function RatingSelector({
 }
 
 type MarkdownBlock =
-  | { kind: 'heading'; level: number; text: string }
-  | { kind: 'list'; items: string[] }
+  | { kind: 'heading'; level: 1 | 2 | 3; text: string }
+  | { kind: 'ul'; items: string[] }
+  | { kind: 'ol'; start: number; items: string[] }
   | { kind: 'paragraph'; lines: string[] };
 
 function parseMarkdown(source: string): MarkdownBlock[] {
@@ -1333,20 +1876,35 @@ function parseMarkdown(source: string): MarkdownBlock[] {
       current = null;
       continue;
     }
-    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+    const heading = /^(#{1,3})\s+(.*)$/.exec(line);
     if (heading) {
-      blocks.push({ kind: 'heading', level: heading[1].length, text: heading[2] });
+      blocks.push({
+        kind: 'heading',
+        level: heading[1].length as 1 | 2 | 3,
+        text: heading[2].trim(),
+      });
       current = null;
       continue;
     }
-    const item = /^[-*•](?:\s+(.*))?$/.exec(line);
-    if (item) {
-      const text = (item[1] ?? '').trim();
+    const bullet = /^-(?:\s+(.*))?$/.exec(line);
+    if (bullet) {
+      const text = (bullet[1] ?? '').trim();
       if (!text) continue;
-      if (current?.kind === 'list') {
+      if (current?.kind === 'ul') {
         current.items.push(text);
       } else {
-        current = { kind: 'list', items: [text] };
+        current = { kind: 'ul', items: [text] };
+        blocks.push(current);
+      }
+      continue;
+    }
+    const ordered = /^(\d{1,9})\.\s+(.*)$/.exec(line);
+    if (ordered) {
+      const text = ordered[2].trim();
+      if (current?.kind === 'ol') {
+        current.items.push(text);
+      } else {
+        current = { kind: 'ol', start: Number(ordered[1]), items: [text] };
         blocks.push(current);
       }
       continue;
@@ -1361,350 +1919,149 @@ function parseMarkdown(source: string): MarkdownBlock[] {
   return blocks;
 }
 
+function safeHref(raw: string): string | null {
+  const value = raw.trim();
+  if (!value || /\s/.test(value)) return null;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 32 || code === 127) return null;
+  }
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'http:' || url.protocol === 'https:' || url.protocol === 'mailto:') {
+      return url.href;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+const INLINE_PATTERN =
+  /`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*(?=\S)(.+?)\*\*|\*(?=[^\s*])([^*]+?)\*/g;
+
+function renderInline(text: string, allowLinks = true): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  const pattern = new RegExp(INLINE_PATTERN.source, 'g');
+  let last = 0;
+  let match: RegExpExecArray | null;
+  let index = 0;
+
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > last) nodes.push(text.slice(last, match.index));
+    const key = index;
+    index += 1;
+    const [whole, code, linkLabel, linkUrl, bold, italic] = match;
+    if (code !== undefined) {
+      nodes.push(
+        <code
+          key={key}
+          className="rounded bg-surface-container-high px-1 py-0.5 font-mono text-[0.9em] text-on-surface"
+        >
+          {code}
+        </code>,
+      );
+    } else if (linkLabel !== undefined && linkUrl !== undefined) {
+      const href = allowLinks ? safeHref(linkUrl) : null;
+      nodes.push(
+        href ? (
+          <a
+            key={key}
+            href={href}
+            target={href.startsWith('mailto:') ? undefined : '_blank'}
+            rel="noopener noreferrer"
+            className="underline decoration-outline underline-offset-2 hover:decoration-on-surface"
+          >
+            {renderInline(linkLabel, false)}
+          </a>
+        ) : (
+          <Fragment key={key}>{renderInline(linkLabel, false)}</Fragment>
+        ),
+      );
+    } else if (bold !== undefined) {
+      nodes.push(
+        <strong key={key} className="font-semibold">
+          {renderInline(bold, allowLinks)}
+        </strong>,
+      );
+    } else if (italic !== undefined) {
+      nodes.push(<em key={key}>{renderInline(italic, allowLinks)}</em>);
+    }
+    last = match.index + whole.length;
+  }
+  if (last < text.length) nodes.push(text.slice(last));
+  return nodes;
+}
+
 function MarkdownPreview({ source }: { source: string }) {
   const blocks = parseMarkdown(source);
   if (blocks.length === 0) {
     return (
-      <p className="min-h-[240px] py-2 font-body text-[16px] leading-[26px] text-on-surface-muted">
-        Nothing written for this day yet.
-      </p>
+      <div className={editorSurfaceClass}>
+        <p className="text-on-surface-muted">Nothing written for this day yet.</p>
+      </div>
     );
   }
 
   return (
-    <div className="flex min-h-[240px] max-w-prose flex-col gap-4 py-2 font-body text-[16px] leading-[26px] text-on-surface">
-      {blocks.map((block, i) => {
-        if (block.kind === 'heading') {
-          if (block.level === 1) {
+    <div className={`${editorSurfaceClass} break-words`}>
+      <div className="flex flex-col gap-3">
+        {blocks.map((block, i) => {
+          if (block.kind === 'heading') {
+            if (block.level === 1) {
+              return (
+                <h4 key={i} className="font-headline text-[24px] leading-[30px] text-balance">
+                  {renderInline(block.text)}
+                </h4>
+              );
+            }
+            if (block.level === 2) {
+              return (
+                <h4 key={i} className="font-headline text-[20px] leading-7 text-balance">
+                  {renderInline(block.text)}
+                </h4>
+              );
+            }
             return (
-              <h4 key={i} className="font-headline text-[28px] leading-[34px] text-balance">
-                {block.text}
-              </h4>
+              <h5 key={i} className="font-body text-[15px] font-semibold text-on-surface-variant">
+                {renderInline(block.text)}
+              </h5>
             );
           }
-          if (block.level === 2) {
+          if (block.kind === 'ul') {
             return (
-              <h4 key={i} className="font-headline text-[20px] leading-7 text-balance">
-                {block.text}
-              </h4>
+              <ul key={i} className="flex list-disc flex-col gap-1 pl-5 marker:text-on-surface-muted">
+                {block.items.map((text, j) => (
+                  <li key={j}>{renderInline(text)}</li>
+                ))}
+              </ul>
             );
           }
-          return (
-            <h5 key={i} className="font-body text-[15px] font-medium text-on-surface-variant">
-              {block.text}
-            </h5>
-          );
-        }
-        if (block.kind === 'list') {
-          return (
-            <ul key={i} className="flex list-disc flex-col gap-1 pl-5 marker:text-on-surface-muted">
-              {block.items.map((text, j) => (
-                <li key={j}>{text}</li>
-              ))}
-            </ul>
-          );
-        }
-        return (
-          <p key={i} className="whitespace-pre-line text-pretty">
-            {block.lines.join('\n')}
-          </p>
-        );
-      })}
-    </div>
-  );
-}
-
-function StudySection({
-  selectedDate,
-  studySessions,
-  dayStudyMinutes,
-  onChanged,
-}: {
-  selectedDate: string;
-  studySessions: StudySession[];
-  dayStudyMinutes: number;
-  onChanged: () => Promise<void>;
-}) {
-  const uid = useId();
-  const { logStudySession, deleteStudySession } = useOS();
-  const [open, setOpen] = useState(false);
-  const [subject, setSubject] = useState('');
-  const [topic, setTopic] = useState('');
-  const [duration, setDuration] = useState('45');
-  const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('morning');
-  const [focus, setFocus] = useState<number | null>(null);
-  const [notes, setNotes] = useState('');
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [status, setStatus] = useState('');
-
-  function toggle() {
-    if (!open) setTimeOfDay(getTimeOfDayNow());
-    setOpen(!open);
-  }
-
-  async function submit() {
-    if (busy) return;
-    const cleanSubject = subject.trim();
-    const minutes = Number(duration);
-    if (!cleanSubject) {
-      setError('Enter a subject for this study session.');
-      return;
-    }
-    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 720) {
-      setError('Duration must be a whole number between 1 and 720 minutes.');
-      return;
-    }
-    setBusy('create');
-    setError(null);
-    setStatus('');
-    try {
-      const ok = await logStudySession({
-        day_date: selectedDate,
-        subject: cleanSubject,
-        topic: topic.trim() || null,
-        duration_min: minutes,
-        time_of_day: timeOfDay,
-        focus_rating: focus,
-        notes: notes.trim() || null,
-      });
-      if (!ok) throw new Error('Unable to log this study session.');
-      await onChanged();
-      setSubject('');
-      setTopic('');
-      setNotes('');
-      setFocus(null);
-      setOpen(false);
-      setStatus(`Logged ${formatMinutes(minutes)} of ${cleanSubject}.`);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function remove(session: StudySession) {
-    if (busy) return;
-    setBusy(session.id);
-    setError(null);
-    setStatus('');
-    try {
-      const ok = await deleteStudySession(session.id);
-      if (!ok) throw new Error('Unable to delete this study session.');
-      await onChanged();
-      setStatus(`Deleted ${session.subject} study session.`);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  function onEnter(e: KeyboardEvent<HTMLInputElement>) {
-    if (isImeSafeEnter(e)) {
-      e.preventDefault();
-      void submit();
-    }
-  }
-
-  return (
-    <section
-      aria-labelledby={`${uid}-heading`}
-      className="border-t border-outline-subtle pt-6 flex flex-col gap-4"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-baseline gap-3">
-          <h3 id={`${uid}-heading`} className="font-headline text-[20px] leading-7 text-on-surface">
-            Study Sessions
-          </h3>
-          <span className="font-mono text-[12px] tabular-nums text-on-surface-variant">
-            {formatMinutes(dayStudyMinutes)}
-          </span>
-        </div>
-        <button
-          type="button"
-          className={quietButtonClass}
-          aria-expanded={open}
-          aria-controls={`${uid}-form`}
-          onClick={toggle}
-        >
-          {open ? 'Close' : '+ Log Study'}
-        </button>
-      </div>
-
-      <p role="status" className={status ? 'font-body text-xs text-on-surface-muted' : 'sr-only'}>
-        {status}
-      </p>
-      {error ? (
-        <p
-          role="alert"
-          className="rounded-xl border border-outline bg-surface-container px-4 py-3 font-body text-[13px] text-on-surface"
-        >
-          {error}
-        </p>
-      ) : null}
-
-      <form
-        id={`${uid}-form`}
-        hidden={!open}
-        noValidate
-        onSubmit={(e) => {
-          e.preventDefault();
-          void submit();
-        }}
-      >
-        <div className="grid grid-cols-1 gap-4 rounded-xl border border-outline-subtle bg-surface-container-low p-4 sm:grid-cols-2">
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor={`${uid}-subject`} className={labelClass}>
-              Subject
-            </label>
-            <input
-              id={`${uid}-subject`}
-              type="text"
-              required
-              maxLength={80}
-              value={subject}
-              onChange={(e) => setSubject(e.target.value)}
-              onKeyDown={onEnter}
-              className={inputClass}
-            />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor={`${uid}-topic`} className={labelClass}>
-              Topic (optional)
-            </label>
-            <input
-              id={`${uid}-topic`}
-              type="text"
-              maxLength={160}
-              value={topic}
-              onChange={(e) => setTopic(e.target.value)}
-              onKeyDown={onEnter}
-              className={inputClass}
-            />
-          </div>
-
-          <div className="flex flex-col gap-1.5 sm:col-span-2">
-            <label htmlFor={`${uid}-duration`} className={labelClass}>
-              Duration (minutes)
-            </label>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {STUDY_DURATIONS.map((mins) => (
-                <button
-                  key={mins}
-                  type="button"
-                  aria-pressed={Number(duration) === mins}
-                  className={`${chipClass(Number(duration) === mins)} tabular-nums`}
-                  onClick={() => setDuration(String(mins))}
-                >
-                  {mins}
-                </button>
-              ))}
-              <input
-                id={`${uid}-duration`}
-                type="number"
-                inputMode="numeric"
-                min={1}
-                max={720}
-                step={1}
-                value={duration}
-                onChange={(e) => setDuration(e.target.value)}
-                onKeyDown={onEnter}
-                className="ml-1 w-20 rounded-lg border border-outline-subtle bg-surface px-2 py-1.5 text-center font-mono text-[13px] tabular-nums text-on-surface"
-              />
-            </div>
-          </div>
-
-          <div role="group" aria-label="Time of day" className="flex flex-col gap-1.5">
-            <span aria-hidden="true" className={labelClass}>
-              Time of day
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {TIME_OF_DAY_OPTIONS.map((tod) => (
-                <button
-                  key={tod}
-                  type="button"
-                  aria-pressed={timeOfDay === tod}
-                  className={chipClass(timeOfDay === tod)}
-                  onClick={() => setTimeOfDay(tod)}
-                >
-                  {TIME_OF_DAY_LABELS[tod]}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex items-end">
-            <RatingSelector label="Focus" value={focus} onChange={setFocus} />
-          </div>
-
-          <div className="flex flex-col gap-1.5 sm:col-span-2">
-            <label htmlFor={`${uid}-notes`} className={labelClass}>
-              Notes (optional)
-            </label>
-            <input
-              id={`${uid}-notes`}
-              type="text"
-              maxLength={1000}
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              onKeyDown={onEnter}
-              className={inputClass}
-            />
-          </div>
-
-          <div className="flex justify-end sm:col-span-2">
-            <button type="submit" className={primaryButtonClass} disabled={busy !== null}>
-              {busy === 'create' ? 'Logging…' : 'Log study session'}
-            </button>
-          </div>
-        </div>
-      </form>
-
-      {studySessions.length === 0 ? (
-        <p className="font-body text-[13px] text-on-surface-muted">
-          No study sessions logged for this day.
-        </p>
-      ) : (
-        <ul className="flex flex-col gap-2">
-          {studySessions.map((s) => (
-            <li
-              key={s.id}
-              className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-outline-subtle bg-surface-container-low p-4"
-            >
-              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                <div className="flex flex-wrap items-baseline gap-2">
-                  <span className="font-body text-sm font-medium text-on-surface">{s.subject}</span>
-                  {s.topic ? (
-                    <span className="font-body text-[13px] text-on-surface-variant">{s.topic}</span>
-                  ) : null}
-                </div>
-                <div className="flex flex-wrap items-center gap-2 font-mono text-[12px] tabular-nums text-on-surface-variant">
-                  <span>{formatMinutes(s.duration_min)}</span>
-                  {isTimeOfDay(s.time_of_day) ? (
-                    <span className="rounded-full border border-outline-subtle bg-surface-container px-2 py-0.5 font-body text-[11px] text-on-surface-muted">
-                      {TIME_OF_DAY_LABELS[s.time_of_day]}
-                    </span>
-                  ) : null}
-                  {s.focus_rating != null ? <span>Focus {s.focus_rating}/5</span> : null}
-                </div>
-                {s.notes ? (
-                  <p className="font-body text-[13px] text-on-surface-muted">{s.notes}</p>
-                ) : null}
-              </div>
-              <button
-                type="button"
-                onClick={() => void remove(s)}
-                disabled={busy !== null}
-                aria-label={`Delete ${s.subject} study session`}
-                className="rounded-full px-3 py-1.5 font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:bg-surface-container-high hover:text-on-surface disabled:opacity-50"
+          if (block.kind === 'ol') {
+            return (
+              <ol
+                key={i}
+                start={block.start}
+                className="flex list-decimal flex-col gap-1 pl-5 marker:text-on-surface-muted"
               >
-                {busy === s.id ? 'Deleting…' : 'Delete'}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
+                {block.items.map((text, j) => (
+                  <li key={j}>{renderInline(text)}</li>
+                ))}
+              </ol>
+            );
+          }
+          return (
+            <p key={i} className="text-pretty">
+              {block.lines.map((line, j) => (
+                <Fragment key={j}>
+                  {j > 0 ? <br /> : null}
+                  {renderInline(line)}
+                </Fragment>
+              ))}
+            </p>
+          );
+        })}
+      </div>
+    </div>
   );
 }

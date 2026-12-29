@@ -69,6 +69,7 @@ export type Database = {
           mood: string | null
           pinned: boolean
           quick_notes: NonNullable<Json>
+          revision: number
           tags: string[]
           updated_at: string
           user_id: string
@@ -85,6 +86,7 @@ export type Database = {
           mood?: string | null
           pinned?: boolean
           quick_notes?: NonNullable<Json>
+          revision?: number
           tags?: string[]
           updated_at?: string
           user_id: string
@@ -100,6 +102,7 @@ export type Database = {
           mood?: string | null
           pinned?: boolean
           quick_notes?: NonNullable<Json>
+          revision?: number
           tags?: string[]
           updated_at?: string
           user_id?: string
@@ -255,6 +258,7 @@ export type Database = {
         Row: {
           audio_chime_enabled: boolean
           created_at: string
+          daily_water_goal_bottles: number
           daily_water_goal_ml: number
           display_name: string
           height_in: number | null
@@ -262,14 +266,17 @@ export type Database = {
           manifesto: string
           max_hr: number
           rest_target_pct: number
+          timezone: string | null
           updated_at: string
           voice_coach_enabled: boolean
+          water_bottle_ml: number
           weight_lb: number | null
         }
         ComputedFields: never
         Insert: {
           audio_chime_enabled?: boolean
           created_at?: string
+          daily_water_goal_bottles?: number
           daily_water_goal_ml?: number
           display_name?: string
           height_in?: number | null
@@ -277,13 +284,16 @@ export type Database = {
           manifesto?: string
           max_hr?: number
           rest_target_pct?: number
+          timezone?: string | null
           updated_at?: string
           voice_coach_enabled?: boolean
+          water_bottle_ml?: number
           weight_lb?: number | null
         }
         Update: {
           audio_chime_enabled?: boolean
           created_at?: string
+          daily_water_goal_bottles?: number
           daily_water_goal_ml?: number
           display_name?: string
           height_in?: number | null
@@ -291,8 +301,10 @@ export type Database = {
           manifesto?: string
           max_hr?: number
           rest_target_pct?: number
+          timezone?: string | null
           updated_at?: string
           voice_coach_enabled?: boolean
+          water_bottle_ml?: number
           weight_lb?: number | null
         }
         Relationships: []
@@ -345,9 +357,13 @@ export type Database = {
           access_token: string
           created_at: string
           expires_at: string
+          last_sync_attempt_at: string | null
+          last_sync_error: string | null
+          last_sync_error_code: string | null
           last_synced_at: string | null
           refresh_token: string | null
           scope: string | null
+          sync_locked_until: string | null
           updated_at: string
           user_id: string
           whoop_user_id: string | null
@@ -357,9 +373,13 @@ export type Database = {
           access_token: string
           created_at?: string
           expires_at: string
+          last_sync_attempt_at?: string | null
+          last_sync_error?: string | null
+          last_sync_error_code?: string | null
           last_synced_at?: string | null
           refresh_token?: string | null
           scope?: string | null
+          sync_locked_until?: string | null
           updated_at?: string
           user_id: string
           whoop_user_id?: string | null
@@ -368,9 +388,13 @@ export type Database = {
           access_token?: string
           created_at?: string
           expires_at?: string
+          last_sync_attempt_at?: string | null
+          last_sync_error?: string | null
+          last_sync_error_code?: string | null
           last_synced_at?: string | null
           refresh_token?: string | null
           scope?: string | null
+          sync_locked_until?: string | null
           updated_at?: string
           user_id?: string
           whoop_user_id?: string | null
@@ -381,7 +405,10 @@ export type Database = {
         Row: {
           avg_hr: number | null
           awake_min: number | null
+          cycle_end: string | null
           cycle_id: string | null
+          cycle_score_state: string | null
+          cycle_start: string | null
           day_date: string
           deep_min: number | null
           hrv_rmssd_milli: number | null
@@ -390,6 +417,7 @@ export type Database = {
           light_min: number | null
           max_hr: number | null
           recovery_score: number | null
+          recovery_score_state: string | null
           rem_min: number | null
           respiratory_rate: number | null
           resting_heart_rate: number | null
@@ -401,9 +429,11 @@ export type Database = {
           sleep_duration_min: number | null
           sleep_efficiency: number | null
           sleep_end: string | null
+          sleep_id: string | null
           sleep_need_baseline_min: number | null
           sleep_need_strain_min: number | null
           sleep_performance: number | null
+          sleep_score_state: string | null
           sleep_start: string | null
           spo2_percentage: number | null
           step_count: number | null
@@ -411,14 +441,17 @@ export type Database = {
           timezone_offset: string | null
           total_in_bed_min: number | null
           updated_at: string
-          user_calibrating: boolean
+          user_calibrating: boolean | null
           user_id: string
         }
         ComputedFields: never
         Insert: {
           avg_hr?: number | null
           awake_min?: number | null
+          cycle_end?: string | null
           cycle_id?: string | null
+          cycle_score_state?: string | null
+          cycle_start?: string | null
           day_date: string
           deep_min?: number | null
           hrv_rmssd_milli?: number | null
@@ -427,6 +460,7 @@ export type Database = {
           light_min?: number | null
           max_hr?: number | null
           recovery_score?: number | null
+          recovery_score_state?: string | null
           rem_min?: number | null
           respiratory_rate?: number | null
           resting_heart_rate?: number | null
@@ -438,9 +472,11 @@ export type Database = {
           sleep_duration_min?: number | null
           sleep_efficiency?: number | null
           sleep_end?: string | null
+          sleep_id?: string | null
           sleep_need_baseline_min?: number | null
           sleep_need_strain_min?: number | null
           sleep_performance?: number | null
+          sleep_score_state?: string | null
           sleep_start?: string | null
           spo2_percentage?: number | null
           step_count?: number | null
@@ -448,13 +484,16 @@ export type Database = {
           timezone_offset?: string | null
           total_in_bed_min?: number | null
           updated_at?: string
-          user_calibrating?: boolean
+          user_calibrating?: boolean | null
           user_id: string
         }
         Update: {
           avg_hr?: number | null
           awake_min?: number | null
+          cycle_end?: string | null
           cycle_id?: string | null
+          cycle_score_state?: string | null
+          cycle_start?: string | null
           day_date?: string
           deep_min?: number | null
           hrv_rmssd_milli?: number | null
@@ -463,6 +502,7 @@ export type Database = {
           light_min?: number | null
           max_hr?: number | null
           recovery_score?: number | null
+          recovery_score_state?: string | null
           rem_min?: number | null
           respiratory_rate?: number | null
           resting_heart_rate?: number | null
@@ -474,9 +514,11 @@ export type Database = {
           sleep_duration_min?: number | null
           sleep_efficiency?: number | null
           sleep_end?: string | null
+          sleep_id?: string | null
           sleep_need_baseline_min?: number | null
           sleep_need_strain_min?: number | null
           sleep_performance?: number | null
+          sleep_score_state?: string | null
           sleep_start?: string | null
           spo2_percentage?: number | null
           step_count?: number | null
@@ -484,7 +526,7 @@ export type Database = {
           timezone_offset?: string | null
           total_in_bed_min?: number | null
           updated_at?: string
-          user_calibrating?: boolean
+          user_calibrating?: boolean | null
           user_id?: string
         }
         Relationships: []
@@ -557,6 +599,7 @@ export type Database = {
         Row: {
           avg_live_hr: number | null
           created_at: string
+          day_date: string
           duration_min: number | null
           ended_at: string | null
           focus: string | null
@@ -574,6 +617,7 @@ export type Database = {
         Insert: {
           avg_live_hr?: number | null
           created_at?: string
+          day_date: string
           duration_min?: number | null
           ended_at?: string | null
           focus?: string | null
@@ -590,6 +634,7 @@ export type Database = {
         Update: {
           avg_live_hr?: number | null
           created_at?: string
+          day_date?: string
           duration_min?: number | null
           ended_at?: string | null
           focus?: string | null
@@ -613,6 +658,7 @@ export type Database = {
           exercise_slug: string
           id: string
           is_pr: boolean
+          load_type: string
           muscle_group: string
           peak_hr: number | null
           recovery_hr: number | null
@@ -621,6 +667,7 @@ export type Database = {
           rpe: number | null
           session_id: string
           set_number: number
+          unit: string
           user_id: string
           weight_lb: number
         }
@@ -632,6 +679,7 @@ export type Database = {
           exercise_slug: string
           id?: string
           is_pr?: boolean
+          load_type?: string
           muscle_group: string
           peak_hr?: number | null
           recovery_hr?: number | null
@@ -640,6 +688,7 @@ export type Database = {
           rpe?: number | null
           session_id: string
           set_number: number
+          unit?: string
           user_id: string
           weight_lb?: number
         }
@@ -650,6 +699,7 @@ export type Database = {
           exercise_slug?: string
           id?: string
           is_pr?: boolean
+          load_type?: string
           muscle_group?: string
           peak_hr?: number | null
           recovery_hr?: number | null
@@ -658,6 +708,7 @@ export type Database = {
           rpe?: number | null
           session_id?: string
           set_number?: number
+          unit?: string
           user_id?: string
           weight_lb?: number
         }

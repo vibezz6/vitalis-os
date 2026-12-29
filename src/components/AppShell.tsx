@@ -1,17 +1,26 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
-import { RefreshCw, Settings } from 'lucide-react';
+import { usePathname, useRouter } from 'next/navigation';
+import { useEffect, useState, type ReactNode } from 'react';
+import {
+  AlertCircle,
+  BarChart3,
+  BookOpen,
+  Dumbbell,
+  Home,
+  RefreshCw,
+  Settings,
+  X,
+} from 'lucide-react';
 import { useOS } from '@/components/OSProvider';
-import { formatLastSynced } from '@/lib/format';
-import type { ReactNode } from 'react';
+import { formatLastSyncedCompact } from '@/lib/format';
 
 const NAV_ITEMS = [
-  { href: '/', label: 'Home' },
-  { href: '/workout', label: 'Workout' },
-  { href: '/journal', label: 'Journal' },
-  { href: '/charts', label: 'Charts' },
+  { href: '/', label: 'Home', key: '1', Icon: Home },
+  { href: '/workout', label: 'Workout', key: '2', Icon: Dumbbell },
+  { href: '/journal', label: 'Journal', key: '3', Icon: BookOpen },
+  { href: '/charts', label: 'Charts', key: '4', Icon: BarChart3 },
 ] as const;
 
 export function AppShell({
@@ -22,16 +31,64 @@ export function AppShell({
   maxWidthClass?: string;
 }) {
   const pathname = usePathname();
-  const { data, syncing, syncWhoop } = useOS();
+  const router = useRouter();
+  const { data, loading, syncing, syncWhoop } = useOS();
+  const [errorOpen, setErrorOpen] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
 
+  // Keep relative "12m ago" label fresh every minute
+  useEffect(() => {
+    const id = window.setInterval(() => setTick((t) => t + 1), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Safe global navigation shortcuts (1-4), strictly ignored inside inputs
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const match = NAV_ITEMS.find((item) => item.key === event.key);
+      if (match && match.href !== pathname) {
+        event.preventDefault();
+        router.push(match.href);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pathname, router]);
+
+  void tick;
   const whoopConnected = Boolean(data?.whoop.connected);
-  const lastSyncedLabel = data?.whoop.lastSyncedAt
-    ? formatLastSynced(data.whoop.lastSyncedAt)
-    : null;
+  const syncError = localError || data?.whoop.lastSyncError || null;
+  const needsReconnect = data?.whoop.lastSyncErrorCode === 'reconnect_required';
+  const lastSyncedCompact = data?.whoop.lastSyncedAt
+    ? formatLastSyncedCompact(data.whoop.lastSyncedAt)
+    : 'Not synced';
   const isSettings = pathname === '/settings';
 
+  async function handleQuickSync() {
+    setLocalError(null);
+    const result = await syncWhoop('incremental');
+    if (!result.ok && result.code !== 'sync_in_progress') {
+      setLocalError(result.error || 'WHOOP sync could not complete.');
+      setErrorOpen(true);
+    } else if (result.ok) {
+      setErrorOpen(false);
+    }
+  }
+
   return (
-    <div className="min-h-screen w-full bg-background text-on-surface flex flex-col">
+    <div className="min-h-dvh w-full bg-background text-on-surface flex flex-col">
       <a
         href="#main-content"
         className="skip-link fixed top-3 left-3 z-50 rounded-full bg-primary px-4 py-2 text-xs font-medium text-on-primary"
@@ -39,23 +96,22 @@ export function AppShell({
         Skip to main content
       </a>
 
-      {/* Floating Top Pill Navigation Shell */}
+      {/* Top Header: true 3-track grid on sm+ so pill nav is dead-center */}
       <header className="sticky top-0 z-30 w-full bg-background/90 backdrop-blur-md">
-        <div className="mx-auto flex w-full max-w-[1280px] flex-wrap items-center justify-between gap-3 px-4 pt-5 pb-3 sm:px-8">
+        <div className="mx-auto flex w-full max-w-[1280px] items-center justify-between gap-3 px-4 pt-4 pb-3 sm:grid sm:grid-cols-[1fr_auto_1fr] sm:px-8 sm:pt-5">
           {/* Left Wordmark */}
-          <Link
-            href="/"
-            className="inline-flex items-center gap-2.5 rounded-full py-1 pr-2 text-on-surface transition-opacity duration-100 hover:opacity-85"
-          >
-            <span className="inline-block h-2 w-2 rounded-full bg-on-surface" aria-hidden="true" />
-            <span className="font-headline text-[18px] leading-6 tracking-tight">MalexOS</span>
-          </Link>
+          <div className="flex items-center justify-start">
+            <Link
+              href="/"
+              className="inline-flex min-h-10 items-center gap-2.5 rounded-full py-1 pr-2 text-on-surface transition-opacity duration-100 hover:opacity-85"
+            >
+              <span className="inline-block h-2 w-2 rounded-full bg-on-surface" aria-hidden="true" />
+              <span className="font-headline text-[18px] leading-6 tracking-tight">MalexOS</span>
+            </Link>
+          </div>
 
-          {/* Centered Floating Pill Nav */}
-          <nav
-            aria-label="Primary"
-            className="order-3 mx-auto flex w-full items-center justify-center sm:order-2 sm:w-auto"
-          >
+          {/* Centered Floating Pill Nav (desktop & tablet) */}
+          <nav aria-label="Primary" className="hidden justify-center sm:flex">
             <div className="inline-flex items-center gap-1 rounded-full border border-outline bg-surface p-1">
               {NAV_ITEMS.map((item) => {
                 const active =
@@ -78,46 +134,50 @@ export function AppShell({
             </div>
           </nav>
 
-          {/* Right WHOOP Sync Pill + Settings Gear */}
-          <div className="order-2 flex items-center gap-2.5 sm:order-3">
-            {whoopConnected ? (
-              <button
-                type="button"
-                onClick={() => void syncWhoop('incremental')}
-                disabled={syncing}
-                aria-label={
-                  syncing
-                    ? 'Syncing WHOOP data'
-                    : `WHOOP synced ${lastSyncedLabel ?? ''}. Click to sync now.`
-                }
-                className="inline-flex min-h-[36px] items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 text-xs text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-60"
-              >
-                <span
-                  className={`inline-block h-1.5 w-1.5 rounded-full ${
-                    syncing ? 'animate-pulse bg-recovery-amber' : 'bg-recovery-green'
-                  }`}
-                  aria-hidden="true"
-                />
-                <span className="hidden font-mono text-[12px] tabular-nums md:inline">
-                  {syncing ? 'Syncing…' : lastSyncedLabel ? `WHOOP · ${lastSyncedLabel}` : 'WHOOP'}
-                </span>
-                <span className="font-mono text-[12px] tabular-nums md:hidden">
-                  {syncing ? 'Sync…' : 'WHOOP'}
-                </span>
-                <RefreshCw
-                  className={`h-3 w-3 text-on-surface-muted ${syncing ? 'animate-spin' : ''}`}
-                  aria-hidden="true"
-                />
-              </button>
+          {/* Right Sync Status + Settings Gear */}
+          <div className="relative flex items-center justify-end gap-2">
+            {loading && !data ? (
+              <div
+                aria-hidden="true"
+                className="h-9 w-24 animate-pulse rounded-full border border-outline-subtle bg-surface"
+              />
+            ) : whoopConnected ? (
+              syncError && !syncing ? (
+                <button
+                  type="button"
+                  onClick={() => setErrorOpen((open) => !open)}
+                  aria-expanded={errorOpen}
+                  aria-label="WHOOP sync needs attention"
+                  className="inline-flex min-h-[38px] items-center gap-2 rounded-full border border-outline bg-surface-container px-3 py-1.5 font-mono text-[12px] text-on-surface transition-colors duration-100 hover:border-primary"
+                >
+                  <AlertCircle className="h-3.5 w-3.5 text-recovery-amber" aria-hidden="true" />
+                  <span>Sync issue</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleQuickSync()}
+                  disabled={syncing}
+                  aria-label={
+                    syncing
+                      ? 'Syncing WHOOP data'
+                      : `WHOOP synced ${lastSyncedCompact}. Click to sync now.`
+                  }
+                  className="inline-flex min-h-[38px] items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 font-mono text-[12px] text-on-surface-muted tabular-nums transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-70"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 shrink-0 ${syncing ? 'animate-spin text-on-surface' : 'text-on-surface-muted'}`}
+                    aria-hidden="true"
+                  />
+                  <span>{syncing ? 'Syncing…' : lastSyncedCompact}</span>
+                </button>
+              )
             ) : (
               <Link
                 href="/settings#whoop-sync"
-                className="inline-flex min-h-[36px] items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 font-mono text-[12px] text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface"
+                className="inline-flex min-h-[38px] items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 font-mono text-[12px] text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface"
               >
-                <span
-                  className="inline-block h-1.5 w-1.5 rounded-full bg-outline"
-                  aria-hidden="true"
-                />
+                <span className="inline-block h-1.5 w-1.5 rounded-full bg-outline" aria-hidden="true" />
                 <span>Connect WHOOP</span>
               </Link>
             )}
@@ -126,7 +186,7 @@ export function AppShell({
               href="/settings"
               aria-label="Settings"
               aria-current={isSettings ? 'page' : undefined}
-              className={`inline-flex h-9 w-9 items-center justify-center rounded-full border transition-colors duration-100 ${
+              className={`inline-flex h-10 w-10 items-center justify-center rounded-full border transition-colors duration-100 ${
                 isSettings
                   ? 'border-primary bg-surface-container-high text-on-surface'
                   : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
@@ -134,6 +194,52 @@ export function AppShell({
             >
               <Settings className="h-[17px] w-[17px]" aria-hidden="true" />
             </Link>
+
+            {/* Inline Sync Error Popover */}
+            {errorOpen && syncError ? (
+              <div
+                role="alert"
+                className="absolute top-12 right-0 z-40 w-72 rounded-2xl border border-outline bg-surface-container p-4"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <p className="font-body text-[13px] leading-5 text-on-surface">{syncError}</p>
+                  <button
+                    type="button"
+                    onClick={() => setErrorOpen(false)}
+                    aria-label="Close sync message"
+                    className="rounded-lg p-1 text-on-surface-muted hover:text-on-surface"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+                <div className="mt-3 flex items-center gap-2">
+                  {needsReconnect ? (
+                    <a
+                      href="/api/whoop/connect"
+                      className="inline-flex min-h-9 flex-1 items-center justify-center rounded-full bg-primary px-3 text-[12px] font-medium text-on-primary hover:opacity-90"
+                    >
+                      Reconnect WHOOP
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleQuickSync()}
+                      disabled={syncing}
+                      className="inline-flex min-h-9 flex-1 items-center justify-center rounded-full bg-primary px-3 text-[12px] font-medium text-on-primary hover:opacity-90 disabled:opacity-50"
+                    >
+                      {syncing ? 'Retrying…' : 'Retry sync'}
+                    </button>
+                  )}
+                  <Link
+                    href="/settings#whoop-sync"
+                    onClick={() => setErrorOpen(false)}
+                    className="inline-flex min-h-9 items-center justify-center rounded-full border border-outline px-3 text-[12px] text-on-surface-variant hover:text-on-surface"
+                  >
+                    Settings
+                  </Link>
+                </div>
+              </div>
+            ) : null}
           </div>
         </div>
       </header>
@@ -141,10 +247,37 @@ export function AppShell({
       <main
         id="main-content"
         tabIndex={-1}
-        className={`mx-auto flex w-full flex-1 flex-col px-4 pt-4 pb-16 outline-none sm:px-8 ${maxWidthClass}`}
+        className={`mx-auto flex w-full flex-1 flex-col px-4 pt-3 pb-28 outline-none sm:px-8 sm:pt-4 sm:pb-16 ${maxWidthClass}`}
       >
         {children}
       </main>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile navigation"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-outline-subtle bg-background/95 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-md sm:hidden"
+      >
+        <div className="mx-auto grid max-w-md grid-cols-4 gap-1">
+          {NAV_ITEMS.map(({ href, label, Icon }) => {
+            const active = href === '/' ? pathname === '/' : pathname.startsWith(href);
+            return (
+              <Link
+                key={href}
+                href={href}
+                aria-current={active ? 'page' : undefined}
+                className={`flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[11px] font-medium transition-colors duration-100 ${
+                  active
+                    ? 'bg-surface-container-high text-on-surface'
+                    : 'text-on-surface-muted hover:text-on-surface'
+                }`}
+              >
+                <Icon className="h-[18px] w-[18px]" aria-hidden="true" />
+                <span>{label}</span>
+              </Link>
+            );
+          })}
+        </div>
+      </nav>
     </div>
   );
 }

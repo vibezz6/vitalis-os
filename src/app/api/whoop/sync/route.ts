@@ -1,7 +1,20 @@
 import { NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
-import { syncWhoopDataForUser, type WhoopSyncMode } from '@/lib/whoop/client';
+import {
+  syncWhoopDataForUser,
+  WhoopSyncError,
+  type WhoopSyncMode,
+} from '@/lib/whoop/client';
+
+const STATUS_BY_CODE: Record<string, number> = {
+  reconnect_required: 401,
+  rate_limited: 429,
+  sync_in_progress: 409,
+  upstream_unavailable: 502,
+  save_failed: 500,
+  unknown: 500,
+};
 
 export async function POST(request: Request) {
   const startedAt = performance.now();
@@ -21,9 +34,22 @@ export async function POST(request: Request) {
     metric('whoop.sync.completed', 1, { outcome: 'success', mode });
     return NextResponse.json({ ok: true, ...result });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'WHOOP sync failed';
+    if (err instanceof WhoopSyncError) {
+      metric('whoop.sync.completed', 1, { outcome: err.code, mode });
+      return NextResponse.json(
+        {
+          ok: false,
+          code: err.code,
+          error: err.message,
+        },
+        { status: STATUS_BY_CODE[err.code] ?? 500 },
+      );
+    }
     metric('whoop.sync.completed', 1, { outcome: 'error', mode });
-    return NextResponse.json({ error: message }, { status: 400 });
+    return NextResponse.json(
+      { ok: false, code: 'unknown', error: 'WHOOP sync could not complete.' },
+      { status: 500 },
+    );
   } finally {
     metric('whoop.sync.duration_ms', performance.now() - startedAt, { mode });
   }

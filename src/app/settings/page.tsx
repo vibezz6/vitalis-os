@@ -1,10 +1,11 @@
 'use client';
 
-import { Suspense, useState, type ReactNode, type SubmitEvent } from 'react';
+import { Suspense, useEffect, useState, type ReactNode, type SubmitEvent } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Activity,
+  AlertCircle,
   BookOpen,
   CalendarClock,
   ChevronDown,
@@ -18,34 +19,42 @@ import {
   X,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
-import { useOS } from '@/components/OSProvider';
-import { formatLastSynced, formatLiters } from '@/lib/format';
+import { useOS, type ProfileUpdateInput } from '@/components/OSProvider';
+import {
+  formatHeightFeetInches,
+  formatLastSynced,
+  formatLiters,
+  getClientTimeZone,
+  isValidTimeZone,
+} from '@/lib/format';
 import { EQUIPMENT_LABELS, MUSCLE_LABELS } from '@/lib/gym/catalog';
-import type { EquipmentType, MuscleGroup, OSPayload, Profile } from '@/types/os';
+import type { EquipmentType, MuscleGroup, OSPayload, Profile, WhoopErrorCode } from '@/types/os';
 
 const SECTIONS = [
   { id: 'whoop-sync', label: 'WHOOP Sync' },
-  { id: 'profile-goals', label: 'Profile & Goals' },
+  { id: 'profile-goals', label: 'Hydration & Profile' },
   { id: 'exercises-data', label: 'Exercises & Data' },
   { id: 'account', label: 'Account' },
 ] as const;
 
 type SectionId = (typeof SECTIONS)[number]['id'];
 
-const CARD = 'flex scroll-mt-32 flex-col gap-5 rounded-2xl border border-outline bg-surface p-5 sm:p-6';
-const CARD_TITLE = 'font-body text-[16px] leading-6 font-medium text-on-surface';
+const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
+const CARD = 'flex scroll-mt-32 flex-col gap-5 rounded-2xl border border-outline-subtle bg-surface/85 p-5 sm:p-6';
+const CARD_TITLE = 'font-body text-[16px] leading-6 font-semibold text-on-surface';
 const CARD_DESC = 'font-body text-[13px] leading-5 text-on-surface-muted';
+const BLOCK_TITLE = 'font-body text-[14px] leading-5 font-medium text-on-surface';
 const LABEL = 'font-body text-[12px] leading-4 font-medium text-on-surface-muted';
-const INPUT_BASE =
-  'w-full rounded-lg border border-outline bg-surface-container-low px-3.5 py-2 text-[14px] leading-5 text-on-surface transition-colors duration-100 placeholder:text-on-surface-muted/60 focus:border-primary focus:outline-none';
+const MONO = 'font-mono text-[12px] leading-4 text-on-surface-muted tabular-nums';
+const INPUT_BASE = `min-h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3.5 py-2 text-[16px] leading-5 text-on-surface transition-colors duration-100 placeholder:text-on-surface-muted/60 focus:border-outline disabled:opacity-60 sm:text-[14px] ${FOCUS}`;
 const INPUT = `${INPUT_BASE} font-body`;
 const INPUT_NUM = `${INPUT_BASE} font-mono tabular-nums`;
-const BTN_BASE =
-  'inline-flex min-h-[38px] items-center justify-center gap-2 rounded-lg px-4 py-2 font-body text-[14px] leading-5 font-medium transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-50';
-const BTN_OUTLINE = `${BTN_BASE} border border-outline bg-transparent text-on-surface hover:bg-surface-container-low`;
-const BTN_SECONDARY = `${BTN_BASE} border border-outline bg-surface-container-high text-on-surface hover:bg-surface-container`;
+const BTN_BASE = `inline-flex min-h-10 items-center justify-center gap-2 rounded-full px-4 py-2 font-body text-[13px] leading-5 font-medium transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
 const BTN_PRIMARY = `${BTN_BASE} bg-primary text-on-primary hover:opacity-90`;
+const BTN_SECONDARY = `${BTN_BASE} border border-outline-subtle bg-surface-container-low text-on-surface hover:border-outline hover:bg-surface-container-high`;
+const BTN_QUIET = `${BTN_BASE} text-on-surface-muted hover:bg-surface-container-low hover:text-on-surface`;
 const CARD_FOOTER = 'flex flex-wrap items-center justify-between gap-3 border-t border-outline-subtle pt-4';
+const ALERT_BOX = 'rounded-xl border border-outline-subtle bg-surface-container-low px-4 py-3';
 
 interface Feedback {
   ok: boolean;
@@ -62,10 +71,7 @@ function FeedbackLine({ feedback }: { feedback: Feedback | null }) {
         {feedback?.ok ? feedback.text : ''}
       </p>
       {feedback && !feedback.ok ? (
-        <p
-          role="alert"
-          className="rounded-lg border border-outline bg-surface-container-low px-3 py-2 font-body text-[13px] leading-5 text-on-surface"
-        >
+        <p role="alert" className={`${ALERT_BOX} font-body text-[13px] leading-5 text-on-surface`}>
           {feedback.text}
         </p>
       ) : null}
@@ -80,6 +86,14 @@ async function readError(res: Response, fallback: string): Promise<string> {
 
 function errorText(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
+}
+
+function plural(n: number, one: string, many: string): string {
+  return n === 1 ? one : many;
+}
+
+function isSectionId(value: string): value is SectionId {
+  return SECTIONS.some((section) => section.id === value);
 }
 
 export default function SettingsPage() {
@@ -111,13 +125,26 @@ function SettingsView() {
   const { data, loading, error, refresh } = useOS();
   const [active, setActive] = useState<SectionId>('whoop-sync');
   const whoopParam = searchParams.get('whoop');
+  const ready = data != null;
+
+  // Sections mount after data loads, so honor deep links like /settings#whoop-sync then.
+  useEffect(() => {
+    if (!ready) return;
+    const hash = window.location.hash.slice(1);
+    if (!isSectionId(hash)) return;
+    const frame = window.requestAnimationFrame(() => {
+      setActive(hash);
+      document.getElementById(hash)?.scrollIntoView({ block: 'start' });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [ready]);
 
   return (
     <div className="grid grid-cols-1 gap-10 pt-2 lg:grid-cols-12">
       <aside className="flex flex-col gap-6 lg:sticky lg:top-28 lg:col-span-3 lg:self-start">
         <div className="flex flex-col gap-1">
           <h1 className="font-headline text-[28px] leading-[34px] text-on-surface">Settings</h1>
-          <p className="font-body text-[13px] leading-5 text-on-surface-muted">System &amp; calibration</p>
+          <p className="font-body text-[13px] leading-5 text-on-surface-muted">Sync, preferences, and data</p>
         </div>
 
         <nav aria-label="Settings sections" className="flex flex-col border-l border-outline-subtle">
@@ -129,7 +156,7 @@ function SettingsView() {
                 href={`#${section.id}`}
                 onClick={() => setActive(section.id)}
                 aria-current={isActive ? 'location' : undefined}
-                className={`-ml-px border-l py-2 pl-4 font-body text-[14px] leading-5 font-medium transition-colors duration-100 ${
+                className={`-ml-px border-l py-2 pl-4 font-body text-[14px] leading-5 font-medium transition-colors duration-100 ${FOCUS} ${
                   isActive
                     ? 'border-primary text-on-surface'
                     : 'border-transparent text-on-surface-muted hover:text-on-surface'
@@ -146,10 +173,10 @@ function SettingsView() {
         {error ? (
           <div
             role="alert"
-            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-outline bg-surface px-5 py-4 text-[14px] text-on-surface-variant"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-outline-subtle bg-surface px-5 py-4 text-[14px] text-on-surface-variant"
           >
             <span>{error}</span>
-            <button type="button" onClick={() => void refresh({ autoSync: false })} className={BTN_OUTLINE}>
+            <button type="button" onClick={() => void refresh()} className={BTN_SECONDARY}>
               Retry
             </button>
           </div>
@@ -158,7 +185,7 @@ function SettingsView() {
         {data ? (
           <>
             <WhoopCard data={data} whoopParam={whoopParam} />
-            <ProfileCard profile={data.profile} />
+            <ProfileCard profile={data.profile} fallbackTimezone={data.timezone} />
             <ExercisesDataCard data={data} />
             <AccountCard email={data.user.email} />
           </>
@@ -193,11 +220,32 @@ const OAUTH_MESSAGES: Record<string, Feedback> = {
   },
 };
 
+const SYNC_ERROR_MESSAGES: Record<WhoopErrorCode, string> = {
+  reconnect_required: 'Your WHOOP connection needs to be renewed. Reconnect WHOOP to keep syncing.',
+  rate_limited: 'WHOOP is limiting requests right now. Wait a minute, then retry the sync.',
+  upstream_unavailable: 'WHOOP could not be reached. Check your connection and retry in a moment.',
+  save_failed: 'MalexOS could not save the latest WHOOP data. Retry the sync.',
+  sync_in_progress: 'A WHOOP sync is already running. Give it a moment to finish.',
+  unknown: 'The last WHOOP sync did not finish. Retry the sync.',
+};
+
+function syncErrorMessage(code: WhoopErrorCode | null | undefined, raw: string): string {
+  if (code && code !== 'unknown' && Object.prototype.hasOwnProperty.call(SYNC_ERROR_MESSAGES, code)) {
+    return SYNC_ERROR_MESSAGES[code];
+  }
+  const trimmed = raw.trim();
+  const looksTechnical = /[{}<>]|\(\d{3}\)|failed to fetch|undefined|null|exception/i.test(trimmed);
+  return trimmed && trimmed.length <= 160 && !looksTechnical ? trimmed : SYNC_ERROR_MESSAGES.unknown;
+}
+
 function WhoopCard({ data, whoopParam }: { data: OSPayload; whoopParam: string | null }) {
   const router = useRouter();
-  const { syncing, syncMode, syncWhoop } = useOS();
+  const { syncing, syncMode, syncWhoop, disconnectWhoop } = useOS();
   const [feedback, setFeedback] = useState<Feedback | null>(null);
-  const { connected, lastSyncedAt, syncError } = data.whoop;
+  const [localSyncError, setLocalSyncError] = useState<string | null>(null);
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
+  const { connected, lastSyncedAt, lastSyncError, lastSyncErrorCode } = data.whoop;
   const oauth =
     whoopParam && Object.prototype.hasOwnProperty.call(OAUTH_MESSAGES, whoopParam)
       ? OAUTH_MESSAGES[whoopParam]
@@ -205,19 +253,44 @@ function WhoopCard({ data, whoopParam }: { data: OSPayload; whoopParam: string |
 
   async function handleSync(mode: 'incremental' | 'backfill') {
     setFeedback(null);
+    setLocalSyncError(null);
     const result = await syncWhoop(mode);
-    setFeedback(
-      result.ok
-        ? {
-            ok: true,
-            text: `${result.syncedDays ?? 0} days, ${result.syncedWorkouts ?? 0} workouts synced`,
-          }
-        : { ok: false, text: result.error || 'WHOOP sync failed' },
-    );
+    if (result.ok) {
+      const days = result.syncedDays ?? 0;
+      const workouts = result.syncedWorkouts ?? 0;
+      setFeedback({
+        ok: true,
+        text: `Synced ${days} ${plural(days, 'day', 'days')} and ${workouts} ${plural(workouts, 'workout', 'workouts')}.`,
+      });
+      return;
+    }
+    setLocalSyncError(syncErrorMessage(result.code, result.error || ''));
+  }
+
+  async function handleDisconnect() {
+    setDisconnecting(true);
+    setFeedback(null);
+    setLocalSyncError(null);
+    const result = await disconnectWhoop();
+    setDisconnecting(false);
+    if (result.ok) {
+      setConfirmDisconnect(false);
+      setFeedback({ ok: true, text: 'WHOOP disconnected. Your synced history is still here.' });
+    } else {
+      setFeedback({ ok: false, text: result.error || 'Could not disconnect WHOOP.' });
+    }
   }
 
   const incrementalBusy = syncing && syncMode === 'incremental';
   const backfillBusy = syncing && syncMode === 'backfill';
+  const busy = syncing || disconnecting;
+  const needsReconnect = lastSyncErrorCode === 'reconnect_required' || !connected;
+
+  const status = lastSyncError
+    ? { label: 'Sync issue', dot: 'bg-recovery-amber' }
+    : connected
+      ? { label: 'Connected', dot: 'bg-recovery-green' }
+      : { label: 'Disconnected', dot: 'bg-outline' };
 
   return (
     <section id="whoop-sync" aria-labelledby="whoop-sync-title" className={CARD}>
@@ -226,159 +299,223 @@ function WhoopCard({ data, whoopParam }: { data: OSPayload; whoopParam: string |
           <h2 id="whoop-sync-title" className={CARD_TITLE}>
             WHOOP Cloud Sync
           </h2>
-          <p className={CARD_DESC}>Automated recovery, sleep, strain, and workout ingestion.</p>
+          <p className={CARD_DESC}>Recovery, sleep, strain, and workouts from your WHOOP account.</p>
         </div>
-        <span className="inline-flex items-center gap-2 rounded-full border border-outline-subtle bg-background px-3 py-1 font-body text-[12px] leading-4 font-medium text-on-surface">
-          <span
-            aria-hidden="true"
-            className={`h-2 w-2 rounded-full ${connected ? 'bg-recovery-green' : 'border border-on-surface-muted'}`}
-          />
-          {connected ? 'Connected' : 'Disconnected'}
+        <span className="inline-flex items-center gap-2 rounded-full border border-outline-subtle bg-surface-container-low px-3 py-1 font-body text-[12px] leading-4 font-medium text-on-surface">
+          <span aria-hidden="true" className={`h-2 w-2 rounded-full ${status.dot}`} />
+          {status.label}
         </span>
       </header>
 
       {oauth ? (
-        <div
-          role={oauth.ok ? 'status' : 'alert'}
-          className="flex items-start justify-between gap-3 rounded-lg border border-outline bg-surface-container-low px-4 py-3"
-        >
-          <p className="flex items-start gap-2.5 font-body text-[13px] leading-5 text-on-surface">
-            <span
-              aria-hidden="true"
-              className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${oauth.ok ? 'bg-recovery-green' : 'bg-on-surface-muted'}`}
-            />
-            {oauth.text}
-          </p>
+        <div role={oauth.ok ? 'status' : 'alert'} className={`${ALERT_BOX} flex items-start justify-between gap-3`}>
+          <p className="font-body text-[13px] leading-5 text-on-surface">{oauth.text}</p>
           <button
             type="button"
             onClick={() => router.replace('/settings', { scroll: false })}
             aria-label="Dismiss WHOOP connection message"
-            className="rounded-lg p-1 text-on-surface-muted transition-colors duration-100 hover:text-on-surface"
+            className={`rounded-full p-1 text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS}`}
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
       ) : null}
 
-      {syncError && !feedback ? (
-        <p role="alert" className="font-body text-[13px] leading-5 text-on-surface-variant">
-          Background sync did not complete: {syncError}
-        </p>
+      {lastSyncError ? (
+        <div role="alert" className={`${ALERT_BOX} flex flex-col gap-3`}>
+          <p className="flex items-start gap-2.5 font-body text-[13px] leading-5 text-on-surface">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-recovery-amber" aria-hidden="true" />
+            <span>{syncErrorMessage(lastSyncErrorCode, lastSyncError)}</span>
+          </p>
+          <div>
+            {needsReconnect ? (
+              <a href="/api/whoop/connect" className={BTN_SECONDARY}>
+                Reconnect WHOOP
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleSync('incremental')}
+                disabled={busy}
+                className={BTN_SECONDARY}
+              >
+                {syncing ? 'Retrying…' : 'Retry sync'}
+              </button>
+            )}
+          </div>
+        </div>
       ) : null}
 
-      <div className={`${CARD_FOOTER} gap-4`}>
-        <div className="flex flex-col gap-0.5">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-t border-outline-subtle pt-4">
+        <div className="flex flex-col gap-1">
           <span className={LABEL}>Last synced</span>
           <span className="font-mono text-[14px] leading-5 text-on-surface tabular-nums">
-            {formatLastSynced(lastSyncedAt)}
+            {formatLastSynced(lastSyncedAt, data.timezone)}
           </span>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <a href="/api/whoop/connect" className={BTN_OUTLINE}>
-            Connect / Reconnect WHOOP
-          </a>
-          <button
-            type="button"
-            onClick={() => void handleSync('incremental')}
-            disabled={syncing || !connected}
-            className={BTN_SECONDARY}
-          >
-            <RefreshCw className={`h-4 w-4 ${incrementalBusy ? 'animate-spin' : ''}`} aria-hidden="true" />
-            {incrementalBusy ? 'Syncing…' : 'Sync now'}
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleSync('backfill')}
-            disabled={syncing || !connected}
-            title="Pull the last 90 days of WHOOP history"
-            className={BTN_SECONDARY}
-          >
-            {backfillBusy ? (
-              <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
-            ) : (
-              <CalendarClock className="h-4 w-4" aria-hidden="true" />
-            )}
-            {backfillBusy ? 'Backfilling…' : 'Backfill 90 days'}
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => void handleSync('incremental')}
+          disabled={busy || !connected}
+          className={BTN_PRIMARY}
+        >
+          <RefreshCw className={`h-4 w-4 ${incrementalBusy ? 'animate-spin' : ''}`} aria-hidden="true" />
+          {incrementalBusy ? 'Syncing…' : 'Sync now'}
+        </button>
       </div>
 
-      <FeedbackLine feedback={feedback} />
+      <div className="flex flex-wrap items-center gap-2">
+        <a href="/api/whoop/connect" className={BTN_SECONDARY}>
+          {connected ? 'Reconnect WHOOP' : 'Connect WHOOP'}
+        </a>
+        <button
+          type="button"
+          onClick={() => void handleSync('backfill')}
+          disabled={busy || !connected}
+          title="Pull the last 90 days of WHOOP history"
+          className={BTN_QUIET}
+        >
+          {backfillBusy ? (
+            <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <CalendarClock className="h-4 w-4" aria-hidden="true" />
+          )}
+          {backfillBusy ? 'Backfilling…' : 'Backfill 90 days'}
+        </button>
+        {connected && !confirmDisconnect ? (
+          <button
+            type="button"
+            onClick={() => setConfirmDisconnect(true)}
+            disabled={busy}
+            className={`${BTN_QUIET} sm:ml-auto`}
+          >
+            Disconnect
+          </button>
+        ) : null}
+      </div>
+
+      {connected && confirmDisconnect ? (
+        <div
+          role="group"
+          aria-label="Confirm WHOOP disconnect"
+          className={`${ALERT_BOX} flex flex-wrap items-center justify-between gap-3`}
+        >
+          <p className="min-w-0 flex-1 font-body text-[13px] leading-5 text-on-surface-variant">
+            Disconnect WHOOP? Your synced history in MalexOS will be kept.
+          </p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmDisconnect(false)}
+              disabled={disconnecting}
+              className={BTN_QUIET}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleDisconnect()}
+              disabled={disconnecting}
+              className={BTN_SECONDARY}
+            >
+              {disconnecting ? 'Disconnecting…' : 'Confirm disconnect'}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      <FeedbackLine
+        feedback={feedback ?? (!lastSyncError && localSyncError ? { ok: false, text: localSyncError } : null)}
+      />
     </section>
   );
 }
 
 /* ------------------------------------------------------------------ */
-/* Profile & Goals                                                     */
+/* Hydration & Profile                                                 */
 /* ------------------------------------------------------------------ */
+
+const BOTTLE_PRESETS = [350, 500, 750, 1000] as const;
+
+const TIMEZONES: ReadonlyArray<{ value: string; label: string }> = [
+  { value: 'America/New_York', label: 'Eastern Time (New York)' },
+  { value: 'America/Chicago', label: 'Central Time (Chicago)' },
+  { value: 'America/Denver', label: 'Mountain Time (Denver)' },
+  { value: 'America/Phoenix', label: 'Arizona (Phoenix)' },
+  { value: 'America/Los_Angeles', label: 'Pacific Time (Los Angeles)' },
+  { value: 'America/Anchorage', label: 'Alaska (Anchorage)' },
+  { value: 'Pacific/Honolulu', label: 'Hawaii (Honolulu)' },
+  { value: 'America/Toronto', label: 'Toronto' },
+  { value: 'America/Vancouver', label: 'Vancouver' },
+  { value: 'America/Mexico_City', label: 'Mexico City' },
+  { value: 'America/Sao_Paulo', label: 'São Paulo' },
+  { value: 'UTC', label: 'UTC' },
+  { value: 'Europe/London', label: 'London' },
+  { value: 'Europe/Paris', label: 'Paris' },
+  { value: 'Europe/Berlin', label: 'Berlin' },
+  { value: 'Europe/Madrid', label: 'Madrid' },
+  { value: 'Europe/Athens', label: 'Athens' },
+  { value: 'Africa/Johannesburg', label: 'Johannesburg' },
+  { value: 'Asia/Dubai', label: 'Dubai' },
+  { value: 'Asia/Kolkata', label: 'India (Kolkata)' },
+  { value: 'Asia/Singapore', label: 'Singapore' },
+  { value: 'Asia/Hong_Kong', label: 'Hong Kong' },
+  { value: 'Asia/Shanghai', label: 'Shanghai' },
+  { value: 'Asia/Tokyo', label: 'Tokyo' },
+  { value: 'Asia/Seoul', label: 'Seoul' },
+  { value: 'Australia/Sydney', label: 'Sydney' },
+  { value: 'Pacific/Auckland', label: 'Auckland' },
+];
 
 interface ProfileForm {
   display_name: string;
-  daily_water_goal_ml: string;
-  weight_lb: string;
-  height_in: string;
-  max_hr: string;
+  water_bottle_ml: string;
+  daily_water_goal_bottles: number;
+  timezone: string;
   manifesto: string;
 }
 
-function toProfileForm(profile: Profile): ProfileForm {
-  const str = (v: number | null | undefined) => (v == null ? '' : String(Number(v)));
+function toProfileForm(profile: Profile, fallbackTimezone: string): ProfileForm {
   return {
     display_name: profile.display_name ?? '',
-    daily_water_goal_ml: str(profile.daily_water_goal_ml),
-    weight_lb: str(profile.weight_lb),
-    height_in: str(profile.height_in),
-    max_hr: str(profile.max_hr),
+    water_bottle_ml: String(profile.water_bottle_ml || 500),
+    daily_water_goal_bottles: profile.daily_water_goal_bottles || 7,
+    timezone: profile.timezone || fallbackTimezone,
     manifesto: profile.manifesto ?? '',
   };
 }
 
-interface ProfilePatch {
-  display_name: string;
-  daily_water_goal_ml: number;
-  weight_lb: number | null;
-  height_in: number | null;
-  max_hr: number;
-  manifesto: string;
-}
-
-function parseRange(raw: string, min: number, max: number, integer: boolean): number | null {
+function parseBottle(raw: string): number | null {
   if (raw.trim() === '') return null;
   const n = Number(raw);
-  if (!Number.isFinite(n) || n < min || n > max) return null;
-  if (integer && !Number.isInteger(n)) return null;
-  return integer ? n : Math.round(n * 10) / 10;
+  return Number.isInteger(n) && n >= 100 && n <= 2000 ? n : null;
 }
 
-function validateProfile(form: ProfileForm): { patch: ProfilePatch } | { error: string } {
+function isPreset(raw: string): boolean {
+  return BOTTLE_PRESETS.some((preset) => String(preset) === raw);
+}
+
+function validateProfile(form: ProfileForm): { patch: ProfileUpdateInput } | { error: string } {
   const displayName = form.display_name.trim();
   if (displayName.length < 1 || displayName.length > 60) {
     return { error: 'Display name must be between 1 and 60 characters.' };
   }
-  const water = parseRange(form.daily_water_goal_ml, 1000, 10000, true);
-  if (water == null) return { error: 'Daily water goal must be a whole number from 1000 to 10000 ml.' };
-
-  const weight = form.weight_lb.trim() === '' ? null : parseRange(form.weight_lb, 50, 600, false);
-  if (form.weight_lb.trim() !== '' && weight == null) {
-    return { error: 'Weight must be between 50 and 600 lb.' };
+  const bottle = parseBottle(form.water_bottle_ml);
+  if (bottle == null) return { error: 'Bottle size must be a whole number from 100 to 2000 ml.' };
+  const goal = form.daily_water_goal_bottles;
+  if (!Number.isInteger(goal) || goal < 1 || goal > 20) {
+    return { error: 'Daily bottle goal must be between 1 and 20.' };
   }
-  const height = form.height_in.trim() === '' ? null : parseRange(form.height_in, 36, 96, false);
-  if (form.height_in.trim() !== '' && height == null) {
-    return { error: 'Height must be between 36 and 96 in.' };
-  }
-  const maxHr = parseRange(form.max_hr, 120, 230, true);
-  if (maxHr == null) return { error: 'Max HR must be a whole number from 120 to 230 bpm.' };
-
+  if (!isValidTimeZone(form.timezone)) return { error: 'Choose a valid timezone.' };
   const manifesto = form.manifesto.trim();
-  if (manifesto.length > 280) return { error: 'Focus note must be 280 characters or fewer.' };
+  if (manifesto.length > 280) return { error: 'Daily focus note must be 280 characters or fewer.' };
 
   return {
     patch: {
       display_name: displayName,
-      daily_water_goal_ml: water,
-      weight_lb: weight,
-      height_in: height,
-      max_hr: maxHr,
+      water_bottle_ml: bottle,
+      daily_water_goal_bottles: goal,
+      timezone: form.timezone,
       manifesto,
     },
   };
@@ -410,24 +547,31 @@ function Field({
   );
 }
 
-function ProfileCard({ profile }: { profile: Profile }) {
-  const { refresh } = useOS();
+function ProfileCard({ profile, fallbackTimezone }: { profile: Profile; fallbackTimezone: string }) {
+  const { updateProfile } = useOS();
   const [draft, setDraft] = useState<Partial<ProfileForm>>({});
+  const [customMode, setCustomMode] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
 
-  const saved = toProfileForm(profile);
+  const saved = toProfileForm(profile, fallbackTimezone);
   const form: ProfileForm = { ...saved, ...draft };
   const dirty = (Object.keys(draft) as Array<keyof ProfileForm>).some((key) => draft[key] !== saved[key]);
 
-  function update(key: keyof ProfileForm, value: string) {
+  function update<K extends keyof ProfileForm>(key: K, value: ProfileForm[K]) {
     setDraft((prev) => ({ ...prev, [key]: value }));
+    setFeedback(null);
+  }
+
+  function reset() {
+    setDraft({});
+    setCustomMode(false);
     setFeedback(null);
   }
 
   async function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (saving) return;
+    if (saving || !dirty) return;
     const result = validateProfile(form);
     if ('error' in result) {
       setFeedback({ ok: false, text: result.error });
@@ -435,157 +579,252 @@ function ProfileCard({ profile }: { profile: Profile }) {
     }
     setSaving(true);
     setFeedback(null);
-    try {
-      const res = await fetch('/api/profile', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(result.patch),
-      });
-      if (!res.ok) {
-        setFeedback({ ok: false, text: await readError(res, 'Unable to save profile settings.') });
-        return;
-      }
-      await refresh({ autoSync: false });
-      setDraft({});
-      setFeedback({ ok: true, text: 'Profile and goals saved.' });
-    } catch (err) {
-      setFeedback({ ok: false, text: errorText(err, 'Unable to save profile settings.') });
-    } finally {
-      setSaving(false);
+    const response = await updateProfile(result.patch);
+    setSaving(false);
+    if (!response.ok) {
+      setFeedback({ ok: false, text: response.error || 'Unable to save profile settings.' });
+      return;
     }
+    setDraft({});
+    setCustomMode(false);
+    setFeedback({ ok: true, text: 'Changes saved.' });
   }
 
-  const waterPreview = Number(form.daily_water_goal_ml);
+  const showCustom = customMode || !isPreset(form.water_bottle_ml);
+  const bottle = parseBottle(form.water_bottle_ml);
+  const goal = form.daily_water_goal_bottles;
+
+  const extraZones = Array.from(new Set([saved.timezone, form.timezone])).filter(
+    (zone) => zone && !TIMEZONES.some((option) => option.value === zone),
+  );
+
+  const height = profile.height_in != null ? Number(profile.height_in) : null;
+  const weight = profile.weight_lb != null ? Number(profile.weight_lb) : null;
+  const maxHr = Number(profile.max_hr);
+  const bodyStats = [
+    { label: 'Height', value: formatHeightFeetInches(height) },
+    { label: 'Weight', value: weight != null && Number.isFinite(weight) ? `${weight.toFixed(1)} lb` : '—' },
+    { label: 'Max HR', value: Number.isFinite(maxHr) && maxHr > 0 ? `${Math.round(maxHr)} bpm` : '—' },
+  ];
+
+  const stepperButton = `inline-flex h-11 w-11 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low font-mono text-[16px] text-on-surface transition-colors duration-100 hover:border-outline hover:bg-surface-container-high disabled:cursor-not-allowed disabled:opacity-40 ${FOCUS}`;
 
   return (
     <section id="profile-goals" aria-labelledby="profile-goals-title" className={CARD}>
       <header className="flex flex-col gap-1">
         <h2 id="profile-goals-title" className={CARD_TITLE}>
-          Profile &amp; Goals
+          Hydration &amp; Profile
         </h2>
-        <p className={CARD_DESC}>Body calibration inputs and daily hydration target.</p>
+        <p className={CARD_DESC}>Set up your water bottle and personal preferences.</p>
       </header>
 
-      <form onSubmit={(event) => void handleSubmit(event)} noValidate className="flex flex-col gap-5">
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <Field id="profile-display-name" label="Display name">
-            <input
-              id="profile-display-name"
-              name="display_name"
-              type="text"
-              autoComplete="nickname"
-              required
-              maxLength={60}
-              value={form.display_name}
-              onChange={(e) => update('display_name', e.target.value)}
-              className={INPUT}
-            />
-          </Field>
+      <form onSubmit={(event) => void handleSubmit(event)} noValidate className="flex flex-col gap-6">
+        <fieldset disabled={saving} className="flex min-w-0 flex-col gap-6">
+          <div className="flex flex-col gap-4 rounded-xl border border-outline-subtle bg-surface-container-low/60 p-4 sm:p-5">
+            <h3 className={BLOCK_TITLE}>Hydration bottle setup</h3>
 
-          <Field
-            id="profile-water-goal"
-            label="Daily water goal (ml)"
-            hint={
-              Number.isFinite(waterPreview) && waterPreview > 0
-                ? `${formatLiters(waterPreview)} base target before strain adjustments`
-                : 'Between 1000 and 10000 ml'
-            }
-          >
-            <input
-              id="profile-water-goal"
-              name="daily_water_goal_ml"
-              type="number"
-              inputMode="numeric"
-              min={1000}
-              max={10000}
-              step={50}
-              required
-              aria-describedby="profile-water-goal-hint"
-              value={form.daily_water_goal_ml}
-              onChange={(e) => update('daily_water_goal_ml', e.target.value)}
-              className={INPUT_NUM}
-            />
-          </Field>
+            <div className="flex flex-col gap-2">
+              <span id="bottle-size-label" className={LABEL}>
+                Bottle size
+              </span>
+              <div className="flex flex-wrap items-center gap-2" role="group" aria-labelledby="bottle-size-label">
+                {BOTTLE_PRESETS.map((preset) => {
+                  const selected = !showCustom && form.water_bottle_ml === String(preset);
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => {
+                        setCustomMode(false);
+                        update('water_bottle_ml', String(preset));
+                      }}
+                      className={`inline-flex min-h-10 items-center justify-center rounded-full border px-4 font-mono text-[13px] tabular-nums transition-colors duration-100 ${FOCUS} ${
+                        selected
+                          ? 'border-primary bg-surface-container-high text-on-surface'
+                          : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
+                      }`}
+                    >
+                      {preset}ml
+                    </button>
+                  );
+                })}
+                <div className="flex items-center gap-2">
+                  <label htmlFor="profile-bottle-custom" className="sr-only">
+                    Custom bottle size in milliliters
+                  </label>
+                  <input
+                    id="profile-bottle-custom"
+                    name="water_bottle_ml"
+                    type="number"
+                    inputMode="numeric"
+                    min={100}
+                    max={2000}
+                    step={1}
+                    placeholder="Custom"
+                    value={showCustom ? form.water_bottle_ml : ''}
+                    onChange={(e) => {
+                      setCustomMode(true);
+                      update('water_bottle_ml', e.target.value);
+                    }}
+                    onBlur={() => {
+                      if (form.water_bottle_ml.trim() === '') {
+                        setCustomMode(false);
+                        setDraft((prev) => {
+                          const next = { ...prev };
+                          delete next.water_bottle_ml;
+                          return next;
+                        });
+                      }
+                    }}
+                    aria-invalid={showCustom && form.water_bottle_ml !== '' && bottle == null}
+                    className={`min-h-10 w-28 rounded-lg border bg-surface-container-lowest/80 px-3 py-2 font-mono text-[16px] text-on-surface tabular-nums transition-colors duration-100 placeholder:text-on-surface-muted/60 focus:border-outline sm:text-[13px] ${FOCUS} ${
+                      showCustom ? 'border-primary' : 'border-outline-subtle'
+                    }`}
+                  />
+                  <span className={MONO} aria-hidden="true">
+                    ml
+                  </span>
+                </div>
+              </div>
+              {showCustom ? <p className={MONO}>Custom size from 100 to 2000 ml</p> : null}
+            </div>
 
-          <Field id="profile-weight" label="Weight (lb)" hint="Auto-updated from WHOOP body sync">
-            <input
-              id="profile-weight"
-              name="weight_lb"
-              type="number"
-              inputMode="decimal"
-              min={50}
-              max={600}
-              step={0.1}
-              placeholder="Not set"
-              aria-describedby="profile-weight-hint"
-              value={form.weight_lb}
-              onChange={(e) => update('weight_lb', e.target.value)}
-              className={INPUT_NUM}
-            />
-          </Field>
+            <div className="flex flex-col gap-2">
+              <span id="bottle-goal-label" className={LABEL}>
+                Daily bottle goal
+              </span>
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+                <div className="flex items-center gap-2" role="group" aria-labelledby="bottle-goal-label">
+                  <button
+                    type="button"
+                    aria-label="Decrease daily bottle goal"
+                    disabled={goal <= 1}
+                    onClick={() => update('daily_water_goal_bottles', Math.max(1, goal - 1))}
+                    className={stepperButton}
+                  >
+                    −
+                  </button>
+                  <output
+                    aria-labelledby="bottle-goal-label"
+                    aria-live="polite"
+                    className="min-w-10 text-center font-headline text-[24px] leading-8 text-on-surface tabular-nums"
+                  >
+                    {goal}
+                  </output>
+                  <button
+                    type="button"
+                    aria-label="Increase daily bottle goal"
+                    disabled={goal >= 20}
+                    onClick={() => update('daily_water_goal_bottles', Math.min(20, goal + 1))}
+                    className={stepperButton}
+                  >
+                    +
+                  </button>
+                </div>
+                <p className="font-mono text-[13px] leading-5 text-on-surface-variant tabular-nums" aria-live="polite">
+                  {bottle != null
+                    ? `${goal} × ${bottle} ml = ${formatLiters(goal * bottle)} / day`
+                    : 'Enter a bottle size from 100 to 2000 ml'}
+                </p>
+              </div>
+            </div>
+          </div>
 
-          <Field id="profile-height" label="Height (in)" hint="Auto-updated from WHOOP body sync">
-            <input
-              id="profile-height"
-              name="height_in"
-              type="number"
-              inputMode="decimal"
-              min={36}
-              max={96}
-              step={0.1}
-              placeholder="Not set"
-              aria-describedby="profile-height-hint"
-              value={form.height_in}
-              onChange={(e) => update('height_in', e.target.value)}
-              className={INPUT_NUM}
-            />
-          </Field>
+          <div className="flex flex-col gap-4">
+            <h3 className={BLOCK_TITLE}>Personal preferences</h3>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <Field id="profile-display-name" label="Display name">
+                <input
+                  id="profile-display-name"
+                  name="display_name"
+                  type="text"
+                  autoComplete="nickname"
+                  required
+                  maxLength={60}
+                  value={form.display_name}
+                  onChange={(e) => update('display_name', e.target.value)}
+                  className={INPUT}
+                />
+              </Field>
 
-          <Field id="profile-max-hr" label="Max HR (bpm)">
-            <input
-              id="profile-max-hr"
-              name="max_hr"
-              type="number"
-              inputMode="numeric"
-              min={120}
-              max={230}
-              step={1}
-              required
-              value={form.max_hr}
-              onChange={(e) => update('max_hr', e.target.value)}
-              className={INPUT_NUM}
-            />
-          </Field>
+              <Field id="profile-timezone" label="Timezone">
+                <select
+                  id="profile-timezone"
+                  name="timezone"
+                  value={form.timezone}
+                  onChange={(e) => update('timezone', e.target.value)}
+                  className={INPUT}
+                >
+                  {extraZones.map((zone) => (
+                    <option key={zone} value={zone}>
+                      {zone}
+                    </option>
+                  ))}
+                  {TIMEZONES.map((zone) => (
+                    <option key={zone.value} value={zone.value}>
+                      {zone.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => update('timezone', getClientTimeZone())}
+                  className={`inline-flex min-h-8 items-center self-start rounded-full border border-outline-subtle px-3 font-body text-[12px] text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS}`}
+                >
+                  Use browser timezone
+                </button>
+              </Field>
 
-          <Field id="profile-manifesto" label="Focus note / Manifesto">
-            <input
-              id="profile-manifesto"
-              name="manifesto"
-              type="text"
-              maxLength={280}
-              placeholder="Optional personal anchor"
-              value={form.manifesto}
-              onChange={(e) => update('manifesto', e.target.value)}
-              className={INPUT}
-            />
-          </Field>
+              <div className="md:col-span-2">
+                <Field
+                  id="profile-manifesto"
+                  label="Daily focus note"
+                  hint="Shown quietly at the top of Home when set."
+                >
+                  <textarea
+                    id="profile-manifesto"
+                    name="manifesto"
+                    rows={2}
+                    maxLength={280}
+                    placeholder="Optional"
+                    aria-describedby="profile-manifesto-hint"
+                    value={form.manifesto}
+                    onChange={(e) => update('manifesto', e.target.value)}
+                    className={`${INPUT} resize-y`}
+                  />
+                </Field>
+              </div>
+            </div>
+          </div>
+        </fieldset>
+
+        <div className="flex flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-lowest/60 px-4 py-3.5">
+          <h3 className={LABEL}>Synced from WHOOP</h3>
+          <dl className="grid grid-cols-3 gap-3">
+            {bodyStats.map((stat) => (
+              <div key={stat.label} className="flex min-w-0 flex-col gap-0.5">
+                <dt className="font-body text-[12px] text-on-surface-muted">{stat.label}</dt>
+                <dd className="font-mono text-[13px] text-on-surface-variant tabular-nums">{stat.value}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="font-body text-[12px] leading-4 text-on-surface-muted">
+            Updated automatically from WHOOP body measurements.
+          </p>
         </div>
 
         <div className={CARD_FOOTER}>
           <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <p className="font-body text-[12px] leading-4 text-on-surface-muted">
-              WHOOP auto-syncs on load when the last sync is over 30 minutes old and refreshes body
-              measurements.
-            </p>
             <FeedbackLine feedback={feedback} />
           </div>
-          <div className="flex items-center gap-2.5">
+          <div className="ml-auto flex items-center gap-2">
             {dirty && !saving ? (
-              <button type="button" onClick={() => setDraft({})} className={BTN_OUTLINE}>
+              <button type="button" onClick={reset} className={BTN_QUIET}>
                 Discard
               </button>
             ) : null}
-            <button type="submit" disabled={saving} className={BTN_PRIMARY}>
+            <button type="submit" disabled={!dirty || saving} className={BTN_PRIMARY}>
               {saving ? 'Saving…' : 'Save changes'}
             </button>
           </div>
@@ -642,7 +881,7 @@ function MetricTile({
   icon: ReactNode;
 }) {
   return (
-    <div className="relative flex flex-col gap-0.5 rounded-lg border border-outline-subtle bg-surface-container-low p-4 pr-12">
+    <div className="relative flex flex-col gap-1 rounded-xl border border-outline-subtle bg-surface-container-low/60 p-4 pr-12">
       <dt className={LABEL}>{label}</dt>
       <dd className="font-mono text-[14px] leading-5 text-on-surface tabular-nums">
         {value} {unit}
@@ -652,10 +891,6 @@ function MetricTile({
       </dd>
     </div>
   );
-}
-
-function plural(n: number, one: string, many: string): string {
-  return n === 1 ? one : many;
 }
 
 function DeleteButton({
@@ -675,8 +910,7 @@ function DeleteButton({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  const base =
-    'inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border px-2.5 py-1 font-body text-[12px] font-medium transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-50';
+  const base = `inline-flex min-h-8 items-center gap-1.5 rounded-full border px-3 py-1 font-body text-[12px] font-medium transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
   if (confirming) {
     return (
       <div className="flex shrink-0 items-center gap-1.5">
@@ -693,7 +927,7 @@ function DeleteButton({
           type="button"
           onClick={onCancel}
           disabled={busy}
-          className={`${base} border-outline text-on-surface-variant hover:text-on-surface`}
+          className={`${base} border-outline-subtle text-on-surface-variant hover:text-on-surface`}
         >
           Cancel
         </button>
@@ -725,11 +959,13 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
 
   const customExercises = data.customExercises;
   const userTemplates = data.workoutTemplates.filter((t) => !t.isBuiltIn);
-  const syncedDays = Math.max(
-    data.historyMetrics.length,
-    data.dayArchive.filter((d) => d.whoop != null).length,
-  );
-  const journalCount = data.dailyEntries.length;
+  const syncedDays = new Set(data.allHistoryMetrics.map((metric) => metric.day_date)).size;
+  const journalDays = data.dailyEntries.filter(
+    (entry) =>
+      (entry.journal_markdown ?? '').trim() !== '' ||
+      (entry.quick_notes ?? []).length > 0 ||
+      entry.day_rating != null,
+  ).length;
   const busy = adding || deletingId != null;
 
   function patchExercise<K extends keyof ExerciseForm>(key: K, value: ExerciseForm[K]) {
@@ -781,7 +1017,7 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
         setFeedback({ ok: false, text: await readError(res, 'Unable to add exercise.') });
         return;
       }
-      await refresh({ autoSync: false });
+      await refresh();
       setExercise(EMPTY_EXERCISE);
       setFeedback({ ok: true, text: `Added ${name} to your library.` });
     } catch (err) {
@@ -801,7 +1037,7 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
         setFeedback({ ok: false, text: await readError(res, `Unable to delete ${name}.`) });
         return;
       }
-      await refresh({ autoSync: false });
+      await refresh();
       setFeedback({ ok: true, text: `Deleted ${name}.` });
     } catch (err) {
       setFeedback({ ok: false, text: errorText(err, `Unable to delete ${name}.`) });
@@ -817,7 +1053,7 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
         <h2 id="exercises-data-title" className={CARD_TITLE}>
           Exercises &amp; Data
         </h2>
-        <p className={CARD_DESC}>Custom movement library, workout templates, and full data archive.</p>
+        <p className={CARD_DESC}>Custom movement library, workout templates, and data exports.</p>
       </header>
 
       <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -840,215 +1076,14 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
           icon={<Activity className="h-[18px] w-[18px]" />}
         />
         <MetricTile
-          label="Journal entries"
-          value={journalCount}
-          unit={plural(journalCount, 'entry', 'entries')}
+          label="Journal days"
+          value={journalDays}
+          unit={plural(journalDays, 'day', 'days')}
           icon={<BookOpen className="h-[18px] w-[18px]" />}
         />
       </dl>
 
-      <div
-        id="library-drawer"
-        hidden={!open}
-        className="rounded-lg border border-outline-subtle bg-surface-container-low p-4 sm:p-5"
-      >
-        <div className="flex flex-col gap-6">
-          <div className="flex flex-col gap-3">
-            <h3 className="font-body text-[14px] font-medium text-on-surface">Custom exercises</h3>
-            {customExercises.length === 0 ? (
-              <p className={CARD_DESC}>No custom exercises yet.</p>
-            ) : (
-              <ul className="flex flex-col divide-y divide-outline-subtle rounded-lg border border-outline-subtle bg-surface">
-                {customExercises.map((ex) => (
-                  <li key={ex.id} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                      <span className="truncate font-body text-[14px] text-on-surface">{ex.name}</span>
-                      <span className="font-mono text-[12px] text-on-surface-muted tabular-nums">
-                        {muscleLabel(ex.primary_muscle)} · {equipmentLabel(ex.equipment)} · {ex.default_sets} ×{' '}
-                        {ex.default_reps}
-                        {ex.weighted ? '' : ' · Bodyweight'}
-                      </span>
-                    </div>
-                    <DeleteButton
-                      name={ex.name}
-                      confirming={confirmId === ex.id}
-                      busy={deletingId === ex.id}
-                      disabled={busy}
-                      onRequest={() => setConfirmId(ex.id)}
-                      onConfirm={() => void handleDelete('exercises', ex.id, ex.name)}
-                      onCancel={() => setConfirmId(null)}
-                    />
-                  </li>
-                ))}
-              </ul>
-            )}
-
-            <form
-              onSubmit={(event) => void handleAdd(event)}
-              noValidate
-              aria-labelledby="add-exercise-title"
-              className="flex flex-col gap-4 rounded-lg border border-outline-subtle bg-surface p-4"
-            >
-              <h4 id="add-exercise-title" className="font-body text-[13px] font-medium text-on-surface">
-                Add custom exercise
-              </h4>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="sm:col-span-2">
-                  <Field id="exercise-name" label="Exercise name">
-                    <input
-                      id="exercise-name"
-                      name="name"
-                      type="text"
-                      required
-                      minLength={2}
-                      maxLength={100}
-                      value={exercise.name}
-                      onChange={(e) => patchExercise('name', e.target.value)}
-                      className={INPUT}
-                    />
-                  </Field>
-                </div>
-                <Field id="exercise-equipment" label="Equipment">
-                  <select
-                    id="exercise-equipment"
-                    name="equipment"
-                    value={exercise.equipment}
-                    onChange={(e) => {
-                      const next = e.target.value as EquipmentType;
-                      setExercise((prev) => ({
-                        ...prev,
-                        equipment: next,
-                        weighted: next !== 'bodyweight',
-                      }));
-                    }}
-                    className={INPUT}
-                  >
-                    {EQUIPMENT_OPTIONS.map((opt) => (
-                      <option key={opt} value={opt}>
-                        {EQUIPMENT_LABELS[opt]}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-                <Field id="exercise-muscle" label="Primary muscle">
-                  <select
-                    id="exercise-muscle"
-                    name="primary_muscle"
-                    value={exercise.primary_muscle}
-                    onChange={(e) => patchExercise('primary_muscle', e.target.value as MuscleGroup)}
-                    className={INPUT}
-                  >
-                    {MUSCLE_OPTIONS.map((opt) => (
-                      <option key={opt} value={opt}>
-                        {MUSCLE_LABELS[opt]}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-                <Field id="exercise-sets" label="Default sets">
-                  <input
-                    id="exercise-sets"
-                    name="default_sets"
-                    type="number"
-                    inputMode="numeric"
-                    min={1}
-                    max={20}
-                    step={1}
-                    required
-                    value={exercise.default_sets}
-                    onChange={(e) => patchExercise('default_sets', e.target.value)}
-                    className={INPUT_NUM}
-                  />
-                </Field>
-                <Field id="exercise-reps" label="Default reps">
-                  <input
-                    id="exercise-reps"
-                    name="default_reps"
-                    type="text"
-                    required
-                    maxLength={24}
-                    value={exercise.default_reps}
-                    onChange={(e) => patchExercise('default_reps', e.target.value)}
-                    className={INPUT_NUM}
-                  />
-                </Field>
-                <div className="sm:col-span-2">
-                  <Field id="exercise-cue" label="Form cue (optional)">
-                    <input
-                      id="exercise-cue"
-                      name="cue"
-                      type="text"
-                      maxLength={240}
-                      value={exercise.cue}
-                      onChange={(e) => patchExercise('cue', e.target.value)}
-                      className={INPUT}
-                    />
-                  </Field>
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <input
-                    id="exercise-weighted"
-                    name="weighted"
-                    type="checkbox"
-                    checked={exercise.weighted}
-                    onChange={(e) => patchExercise('weighted', e.target.checked)}
-                    className="h-4 w-4"
-                  />
-                  <label htmlFor="exercise-weighted" className="font-body text-[13px] text-on-surface-variant">
-                    Tracks added weight
-                  </label>
-                </div>
-                <button type="submit" disabled={busy} className={BTN_SECONDARY}>
-                  <Plus className="h-4 w-4" aria-hidden="true" />
-                  {adding ? 'Adding…' : 'Add exercise'}
-                </button>
-              </div>
-            </form>
-          </div>
-
-          <div className="flex flex-col gap-3 border-t border-outline-subtle pt-5">
-            <h3 className="font-body text-[14px] font-medium text-on-surface">Custom workout templates</h3>
-            {userTemplates.length === 0 ? (
-              <p className={CARD_DESC}>
-                No custom templates yet. Save one from the{' '}
-                <Link href="/workout" className="text-on-surface underline underline-offset-2">
-                  Workout
-                </Link>{' '}
-                page.
-              </p>
-            ) : (
-              <ul className="flex flex-col divide-y divide-outline-subtle rounded-lg border border-outline-subtle bg-surface">
-                {userTemplates.map((tpl) => (
-                  <li key={tpl.id} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                      <span className="truncate font-body text-[14px] text-on-surface">{tpl.name}</span>
-                      <span className="font-mono text-[12px] text-on-surface-muted tabular-nums">
-                        {tpl.exercises.length} {plural(tpl.exercises.length, 'exercise', 'exercises')}
-                        {tpl.focus ? ` · ${tpl.focus}` : ''}
-                      </span>
-                    </div>
-                    <DeleteButton
-                      name={tpl.name}
-                      confirming={confirmId === tpl.id}
-                      busy={deletingId === tpl.id}
-                      disabled={busy}
-                      onRequest={() => setConfirmId(tpl.id)}
-                      onConfirm={() => void handleDelete('templates', tpl.id, tpl.name)}
-                      onCancel={() => setConfirmId(null)}
-                    />
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </div>
-      </div>
-
-      <FeedbackLine feedback={feedback} />
-
-      <footer className={CARD_FOOTER}>
+      <div className="flex flex-col gap-3">
         <button
           type="button"
           onClick={() => {
@@ -1057,7 +1092,7 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
           }}
           aria-expanded={open}
           aria-controls="library-drawer"
-          className={BTN_OUTLINE}
+          className={`${BTN_SECONDARY} self-start`}
         >
           {open ? 'Close library' : 'Manage library'}
           <ChevronDown
@@ -1065,16 +1100,218 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
             aria-hidden="true"
           />
         </button>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <a href="/api/export?format=json" download className={BTN_SECONDARY}>
-            <Download className="h-4 w-4" aria-hidden="true" />
-            Export JSON backup
-          </a>
-          <a href="/api/export?format=csv" download className={BTN_SECONDARY}>
-            <Download className="h-4 w-4" aria-hidden="true" />
-            Export daily CSV
-          </a>
+
+        <div
+          id="library-drawer"
+          hidden={!open}
+          className="rounded-xl border border-outline-subtle bg-surface-container-low/60 p-4 sm:p-5"
+        >
+          <div className="flex flex-col gap-6">
+            <div className="flex flex-col gap-3">
+              <h3 className={BLOCK_TITLE}>Custom exercises</h3>
+              {customExercises.length === 0 ? (
+                <p className={CARD_DESC}>No custom exercises yet.</p>
+              ) : (
+                <ul className="flex flex-col divide-y divide-outline-subtle rounded-xl border border-outline-subtle bg-surface">
+                  {customExercises.map((ex) => (
+                    <li key={ex.id} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
+                      <div className="flex min-w-0 flex-col gap-0.5">
+                        <span className="truncate font-body text-[14px] text-on-surface">{ex.name}</span>
+                        <span className={MONO}>
+                          {muscleLabel(ex.primary_muscle)} · {equipmentLabel(ex.equipment)} · {ex.default_sets} ×{' '}
+                          {ex.default_reps}
+                          {ex.weighted ? '' : ' · Bodyweight'}
+                        </span>
+                      </div>
+                      <DeleteButton
+                        name={ex.name}
+                        confirming={confirmId === ex.id}
+                        busy={deletingId === ex.id}
+                        disabled={busy}
+                        onRequest={() => setConfirmId(ex.id)}
+                        onConfirm={() => void handleDelete('exercises', ex.id, ex.name)}
+                        onCancel={() => setConfirmId(null)}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <form
+                onSubmit={(event) => void handleAdd(event)}
+                noValidate
+                aria-labelledby="add-exercise-title"
+                className="flex flex-col gap-4 rounded-xl border border-outline-subtle bg-surface p-4"
+              >
+                <h4 id="add-exercise-title" className="font-body text-[13px] font-medium text-on-surface">
+                  Add custom exercise
+                </h4>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="sm:col-span-2">
+                    <Field id="exercise-name" label="Exercise name">
+                      <input
+                        id="exercise-name"
+                        name="name"
+                        type="text"
+                        required
+                        minLength={2}
+                        maxLength={100}
+                        value={exercise.name}
+                        onChange={(e) => patchExercise('name', e.target.value)}
+                        className={INPUT}
+                      />
+                    </Field>
+                  </div>
+                  <Field id="exercise-equipment" label="Equipment">
+                    <select
+                      id="exercise-equipment"
+                      name="equipment"
+                      value={exercise.equipment}
+                      onChange={(e) => {
+                        const next = e.target.value as EquipmentType;
+                        setExercise((prev) => ({
+                          ...prev,
+                          equipment: next,
+                          weighted: next !== 'bodyweight',
+                        }));
+                      }}
+                      className={INPUT}
+                    >
+                      {EQUIPMENT_OPTIONS.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {EQUIPMENT_LABELS[opt]}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field id="exercise-muscle" label="Primary muscle">
+                    <select
+                      id="exercise-muscle"
+                      name="primary_muscle"
+                      value={exercise.primary_muscle}
+                      onChange={(e) => patchExercise('primary_muscle', e.target.value as MuscleGroup)}
+                      className={INPUT}
+                    >
+                      {MUSCLE_OPTIONS.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {MUSCLE_LABELS[opt]}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field id="exercise-sets" label="Default sets">
+                    <input
+                      id="exercise-sets"
+                      name="default_sets"
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      max={20}
+                      step={1}
+                      required
+                      value={exercise.default_sets}
+                      onChange={(e) => patchExercise('default_sets', e.target.value)}
+                      className={INPUT_NUM}
+                    />
+                  </Field>
+                  <Field id="exercise-reps" label="Default reps">
+                    <input
+                      id="exercise-reps"
+                      name="default_reps"
+                      type="text"
+                      required
+                      maxLength={24}
+                      value={exercise.default_reps}
+                      onChange={(e) => patchExercise('default_reps', e.target.value)}
+                      className={INPUT_NUM}
+                    />
+                  </Field>
+                  <div className="sm:col-span-2">
+                    <Field id="exercise-cue" label="Form cue (optional)">
+                      <input
+                        id="exercise-cue"
+                        name="cue"
+                        type="text"
+                        maxLength={240}
+                        value={exercise.cue}
+                        onChange={(e) => patchExercise('cue', e.target.value)}
+                        className={INPUT}
+                      />
+                    </Field>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="exercise-weighted"
+                      name="weighted"
+                      type="checkbox"
+                      checked={exercise.weighted}
+                      onChange={(e) => patchExercise('weighted', e.target.checked)}
+                      className={`h-4 w-4 ${FOCUS}`}
+                    />
+                    <label htmlFor="exercise-weighted" className="font-body text-[13px] text-on-surface-variant">
+                      Tracks added weight
+                    </label>
+                  </div>
+                  <button type="submit" disabled={busy} className={BTN_SECONDARY}>
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    {adding ? 'Adding…' : 'Add exercise'}
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            <div className="flex flex-col gap-3 border-t border-outline-subtle pt-5">
+              <h3 className={BLOCK_TITLE}>Custom workout templates</h3>
+              {userTemplates.length === 0 ? (
+                <p className={CARD_DESC}>
+                  No custom templates yet. Save one from the{' '}
+                  <Link href="/workout" className={`rounded text-on-surface underline underline-offset-2 ${FOCUS}`}>
+                    Workout
+                  </Link>{' '}
+                  page.
+                </p>
+              ) : (
+                <ul className="flex flex-col divide-y divide-outline-subtle rounded-xl border border-outline-subtle bg-surface">
+                  {userTemplates.map((tpl) => (
+                    <li key={tpl.id} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
+                      <div className="flex min-w-0 flex-col gap-0.5">
+                        <span className="truncate font-body text-[14px] text-on-surface">{tpl.name}</span>
+                        <span className={MONO}>
+                          {tpl.exercises.length} {plural(tpl.exercises.length, 'exercise', 'exercises')}
+                          {tpl.focus ? ` · ${tpl.focus}` : ''}
+                        </span>
+                      </div>
+                      <DeleteButton
+                        name={tpl.name}
+                        confirming={confirmId === tpl.id}
+                        busy={deletingId === tpl.id}
+                        disabled={busy}
+                        onRequest={() => setConfirmId(tpl.id)}
+                        onConfirm={() => void handleDelete('templates', tpl.id, tpl.name)}
+                        onCancel={() => setConfirmId(null)}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
         </div>
+
+        <FeedbackLine feedback={feedback} />
+      </div>
+
+      <footer className="flex flex-wrap items-center gap-2 border-t border-outline-subtle pt-4">
+        <a href="/api/export?format=json" download className={BTN_SECONDARY}>
+          <Download className="h-4 w-4" aria-hidden="true" />
+          Export JSON backup
+        </a>
+        <a href="/api/export?format=csv" download className={BTN_SECONDARY}>
+          <Download className="h-4 w-4" aria-hidden="true" />
+          Export daily CSV
+        </a>
       </footer>
     </section>
   );
@@ -1116,7 +1353,7 @@ function AccountCard({ email }: { email: string }) {
             </span>
             <Link
               href="/privacy"
-              className="font-body text-[13px] leading-5 text-on-surface-muted transition-colors duration-100 hover:text-on-surface"
+              className={`rounded font-body text-[13px] leading-5 text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS}`}
             >
               Privacy policy
             </Link>
@@ -1126,7 +1363,7 @@ function AccountCard({ email }: { email: string }) {
           type="button"
           onClick={() => void handleSignOut()}
           disabled={signingOut}
-          className={`${BTN_BASE} ml-auto border border-outline bg-surface-container-low text-recovery-red hover:bg-surface-container`}
+          className={`${BTN_BASE} ml-auto border border-outline bg-surface-container-low hover:bg-surface-container text-on-surface`}
         >
           <LogOut className="h-4 w-4" aria-hidden="true" />
           {signingOut ? 'Signing out…' : 'Sign out'}

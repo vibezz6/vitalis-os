@@ -1,23 +1,39 @@
 'use client';
 
 import Link from 'next/link';
-import { useId, useMemo, useRef, useState, type KeyboardEvent, type SubmitEvent } from 'react';
-import { X } from 'lucide-react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent,
+  type FormEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+} from 'react';
+import { ChevronDown, Search, X } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { useOS } from '@/components/OSProvider';
 import {
   extractZoneMinutes,
+  formatDateInTimeZone,
   formatDateLong,
   formatDateRelative,
-  formatLastSynced,
+  formatDateShort,
   formatMinutes,
+  formatTime24,
+  getHourInTimeZone,
+  getLoadTypeUnitLabel,
   getRecoveryBgClass,
   getRecoveryColorClass,
+  getTimeOfDayFromHour,
 } from '@/lib/format';
 import {
   BUILTIN_TEMPLATES,
   EQUIPMENT_LABELS,
   MUSCLE_LABELS,
+  computeSetVolumeLb,
   mergeExerciseCatalog,
   type ExerciseDefinition,
 } from '@/lib/gym/catalog';
@@ -25,6 +41,8 @@ import type {
   CustomExerciseRow,
   EquipmentType,
   ExerciseGhost,
+  ExerciseUnit,
+  LoadType,
   MuscleGroup,
   OSPayload,
   PersonalRecord,
@@ -34,28 +52,46 @@ import type {
   WorkoutSession,
   WorkoutSet,
   WorkoutTemplate,
-  WorkoutTemplateRow,
 } from '@/types/os';
 
 type SessionWithSets = WorkoutSession & { sets: WorkoutSet[] };
 type FeedFilter = 'all' | TimeOfDay;
-type UtilityPanel = 'add' | 'custom' | 'template' | null;
+type UtilityPanel = 'add' | 'custom' | null;
 
-interface ActiveSet {
+interface DraftSet {
   key: string;
+  weight: string;
   reps: string;
+  done: boolean;
+  hintWeight: string;
+  hintReps: string;
 }
 
-interface ActiveExercise {
+interface DraftExercise {
   key: string;
   slug: string;
   name: string;
   equipment: EquipmentType;
   muscle: MuscleGroup;
-  weighted: boolean;
-  weight: string;
+  loadType: LoadType;
+  unit: ExerciseUnit;
+  cue: string;
+  repRange: string;
   restSeconds: number;
-  sets: ActiveSet[];
+  addWeight: boolean;
+  sets: DraftSet[];
+}
+
+interface WorkoutDraft {
+  sessionId: string;
+  startedAt: string;
+  title: string;
+  focus: string | null;
+  recoveryAtStart: number | null;
+  edited: boolean;
+  saveAsTemplate: boolean;
+  templateName: string;
+  exercises: DraftExercise[];
 }
 
 interface NewPr {
@@ -64,8 +100,43 @@ interface NewPr {
   reason: string;
 }
 
+interface SessionSummary {
+  dayDate: string;
+  title: string;
+  setsCompleted: number;
+  totalReps: number;
+  volumeLb: number;
+  muscles: string[];
+  newPrs: NewPr[];
+  templateNote: string | null;
+}
+
+interface SetPayload {
+  exercise_slug: string;
+  exercise_name: string;
+  equipment: EquipmentType;
+  muscle_group: MuscleGroup;
+  load_type: LoadType;
+  unit: ExerciseUnit;
+  set_number: number;
+  reps: number;
+  weight_lb: number;
+}
+
+interface SetHints {
+  weight: string;
+  reps: string;
+  repsValue: string;
+}
+
+type PendingAction =
+  | { kind: 'discard' }
+  | { kind: 'switch' }
+  | { kind: 'repeat'; session: SessionWithSets };
+
 const STRAIN_CIRCUMFERENCE = 144.51;
 const FEED_PAGE_SIZE = 12;
+const MAX_SETS_PER_EXERCISE = 20;
 
 const TIME_OF_DAY_LABELS: Record<TimeOfDay, string> = {
   morning: 'Morning',
@@ -82,20 +153,40 @@ const FEED_FILTERS: Array<{ value: FeedFilter; label: string }> = [
   { value: 'night', label: 'Night' },
 ];
 
+const RECENCY_GROUPS: Array<{ group: MuscleGroup; label: string }> = [
+  { group: 'chest', label: 'Chest' },
+  { group: 'back', label: 'Back' },
+  { group: 'shoulders', label: 'Shoulders' },
+  { group: 'arms', label: 'Arms' },
+  { group: 'core', label: 'Core' },
+  { group: 'legs', label: 'Legs' },
+];
+
 const EQUIPMENT_OPTIONS = Object.keys(EQUIPMENT_LABELS) as EquipmentType[];
 const MUSCLE_OPTIONS = Object.keys(MUSCLE_LABELS) as MuscleGroup[];
 
 const inputClass =
-  'w-full rounded-lg border border-outline bg-surface-container-low px-3 py-2 font-body text-sm text-on-surface placeholder:text-on-surface-muted';
+  'min-h-11 w-full rounded-lg border border-outline-subtle bg-surface-container-low px-3 py-2 font-body text-[16px] sm:text-[14px] text-on-surface placeholder:text-on-surface-muted focus:border-outline';
 const labelClass = 'font-body text-xs text-on-surface-muted';
 const quietButtonClass =
-  'inline-flex items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3.5 py-1.5 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-50';
+  'inline-flex min-h-9 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3.5 py-1.5 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-50';
+const textButtonClass =
+  'inline-flex min-h-9 items-center justify-center rounded-full px-2.5 font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:opacity-50';
 const primaryButtonClass =
-  'rounded-full bg-primary text-on-primary px-5 py-2 text-sm font-medium transition-opacity duration-100 hover:opacity-90 disabled:opacity-50';
+  'inline-flex min-h-11 items-center justify-center rounded-full bg-primary px-5 py-2 font-body text-sm font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:opacity-50';
 const setInputClass =
-  'w-12 text-center rounded bg-surface-container-high border border-outline py-1.5 font-mono text-[13px] tabular-nums text-on-surface placeholder:text-on-surface-muted';
-const stepButtonClass =
-  'inline-flex h-7 w-7 items-center justify-center rounded-full border border-outline-subtle font-mono text-sm text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-40';
+  'h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-lowest px-2 text-center font-mono text-[16px] sm:text-[14px] tabular-nums text-on-surface placeholder:text-on-surface-muted/70 focus:border-outline';
+
+function createId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
 
 function toNumber(value: number | string | null | undefined): number | null {
   if (value == null || value === '') return null;
@@ -107,11 +198,60 @@ function isTimeOfDay(value: string | null | undefined): value is TimeOfDay {
   return value === 'morning' || value === 'afternoon' || value === 'evening' || value === 'night';
 }
 
-function timeOfDayForHour(hour: number): TimeOfDay {
-  if (hour < 12) return 'morning';
-  if (hour < 17) return 'afternoon';
-  if (hour < 20) return 'evening';
-  return 'night';
+function isLoadType(value: unknown): value is LoadType {
+  return value === 'bodyweight' || value === 'added' || value === 'per_hand' || value === 'total';
+}
+
+function safeUnit(value: unknown): ExerciseUnit {
+  return value === 'sec' ? 'sec' : 'reps';
+}
+
+function safeEquipment(value: string | null | undefined): EquipmentType {
+  return value && (EQUIPMENT_OPTIONS as string[]).includes(value)
+    ? (value as EquipmentType)
+    : 'bodyweight';
+}
+
+function safeMuscle(value: string | null | undefined): MuscleGroup {
+  return value && (MUSCLE_OPTIONS as string[]).includes(value) ? (value as MuscleGroup) : 'core';
+}
+
+function muscleLabel(value: string): string {
+  return RECENCY_GROUPS.find((item) => item.group === value)?.label ?? value;
+}
+
+function clampInt(value: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function firstNumber(text: string, fallback: number): number {
+  const match = /\d+/.exec(text);
+  return match ? Number(match[0]) : fallback;
+}
+
+function formatWeight(value: number): string {
+  return Number.isInteger(value) ? String(value) : String(Math.round(value * 10) / 10);
+}
+
+function sanitizeWeight(raw: string): string {
+  const cleaned = raw.replace(',', '.').replace(/[^\d.]/g, '');
+  const [whole, ...rest] = cleaned.split('.');
+  return (rest.length > 0 ? `${whole}.${rest.join('').slice(0, 2)}` : whole).slice(0, 7);
+}
+
+function sanitizeReps(raw: string): string {
+  return raw.replace(/\D/g, '').slice(0, 4);
+}
+
+function plural(count: number, word: string): string {
+  return `${count} ${word}${count === 1 ? '' : 's'}`;
+}
+
+function recencyLabel(days: number | null | undefined): string {
+  if (days == null || !Number.isFinite(days)) return '—';
+  if (days <= 0) return 'Today';
+  return `${days}d ago`;
 }
 
 function parseOffsetMinutes(offset: string | null | undefined): number | null {
@@ -129,7 +269,7 @@ function pad2(n: number): string {
 }
 
 /** Local calendar day and clock for a timestamp, honoring a recorded UTC offset when present. */
-function localParts(iso: string, offset?: string | null) {
+function localParts(iso: string, offset: string | null | undefined, timeZone: string) {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return null;
   const offsetMin = parseOffsetMinutes(offset);
@@ -141,18 +281,17 @@ function localParts(iso: string, offset?: string | null) {
       clock: `${pad2(shifted.getUTCHours())}:${pad2(shifted.getUTCMinutes())}`,
     };
   }
-  const dt = new Date(ms);
   return {
-    dayDate: `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`,
-    hour: dt.getHours(),
-    clock: `${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`,
+    dayDate: formatDateInTimeZone(iso, timeZone),
+    hour: getHourInTimeZone(iso, timeZone),
+    clock: formatTime24(iso, timeZone),
   };
 }
 
-function workoutTimeOfDay(w: WhoopWorkout): TimeOfDay {
+function workoutTimeOfDay(w: WhoopWorkout, timeZone: string): TimeOfDay {
   if (isTimeOfDay(w.time_of_day)) return w.time_of_day;
-  const parts = localParts(w.start_time, w.timezone_offset);
-  return timeOfDayForHour(parts?.hour ?? 0);
+  const parts = localParts(w.start_time, w.timezone_offset, timeZone);
+  return getTimeOfDayFromHour(parts?.hour ?? 12);
 }
 
 function strainStrokeClass(strain: number | null): string {
@@ -163,70 +302,57 @@ function strainStrokeClass(strain: number | null): string {
   return 'text-sleep-indigo';
 }
 
-function safeEquipment(value: string): EquipmentType {
-  return (EQUIPMENT_OPTIONS as string[]).includes(value) ? (value as EquipmentType) : 'bodyweight';
+function effectiveLoadType(ex: DraftExercise): LoadType {
+  if (ex.loadType === 'bodyweight' && ex.addWeight) return 'added';
+  return ex.loadType;
 }
 
-function safeMuscle(value: string): MuscleGroup {
-  return (MUSCLE_OPTIONS as string[]).includes(value) ? (value as MuscleGroup) : 'core';
+function showsWeight(ex: DraftExercise): boolean {
+  return effectiveLoadType(ex) !== 'bodyweight';
 }
 
-function muscleLabel(value: string): string {
-  return (MUSCLE_OPTIONS as string[]).includes(value) ? MUSCLE_LABELS[value as MuscleGroup] : value;
+function repRangeLabel(range: string, unit: ExerciseUnit): string {
+  const clean = range.trim();
+  if (!clean) return unit === 'sec' ? 'sec' : 'reps';
+  if (unit === 'sec' && !/s$/i.test(clean)) return `${clean}s`;
+  return clean;
 }
 
-function clampInt(value: number, min: number, max: number, fallback: number): number {
-  if (!Number.isFinite(value)) return fallback;
-  return Math.min(max, Math.max(min, Math.round(value)));
+function blankSet(hintWeight = '', hintReps = ''): DraftSet {
+  return { key: createId(), weight: '', reps: '', done: false, hintWeight, hintReps };
 }
 
-function firstNumber(text: string, fallback: number): number {
-  const match = /\d+/.exec(text);
-  return match ? Number(match[0]) : fallback;
-}
-
-function formatWeight(value: number): string {
-  return Number.isInteger(value) ? String(value) : String(Math.round(value * 10) / 10);
-}
-
-function lastSessionReps(sessions: SessionWithSets[], slug: string): number[] {
-  for (const session of sessions) {
-    const sets = session.sets.filter((s) => s.exercise_slug === slug);
-    if (sets.length > 0) {
-      return [...sets].sort((a, b) => a.set_number - b.set_number).map((s) => s.reps);
-    }
-  }
-  return [];
-}
-
-function buildActiveExercise(
-  key: string,
+function buildExercise(
   item: TemplateExerciseItem,
   catalog: ExerciseDefinition[],
-  data: OSPayload,
-): ActiveExercise {
+  useTemplateTargets: boolean,
+): DraftExercise {
   const def = catalog.find((d) => d.slug === item.slug);
-  const ghost = data.exerciseGhosts[item.slug];
-  const previous = lastSessionReps(data.workoutSessions, item.slug);
-  const targetSets = clampInt(Number(item.target_sets), 1, 20, def?.defaultSets ?? 3);
-  const targetReps = clampInt(Number(item.target_reps), 1, 500, 10);
-  const targetWeight = toNumber(item.target_weight_lb) ?? 0;
-  const weighted = def ? def.weighted || targetWeight > 0 : targetWeight > 0;
-  const weight = ghost && ghost.bestWeightLb > 0 ? ghost.bestWeightLb : targetWeight;
+  const equipment = safeEquipment(item.equipment ?? def?.equipment);
+  const loadType: LoadType = isLoadType(item.load_type)
+    ? item.load_type
+    : (def?.loadType ?? (equipment === 'bodyweight' ? 'bodyweight' : 'total'));
+  const unit = safeUnit(item.unit ?? def?.unit);
+  const targetSets = clampInt(Number(item.target_sets), 1, MAX_SETS_PER_EXERCISE, def?.defaultSets ?? 3);
+  const targetReps = toNumber(item.target_reps);
+  const repRange =
+    useTemplateTargets && targetReps != null && targetReps > 0
+      ? String(Math.round(targetReps))
+      : (def?.defaultReps ?? (targetReps != null && targetReps > 0 ? String(Math.round(targetReps)) : ''));
 
   return {
-    key,
+    key: createId(),
     slug: item.slug,
     name: item.name || def?.name || 'Exercise',
-    equipment: safeEquipment(item.equipment ?? def?.equipment ?? 'bodyweight'),
-    muscle: safeMuscle(item.muscle_group ?? def?.primaryMuscle ?? 'core'),
-    weighted,
-    weight: weighted ? formatWeight(weight) : '0',
+    equipment,
+    muscle: safeMuscle(item.muscle_group ?? def?.primaryMuscle),
+    loadType,
+    unit,
+    cue: def?.cue ?? '',
+    repRange,
     restSeconds: clampInt(Number(item.rest_seconds), 15, 600, 90),
-    sets: Array.from({ length: targetSets }, (_, i) => ({
-      key: `${key}-${i}`,
-      reps: String(previous[i] ?? previous[previous.length - 1] ?? targetReps),
-    })),
+    addWeight: false,
+    sets: Array.from({ length: targetSets }, () => blankSet()),
   };
 }
 
@@ -236,6 +362,8 @@ function definitionToTemplateItem(def: ExerciseDefinition): TemplateExerciseItem
     name: def.name,
     equipment: def.equipment,
     muscle_group: def.primaryMuscle,
+    load_type: def.loadType,
+    unit: def.unit,
     target_sets: def.defaultSets,
     target_reps: firstNumber(def.defaultReps, 10),
     target_weight_lb: 0,
@@ -243,13 +371,224 @@ function definitionToTemplateItem(def: ExerciseDefinition): TemplateExerciseItem
   };
 }
 
-function prLabel(pr: PersonalRecord): string {
+function templateExercises(template: WorkoutTemplate): TemplateExerciseItem[] {
+  return (Array.isArray(template.exercises) ? template.exercises : []).filter(
+    (item) => item && typeof item.slug === 'string' && item.slug.length > 0,
+  );
+}
+
+function storedLoadType(set: WorkoutSet): LoadType {
+  if (isLoadType(set.load_type)) return set.load_type;
+  return (toNumber(set.weight_lb) ?? 0) > 0 ? 'total' : 'bodyweight';
+}
+
+function groupSets(sets: WorkoutSet[]): Array<{ slug: string; name: string; sets: WorkoutSet[] }> {
+  const groups = new Map<string, { slug: string; name: string; sets: WorkoutSet[] }>();
+  for (const set of sets) {
+    const existing = groups.get(set.exercise_slug);
+    if (existing) existing.sets.push(set);
+    else groups.set(set.exercise_slug, { slug: set.exercise_slug, name: set.exercise_name, sets: [set] });
+  }
+  return Array.from(groups.values()).map((group) => ({
+    ...group,
+    sets: [...group.sets].sort((a, b) => a.set_number - b.set_number),
+  }));
+}
+
+function sessionVolume(session: SessionWithSets): number {
+  return Math.round(
+    session.sets.reduce(
+      (acc, set) =>
+        acc +
+        computeSetVolumeLb({
+          reps: set.reps,
+          weightLb: toNumber(set.weight_lb) ?? 0,
+          loadType: storedLoadType(set),
+          unit: safeUnit(set.unit),
+        }),
+      0,
+    ),
+  );
+}
+
+function describeSet(set: WorkoutSet): string {
+  const weight = toNumber(set.weight_lb) ?? 0;
+  const amount = safeUnit(set.unit) === 'sec' ? `${set.reps}s` : `${set.reps} reps`;
+  const loadType = storedLoadType(set);
+  if (weight <= 0 || loadType === 'bodyweight') return amount;
+  if (loadType === 'added') return `+${formatWeight(weight)} lb × ${amount}`;
+  if (loadType === 'per_hand') return `${formatWeight(weight)} lb / hand × ${amount}`;
+  return `${formatWeight(weight)} lb × ${amount}`;
+}
+
+function prLabel(pr: PersonalRecord, unit: ExerciseUnit): string {
   const weight = toNumber(pr.max_weight_lb) ?? 0;
-  return weight > 0 ? `PR ${formatWeight(weight)} lb` : `PR ${pr.max_reps} reps`;
+  if (weight > 0) return `PR ${formatWeight(weight)} lb`;
+  return unit === 'sec' ? `PR ${pr.max_reps}s` : `PR ${pr.max_reps} reps`;
+}
+
+function hintsFor(ex: DraftExercise, index: number, ghost: ExerciseGhost | undefined): SetHints {
+  const set = ex.sets[index];
+  let previousDone: DraftSet | null = null;
+  for (let i = index - 1; i >= 0; i -= 1) {
+    if (ex.sets[i].done) {
+      previousDone = ex.sets[i];
+      break;
+    }
+  }
+
+  const ghostSet = ghost?.lastSets[index] ?? ghost?.lastSets[ghost.lastSets.length - 1];
+  const ghostWeight = ghostSet && ghostSet.weightLb > 0 ? formatWeight(ghostSet.weightLb) : '';
+
+  let weight = set.hintWeight || ghostWeight;
+  if (previousDone && previousDone.weight.trim() !== '') weight = previousDone.weight.trim();
+  if (!showsWeight(ex)) weight = '';
+
+  const carriedReps = previousDone?.reps.trim() || set.hintReps;
+  return {
+    weight,
+    reps: carriedReps || repRangeLabel(ex.repRange, ex.unit),
+    repsValue: carriedReps,
+  };
+}
+
+function resolveSet(
+  ex: DraftExercise,
+  index: number,
+  ghost: ExerciseGhost | undefined,
+): { weight: string; reps: string } | { error: string; field: 'weight' | 'reps' } {
+  const set = ex.sets[index];
+  const hints = hintsFor(ex, index, ghost);
+  const reps = set.reps.trim() || hints.repsValue;
+  const repsNum = Number(reps);
+  if (!reps) {
+    return {
+      error: `Enter ${ex.unit === 'sec' ? 'seconds' : 'reps'} for ${ex.name} set ${index + 1}.`,
+      field: 'reps',
+    };
+  }
+  if (!Number.isInteger(repsNum) || repsNum < 1 || repsNum > 1800) {
+    return { error: `${ex.name} set ${index + 1} needs a whole number from 1 to 1800.`, field: 'reps' };
+  }
+  if (!showsWeight(ex)) return { weight: '', reps: String(repsNum) };
+
+  const rawWeight = set.weight.trim() || hints.weight;
+  const weightNum = rawWeight ? Number(rawWeight) : 0;
+  if (!Number.isFinite(weightNum) || weightNum < 0 || weightNum > 2000) {
+    return { error: `${ex.name} set ${index + 1} weight must be between 0 and 2000 lb.`, field: 'weight' };
+  }
+  return { weight: rawWeight ? formatWeight(weightNum) : '', reps: String(repsNum) };
+}
+
+function setVolume(ex: DraftExercise, set: DraftSet): number {
+  return computeSetVolumeLb({
+    reps: toNumber(set.reps) ?? 0,
+    weightLb: showsWeight(ex) ? (toNumber(set.weight) ?? 0) : 0,
+    loadType: effectiveLoadType(ex),
+    unit: ex.unit,
+  });
+}
+
+function hasProgress(draft: WorkoutDraft): boolean {
+  return (
+    draft.edited ||
+    draft.exercises.some((ex) =>
+      ex.sets.some((set) => set.done || set.weight.trim() !== '' || set.reps.trim() !== ''),
+    )
+  );
+}
+
+function draftKey(userId: string): string {
+  return `malexos:workout-draft:v2:${userId}`;
+}
+
+function readDraft(userId: string, sessions: SessionWithSets[]): WorkoutDraft | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(draftKey(userId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<WorkoutDraft> | null;
+    if (
+      !parsed ||
+      typeof parsed.sessionId !== 'string' ||
+      typeof parsed.startedAt !== 'string' ||
+      !Number.isFinite(Date.parse(parsed.startedAt)) ||
+      !Array.isArray(parsed.exercises)
+    ) {
+      window.localStorage.removeItem(draftKey(userId));
+      return null;
+    }
+    if (sessions.some((session) => session.id === parsed.sessionId)) {
+      window.localStorage.removeItem(draftKey(userId));
+      return null;
+    }
+    const exercises: DraftExercise[] = parsed.exercises
+      .filter((ex) => ex && typeof ex.slug === 'string' && Array.isArray(ex.sets))
+      .map((ex) => ({
+        key: typeof ex.key === 'string' ? ex.key : createId(),
+        slug: ex.slug,
+        name: typeof ex.name === 'string' ? ex.name : 'Exercise',
+        equipment: safeEquipment(ex.equipment),
+        muscle: safeMuscle(ex.muscle),
+        loadType: isLoadType(ex.loadType) ? ex.loadType : 'total',
+        unit: safeUnit(ex.unit),
+        cue: typeof ex.cue === 'string' ? ex.cue : '',
+        repRange: typeof ex.repRange === 'string' ? ex.repRange : '',
+        restSeconds: clampInt(Number(ex.restSeconds), 15, 600, 90),
+        addWeight: ex.addWeight === true,
+        sets: ex.sets
+          .filter((set) => set && typeof set === 'object')
+          .slice(0, MAX_SETS_PER_EXERCISE)
+          .map((set) => ({
+            key: typeof set.key === 'string' ? set.key : createId(),
+            weight: typeof set.weight === 'string' ? set.weight : '',
+            reps: typeof set.reps === 'string' ? set.reps : '',
+            done: set.done === true,
+            hintWeight: typeof set.hintWeight === 'string' ? set.hintWeight : '',
+            hintReps: typeof set.hintReps === 'string' ? set.hintReps : '',
+          })),
+      }));
+    return {
+      sessionId: parsed.sessionId,
+      startedAt: parsed.startedAt,
+      title: typeof parsed.title === 'string' ? parsed.title : 'Training session',
+      focus: typeof parsed.focus === 'string' ? parsed.focus : null,
+      recoveryAtStart: toNumber(parsed.recoveryAtStart),
+      edited: parsed.edited === true,
+      saveAsTemplate: parsed.saveAsTemplate === true,
+      templateName: typeof parsed.templateName === 'string' ? parsed.templateName : '',
+      exercises,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeDraft(userId: string, draft: WorkoutDraft | null) {
+  try {
+    if (draft) window.localStorage.setItem(draftKey(userId), JSON.stringify(draft));
+    else window.localStorage.removeItem(draftKey(userId));
+  } catch {
+    // Storage can be unavailable in private browsing; the in-memory session still works.
+  }
 }
 
 function isImeSafeEnter(e: KeyboardEvent<HTMLInputElement>): boolean {
-  return e.key === 'Enter' && !e.nativeEvent.isComposing;
+  return e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229;
+}
+
+function selectOnFocus(e: FocusEvent<HTMLInputElement>) {
+  const el = e.currentTarget;
+  el.select();
+  el.dataset.justFocused = '1';
+}
+
+function keepSelectionOnClick(e: MouseEvent<HTMLInputElement>) {
+  const el = e.currentTarget;
+  if (el.dataset.justFocused) {
+    e.preventDefault();
+    delete el.dataset.justFocused;
+  }
 }
 
 async function requestJson<T>(url: string, init: RequestInit): Promise<T> {
@@ -266,13 +605,19 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : 'Something went wrong. Please try again.';
 }
 
+function deriveFocus(draft: WorkoutDraft): string | null {
+  if (draft.focus) return draft.focus.slice(0, 120);
+  const muscles = Array.from(new Set(draft.exercises.map((ex) => muscleLabel(ex.muscle))));
+  return muscles.length > 0 ? muscles.join(' · ').slice(0, 120) : null;
+}
+
 export default function WorkoutPage() {
   const { data, loading, error, refresh } = useOS();
 
   return (
     <AppShell>
       {data ? (
-        <WorkoutWorkspace data={data} />
+        <WorkoutWorkspace key={data.user.id} data={data} />
       ) : loading ? (
         <p role="status" className="py-16 text-center font-body text-sm text-on-surface-muted">
           Loading workouts…
@@ -292,81 +637,235 @@ export default function WorkoutPage() {
 }
 
 function WorkoutWorkspace({ data }: { data: OSPayload }) {
-  const { syncing } = useOS();
-  const todayDate = data.todayDate;
+  const userId = data.user.id;
+  const recovery = toNumber(data.currentVitals.primary?.recovery_score);
+  const noWhoopWorkouts = data.whoopWorkouts.length === 0;
+  const logRef = useRef<HTMLDivElement>(null);
 
-  const todayMetrics =
-    data.historyMetrics.find((m) => m.day_date === todayDate) ??
-    (data.latestMetrics?.day_date === todayDate ? data.latestMetrics : null);
-  const todayRecovery = toNumber(todayMetrics?.recovery_score);
+  const catalog = useMemo(() => mergeExerciseCatalog(data.customExercises), [data.customExercises]);
+  const [draft, setDraftState] = useState<WorkoutDraft | null>(() =>
+    readDraft(userId, data.workoutSessions),
+  );
+  const draftRef = useRef<WorkoutDraft | null>(draft);
+  const [summary, setSummary] = useState<SessionSummary | null>(null);
+  const [pending, setPending] = useState<PendingAction | null>(null);
+
+  function updateDraft(next: WorkoutDraft | null | ((prev: WorkoutDraft | null) => WorkoutDraft | null)) {
+    const resolved = typeof next === 'function' ? next(draftRef.current) : next;
+    draftRef.current = resolved;
+    writeDraft(userId, resolved);
+    setDraftState(resolved);
+  }
+
+  function startSession(title: string, focus: string | null, exercises: DraftExercise[]) {
+    setSummary(null);
+    setPending(null);
+    updateDraft({
+      sessionId: createId(),
+      startedAt: new Date().toISOString(),
+      title,
+      focus,
+      recoveryAtStart: recovery,
+      edited: false,
+      saveAsTemplate: false,
+      templateName: '',
+      exercises,
+    });
+  }
+
+  function startFromTemplate(template: WorkoutTemplate) {
+    startSession(
+      template.name,
+      template.focus,
+      templateExercises(template).map((item) => buildExercise(item, catalog, !template.isBuiltIn)),
+    );
+  }
+
+  function startBlank() {
+    startSession('Training session', null, []);
+  }
+
+  function repeatSession(session: SessionWithSets) {
+    const exercises = groupSets(session.sets).map((group) => {
+      const first = group.sets[0];
+      const def = catalog.find((d) => d.slug === group.slug);
+      const stored = storedLoadType(first);
+      const baseLoad = def?.loadType === 'bodyweight' ? 'bodyweight' : stored;
+      const usedWeight = group.sets.some((set) => (toNumber(set.weight_lb) ?? 0) > 0);
+      const ex = buildExercise(
+        {
+          slug: group.slug,
+          name: group.name,
+          equipment: safeEquipment(first.equipment),
+          muscle_group: safeMuscle(first.muscle_group),
+          load_type: baseLoad,
+          unit: safeUnit(first.unit),
+          target_sets: group.sets.length,
+          target_reps: first.reps,
+          target_weight_lb: 0,
+          rest_seconds: 90,
+        },
+        catalog,
+        false,
+      );
+      return {
+        ...ex,
+        addWeight: baseLoad === 'bodyweight' && usedWeight,
+        sets: group.sets.slice(0, MAX_SETS_PER_EXERCISE).map((set) => {
+          const weight = toNumber(set.weight_lb) ?? 0;
+          return blankSet(weight > 0 ? formatWeight(weight) : '', String(set.reps));
+        }),
+      };
+    });
+    startSession(session.title, session.focus ?? null, exercises);
+    logRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function requestRepeat(session: SessionWithSets) {
+    if (draft && hasProgress(draft)) {
+      setPending({ kind: 'repeat', session });
+      logRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    repeatSession(session);
+  }
 
   return (
     <>
-      <header className="flex flex-wrap items-baseline justify-between gap-3 border-b border-outline-subtle pb-4">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-subtle pb-4">
         <div className="flex flex-wrap items-baseline gap-3">
           <h1 className="font-headline text-[28px] leading-[34px] text-on-surface">Workout</h1>
           <span className="font-body text-sm text-on-surface-variant">
-            {formatDateLong(todayDate)}
+            {formatDateLong(data.todayDate)}
           </span>
         </div>
-        <div className="flex items-center gap-2 font-mono text-[12px] tabular-nums text-on-surface-variant">
-          {data.whoop.connected ? (
-            <>
-              <span
-                aria-hidden="true"
-                className={`inline-block h-2 w-2 rounded-full ${
-                  syncing
-                    ? 'animate-pulse bg-recovery-amber'
-                    : todayRecovery != null
-                      ? getRecoveryBgClass(todayRecovery)
-                      : 'bg-on-surface-muted'
-                }`}
-              />
-              <span>WHOOP synced {formatLastSynced(data.whoop.lastSyncedAt)}</span>
-            </>
-          ) : (
-            <Link
-              href="/settings#whoop-sync"
-              className="inline-flex items-center gap-2 transition-colors duration-100 hover:text-on-surface"
-            >
-              <span aria-hidden="true" className="inline-block h-2 w-2 rounded-full bg-outline" />
-              Connect WHOOP
-            </Link>
-          )}
-        </div>
+        {recovery != null ? (
+          <span className="inline-flex items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1 font-mono text-[12px] tabular-nums">
+            <span
+              aria-hidden="true"
+              className={`inline-block h-2 w-2 rounded-full ${getRecoveryBgClass(recovery)}`}
+            />
+            <span className={getRecoveryColorClass(recovery)}>{Math.round(recovery)}% recovery</span>
+          </span>
+        ) : null}
       </header>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start mt-6">
-        <WhoopFeed data={data} todayRecovery={todayRecovery} />
-        <div className="flex min-w-0 flex-col gap-6">
-          <TrainingLog data={data} todayRecovery={todayRecovery} />
-          <RecentSessions data={data} />
+      <ReadinessStrip data={data} />
+
+      <div className="mt-6 grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+        <div className={`min-w-0 ${noWhoopWorkouts ? 'order-2 lg:order-1' : ''}`}>
+          <WhoopFeed data={data} />
+        </div>
+        <div
+          ref={logRef}
+          className={`flex min-w-0 scroll-mt-24 flex-col gap-6 ${noWhoopWorkouts ? 'order-1 lg:order-2' : ''}`}
+        >
+          <TrainingLog
+            key={draft?.sessionId ?? 'idle'}
+            data={data}
+            catalog={catalog}
+            draft={draft}
+            updateDraft={updateDraft}
+            summary={summary}
+            pending={pending}
+            setPending={setPending}
+            onStartTemplate={startFromTemplate}
+            onStartBlank={startBlank}
+            onRepeat={repeatSession}
+            onFinished={(next) => {
+              updateDraft(null);
+              setPending(null);
+              setSummary(next);
+            }}
+            onDismissSummary={() => setSummary(null)}
+          />
+          <RecentSessions data={data} onRepeat={requestRepeat} />
         </div>
       </div>
     </>
   );
 }
 
-function WhoopFeed({ data, todayRecovery }: { data: OSPayload; todayRecovery: number | null }) {
-  const { syncWhoop, syncing, syncMode } = useOS();
+function ReadinessStrip({ data }: { data: OSPayload }) {
+  const primary = data.currentVitals.primary;
+  const recovery = toNumber(primary?.recovery_score);
+  const hrv = toNumber(primary?.hrv_rmssd_milli);
+
+  return (
+    <section
+      aria-label="Readiness and muscle recency"
+      className="mt-4 flex flex-col gap-3 rounded-2xl border border-outline-subtle bg-surface px-4 py-3 lg:flex-row lg:items-center lg:justify-between"
+    >
+      {data.whoop.connected ? (
+        <dl className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
+          <div className="flex items-baseline gap-2">
+            <dt className="font-body text-xs text-on-surface-muted">Recovery</dt>
+            <dd className={`font-mono text-[14px] tabular-nums ${getRecoveryColorClass(recovery)}`}>
+              {recovery != null ? `${Math.round(recovery)}%` : '—'}
+            </dd>
+          </div>
+          <div className="flex items-baseline gap-2">
+            <dt className="font-body text-xs text-on-surface-muted">HRV</dt>
+            <dd className="font-mono text-[14px] tabular-nums text-on-surface">
+              {hrv != null ? `${Math.round(hrv)} ms` : '—'}
+            </dd>
+          </div>
+        </dl>
+      ) : (
+        <p className="font-body text-[13px] text-on-surface-muted">WHOOP not connected</p>
+      )}
+
+      {data.workoutSessions.length === 0 ? (
+        <p className="font-mono text-[12px] text-on-surface-muted">
+          No strength sessions logged yet — ready for your first session
+        </p>
+      ) : (
+        <ul aria-label="Muscle recency" className="flex flex-wrap gap-1.5">
+          {RECENCY_GROUPS.map(({ group, label }) => {
+            const days = data.muscleRecency[group]?.daysSinceTrained ?? null;
+            return (
+              <li
+                key={group}
+                className="inline-flex items-baseline gap-1.5 rounded-full border border-outline-subtle bg-surface-container-low px-2.5 py-1"
+              >
+                <span className="font-body text-[12px] text-on-surface-variant">{label}</span>
+                <span
+                  className={`font-mono text-[11px] tabular-nums ${
+                    days != null ? 'text-on-surface' : 'text-on-surface-muted'
+                  }`}
+                >
+                  {recencyLabel(days)}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function WhoopFeed({ data }: { data: OSPayload }) {
+  const { syncWhoop, syncing } = useOS();
   const [filter, setFilter] = useState<FeedFilter>('all');
   const [visibleCount, setVisibleCount] = useState(FEED_PAGE_SIZE);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncStatus, setSyncStatus] = useState('');
+  const hasWorkouts = data.whoopWorkouts.length > 0;
 
   const workouts = useMemo(
     () =>
       filter === 'all'
         ? data.whoopWorkouts
-        : data.whoopWorkouts.filter((w) => workoutTimeOfDay(w) === filter),
-    [data.whoopWorkouts, filter],
+        : data.whoopWorkouts.filter((w) => workoutTimeOfDay(w, data.timezone) === filter),
+    [data.whoopWorkouts, data.timezone, filter],
   );
   const visible = workouts.slice(0, visibleCount);
 
-  async function runSync(mode: 'incremental' | 'backfill') {
+  async function runSync() {
     setSyncError(null);
     setSyncStatus('');
-    const result = await syncWhoop(mode);
+    const result = await syncWhoop('incremental');
     if (!result.ok) {
       setSyncError(result.error ?? 'WHOOP sync failed');
       return;
@@ -377,43 +876,39 @@ function WhoopFeed({ data, todayRecovery }: { data: OSPayload; todayRecovery: nu
 
   return (
     <section aria-labelledby="whoop-workouts-heading" className="flex min-w-0 flex-col gap-4">
-      <div className="flex items-center justify-between gap-3">
-        <h2
-          id="whoop-workouts-heading"
-          className="font-headline text-[20px] leading-7 text-on-surface"
-        >
-          WHOOP Workouts
-        </h2>
-        <span
-          className={`rounded-full border border-outline-subtle bg-surface px-3 py-1 font-mono text-[12px] tabular-nums ${getRecoveryColorClass(todayRecovery)}`}
-        >
-          {todayRecovery != null ? `${Math.round(todayRecovery)}% Recovery` : '—'}
-        </span>
-      </div>
+      <h2 id="whoop-workouts-heading" className="font-headline text-[20px] leading-7 text-on-surface">
+        WHOOP Workouts
+      </h2>
 
-      <div role="group" aria-label="Filter WHOOP workouts by time of day" className="flex flex-wrap gap-1.5">
-        {FEED_FILTERS.map((option) => {
-          const active = filter === option.value;
-          return (
-            <button
-              key={option.value}
-              type="button"
-              aria-pressed={active}
-              onClick={() => {
-                setFilter(option.value);
-                setVisibleCount(FEED_PAGE_SIZE);
-              }}
-              className={`rounded-full border px-3 py-1 font-body text-xs transition-colors duration-100 ${
-                active
-                  ? 'border-outline bg-surface-container-high text-on-surface'
-                  : 'border-outline-subtle bg-surface text-on-surface-muted hover:text-on-surface'
-              }`}
-            >
-              {option.label}
-            </button>
-          );
-        })}
-      </div>
+      {hasWorkouts ? (
+        <div
+          role="group"
+          aria-label="Filter WHOOP workouts by time of day"
+          className="flex flex-wrap gap-1.5"
+        >
+          {FEED_FILTERS.map((option) => {
+            const active = filter === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={active}
+                onClick={() => {
+                  setFilter(option.value);
+                  setVisibleCount(FEED_PAGE_SIZE);
+                }}
+                className={`min-h-8 rounded-full border px-3 py-1 font-body text-xs transition-colors duration-100 ${
+                  active
+                    ? 'border-outline bg-surface-container-high text-on-surface'
+                    : 'border-outline-subtle bg-surface text-on-surface-muted hover:text-on-surface'
+                }`}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
 
       <p role="status" className={syncStatus ? 'font-body text-xs text-on-surface-muted' : 'sr-only'}>
         {syncStatus}
@@ -424,10 +919,33 @@ function WhoopFeed({ data, todayRecovery }: { data: OSPayload; todayRecovery: nu
         </p>
       ) : null}
 
-      {visible.length > 0 ? (
+      {!hasWorkouts ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-outline-subtle bg-surface px-4 py-3.5">
+          <p className="font-body text-sm text-on-surface-variant">No WHOOP workouts synced yet</p>
+          {data.whoop.connected ? (
+            <button
+              type="button"
+              className={quietButtonClass}
+              disabled={syncing}
+              onClick={() => void runSync()}
+            >
+              {syncing ? 'Syncing…' : 'Sync WHOOP'}
+            </button>
+          ) : (
+            <Link href="/settings#whoop-sync" className={quietButtonClass}>
+              Connect WHOOP
+            </Link>
+          )}
+        </div>
+      ) : visible.length > 0 ? (
         <>
           {visible.map((w) => (
-            <WhoopWorkoutCard key={w.id} workout={w} todayDate={data.todayDate} />
+            <WhoopWorkoutCard
+              key={w.id}
+              workout={w}
+              todayDate={data.todayDate}
+              timeZone={data.timezone}
+            />
           ))}
           {workouts.length > visible.length ? (
             <button
@@ -440,50 +958,30 @@ function WhoopFeed({ data, todayRecovery }: { data: OSPayload; todayRecovery: nu
           ) : null}
         </>
       ) : (
-        <div className="flex flex-col items-start gap-4 rounded-2xl border border-outline-subtle bg-surface p-6">
-          <div className="flex flex-col gap-1">
-            <p className="font-body text-sm text-on-surface">
-              {data.whoopWorkouts.length === 0
-                ? 'No WHOOP workouts synced yet.'
-                : `No ${filter === 'all' ? '' : `${TIME_OF_DAY_LABELS[filter].toLowerCase()} `}WHOOP workouts in this feed.`}
-            </p>
-            <p className="font-body text-[13px] text-on-surface-muted">
-              {data.whoop.connected
-                ? 'Pull your latest sessions or bring in the last 90 days.'
-                : 'Connect WHOOP in Settings to bring in your sessions.'}
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              className={primaryButtonClass}
-              disabled={syncing}
-              onClick={() => void runSync('incremental')}
-            >
-              {syncing && syncMode === 'incremental' ? 'Syncing…' : 'Sync WHOOP'}
-            </button>
-            <button
-              type="button"
-              className={quietButtonClass}
-              disabled={syncing}
-              onClick={() => void runSync('backfill')}
-            >
-              {syncing && syncMode === 'backfill' ? 'Backfilling…' : 'Backfill 90 Days'}
-            </button>
-          </div>
-        </div>
+        <p className="rounded-2xl border border-outline-subtle bg-surface px-4 py-3.5 font-body text-sm text-on-surface-muted">
+          No {filter === 'all' ? '' : `${TIME_OF_DAY_LABELS[filter].toLowerCase()} `}WHOOP workouts
+          in this feed.
+        </p>
       )}
     </section>
   );
 }
 
-function WhoopWorkoutCard({ workout: w, todayDate }: { workout: WhoopWorkout; todayDate: string }) {
+function WhoopWorkoutCard({
+  workout: w,
+  todayDate,
+  timeZone,
+}: {
+  workout: WhoopWorkout;
+  todayDate: string;
+  timeZone: string;
+}) {
   const strain = toNumber(w.strain);
   const progress = strain == null ? 0 : Math.min(1, Math.max(0, strain / 21));
   const offset = STRAIN_CIRCUMFERENCE * (1 - progress);
 
-  const start = localParts(w.start_time, w.timezone_offset);
-  const end = w.end_time ? localParts(w.end_time, w.timezone_offset) : null;
+  const start = localParts(w.start_time, w.timezone_offset, timeZone);
+  const end = w.end_time ? localParts(w.end_time, w.timezone_offset, timeZone) : null;
   const durationMin =
     toNumber(w.duration_min) ??
     (w.end_time ? (Date.parse(w.end_time) - Date.parse(w.start_time)) / 60_000 : null);
@@ -554,7 +1052,7 @@ function WhoopWorkoutCard({ workout: w, todayDate }: { workout: WhoopWorkout; to
                 {w.sport_name || 'Workout'}
               </h3>
               <span className="rounded-full border border-outline-subtle bg-surface-container px-2 py-0.5 font-body text-[11px] text-on-surface-muted">
-                {TIME_OF_DAY_LABELS[workoutTimeOfDay(w)]}
+                {TIME_OF_DAY_LABELS[workoutTimeOfDay(w, timeZone)]}
               </span>
             </div>
             <span className="font-mono text-[12px] tabular-nums text-on-surface-variant">
@@ -564,13 +1062,13 @@ function WhoopWorkoutCard({ workout: w, todayDate }: { workout: WhoopWorkout; to
         </div>
         <dl className="flex items-center gap-6 text-right">
           <div className="flex flex-col">
-            <dt className="font-body text-[11px] text-on-surface-muted">AVG HR</dt>
+            <dt className="font-body text-[11px] text-on-surface-muted">Avg HR</dt>
             <dd className="font-mono text-[16px] tabular-nums text-on-surface">
               {avgHr != null ? Math.round(avgHr) : '—'}
             </dd>
           </div>
           <div className="flex flex-col">
-            <dt className="font-body text-[11px] text-on-surface-muted">MAX HR</dt>
+            <dt className="font-body text-[11px] text-on-surface-muted">Max HR</dt>
             <dd className="font-mono text-[16px] tabular-nums text-on-surface">
               {maxHr != null ? Math.round(maxHr) : '—'}
             </dd>
@@ -613,173 +1111,403 @@ function WhoopWorkoutCard({ workout: w, todayDate }: { workout: WhoopWorkout; to
   );
 }
 
-function TrainingLog({ data, todayRecovery }: { data: OSPayload; todayRecovery: number | null }) {
+function TemplateGrid({
+  data,
+  onPick,
+}: {
+  data: OSPayload;
+  onPick: (template: WorkoutTemplate) => void;
+}) {
+  const saved = data.workoutTemplates.filter((t) => !t.isBuiltIn);
+  const groups = [
+    { label: 'Your templates', items: saved },
+    { label: 'Built-in templates', items: BUILTIN_TEMPLATES },
+  ].filter((group) => group.items.length > 0);
+
+  return (
+    <div className="flex flex-col gap-4">
+      {groups.map((group) => (
+        <div key={group.label} className="flex flex-col gap-2">
+          <h3 className={labelClass}>{group.label}</h3>
+          <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+            {group.items.map((template) => {
+              const count = templateExercises(template).length;
+              return (
+                <li key={template.id}>
+                  <button
+                    type="button"
+                    onClick={() => onPick(template)}
+                    className="flex h-full w-full flex-col gap-1 rounded-xl border border-outline-subtle bg-surface-container-low p-4 text-left transition-colors duration-100 hover:border-outline hover:bg-surface-container"
+                  >
+                    <span className="font-body text-sm font-medium text-on-surface">{template.name}</span>
+                    <span className="font-body text-xs text-on-surface-variant">
+                      {template.focus || template.description || 'Custom split'}
+                    </span>
+                    <span className="mt-auto pt-1 font-mono text-[11px] tabular-nums text-on-surface-muted">
+                      {plural(count, 'exercise')}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ElapsedTime({ startedAt }: { startedAt: string }) {
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const minutes = Math.max(0, Math.floor((now - Date.parse(startedAt)) / 60_000));
+  return (
+    <span
+      aria-label={`Elapsed ${formatMinutes(minutes)}`}
+      className="shrink-0 font-mono text-[12px] tabular-nums text-on-surface-muted"
+    >
+      {formatMinutes(minutes)}
+    </span>
+  );
+}
+
+function TrainingLog({
+  data,
+  catalog,
+  draft,
+  updateDraft,
+  summary,
+  pending,
+  setPending,
+  onStartTemplate,
+  onStartBlank,
+  onRepeat,
+  onFinished,
+  onDismissSummary,
+}: {
+  data: OSPayload;
+  catalog: ExerciseDefinition[];
+  draft: WorkoutDraft | null;
+  updateDraft: (
+    next: WorkoutDraft | null | ((prev: WorkoutDraft | null) => WorkoutDraft | null),
+  ) => void;
+  summary: SessionSummary | null;
+  pending: PendingAction | null;
+  setPending: (next: PendingAction | null) => void;
+  onStartTemplate: (template: WorkoutTemplate) => void;
+  onStartBlank: () => void;
+  onRepeat: (session: SessionWithSets) => void;
+  onFinished: (summary: SessionSummary) => void;
+  onDismissSummary: () => void;
+}) {
   const { refresh } = useOS();
   const uid = useId();
-  const keyCounter = useRef(0);
 
-  const catalog = useMemo(() => mergeExerciseCatalog(data.customExercises), [data.customExercises]);
   const prBySlug = useMemo(
     () => new Map(data.personalRecords.map((pr) => [pr.exercise_slug, pr])),
     [data.personalRecords],
   );
 
-  const defaultTemplate = BUILTIN_TEMPLATES[0];
-  const [title, setTitle] = useState('Upper Strength');
-  const [templateId, setTemplateId] = useState<string | null>(defaultTemplate.id);
-  const [templateFocus, setTemplateFocus] = useState<string | null>(defaultTemplate.focus);
-  const [notes, setNotes] = useState('');
-  const [exercises, setExercises] = useState<ActiveExercise[]>(() =>
-    defaultTemplate.exercises.map((item, i) =>
-      buildActiveExercise(`init-${i}`, item, catalog, data),
-    ),
+  const [panel, setPanel] = useState<UtilityPanel>(() =>
+    draft && draft.exercises.length === 0 ? 'add' : null,
   );
-
-  const [panel, setPanel] = useState<UtilityPanel>(null);
-  const [busy, setBusy] = useState<'log' | 'custom' | 'template' | null>(null);
+  const [switching, setSwitching] = useState(false);
+  const [finishPrompt, setFinishPrompt] = useState(false);
+  const [busy, setBusy] = useState<'finish' | 'custom' | null>(null);
   const [status, setStatus] = useState('');
-  const [newPrs, setNewPrs] = useState<NewPr[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
 
   const [customName, setCustomName] = useState('');
   const [customEquipment, setCustomEquipment] = useState<EquipmentType>('dumbbells');
   const [customMuscle, setCustomMuscle] = useState<MuscleGroup>('chest');
   const [customWeighted, setCustomWeighted] = useState(true);
-  const [templateName, setTemplateName] = useState('');
 
-  function nextKey(prefix: string): string {
-    keyCounter.current += 1;
-    return `${prefix}-${keyCounter.current}`;
-  }
-
-  function announce(message: string, prs: NewPr[] = []) {
-    setError(null);
-    setStatus(message);
-    setNewPrs(prs);
-  }
-
-  function fail(message: string) {
+  function resetTransient() {
+    setPanel(null);
+    setSwitching(false);
+    setFinishPrompt(false);
     setStatus('');
-    setNewPrs([]);
-    setError(message);
+    setError(null);
+    setQuery('');
   }
 
-  function updateExercise(key: string, update: (ex: ActiveExercise) => ActiveExercise) {
-    setExercises((prev) => prev.map((ex) => (ex.key === key ? update(ex) : ex)));
+  function pickTemplate(template: WorkoutTemplate) {
+    resetTransient();
+    onStartTemplate(template);
   }
 
-  function loadTemplate(template: WorkoutTemplate) {
-    setTemplateId(template.id);
-    setTemplateFocus(template.focus);
-    setTitle(template.name);
-    setExercises(
-      (Array.isArray(template.exercises) ? template.exercises : [])
-        .filter((item) => item && typeof item.slug === 'string' && item.slug.length > 0)
-        .map((item) => buildActiveExercise(nextKey('ex'), item, catalog, data)),
-    );
-    announce(`Loaded ${template.name}.`);
+  function beginBlank() {
+    resetTransient();
+    onStartBlank();
+    setPanel('add');
+  }
+
+  function discard() {
+    resetTransient();
+    setPending(null);
+    updateDraft(null);
+  }
+
+  function patchDraft(update: (prev: WorkoutDraft) => WorkoutDraft) {
+    updateDraft((prev) => (prev ? update(prev) : prev));
+  }
+
+  function updateExercise(key: string, update: (ex: DraftExercise) => DraftExercise, edited = true) {
+    patchDraft((prev) => ({
+      ...prev,
+      edited: prev.edited || edited,
+      exercises: prev.exercises.map((ex) => (ex.key === key ? update(ex) : ex)),
+    }));
+  }
+
+  function updateSet(exKey: string, setKey: string, patch: Partial<DraftSet>) {
+    setError(null);
+    updateExercise(exKey, (ex) => ({
+      ...ex,
+      sets: ex.sets.map((set) => (set.key === setKey ? { ...set, ...patch } : set)),
+    }));
+  }
+
+  function toggleSet(ex: DraftExercise, index: number) {
+    const set = ex.sets[index];
+    if (set.done) {
+      updateSet(ex.key, set.key, { done: false });
+      return;
+    }
+    const resolved = resolveSet(ex, index, data.exerciseGhosts[ex.slug]);
+    if ('error' in resolved) {
+      setError(resolved.error);
+      document.getElementById(`${uid}-${set.key}-${resolved.field}`)?.focus();
+      return;
+    }
+    updateSet(ex.key, set.key, { weight: resolved.weight, reps: resolved.reps, done: true });
   }
 
   function addExercise(def: ExerciseDefinition) {
-    const next = buildActiveExercise(nextKey('ex'), definitionToTemplateItem(def), catalog, data);
-    setExercises((prev) => [...prev, next]);
+    const next = buildExercise(definitionToTemplateItem(def), [def], false);
+    patchDraft((prev) => ({
+      ...prev,
+      focus: null,
+      edited: true,
+      exercises: [...prev.exercises, next],
+    }));
+    setPanel(null);
+    setQuery('');
+    setError(null);
+    setStatus(`Added ${def.name}.`);
   }
 
-  function deriveFocus(): string | null {
-    if (templateFocus) return templateFocus.slice(0, 120);
-    const muscles = Array.from(new Set(exercises.map((ex) => MUSCLE_LABELS[ex.muscle])));
-    return muscles.length > 0 ? muscles.join(' · ').slice(0, 120) : null;
+  function requestDiscard() {
+    if (draft && hasProgress(draft)) setPending({ kind: 'discard' });
+    else discard();
   }
 
-  function togglePanel(next: Exclude<UtilityPanel, null>) {
-    if (next === 'template' && panel !== 'template') setTemplateName(title);
-    setPanel((current) => (current === next ? null : next));
-  }
-
-  async function logSession() {
-    const cleanTitle = title.trim();
-    if (!cleanTitle) {
-      fail('Add a session title before logging.');
+  function requestSwitch() {
+    if (switching) {
+      setSwitching(false);
       return;
     }
+    if (draft && hasProgress(draft)) setPending({ kind: 'switch' });
+    else setSwitching(true);
+  }
 
-    const sets: Array<{
-      exercise_slug: string;
-      exercise_name: string;
-      equipment: EquipmentType;
-      muscle_group: MuscleGroup;
-      set_number: number;
-      reps: number;
-      weight_lb: number;
-    }> = [];
+  function confirmPending() {
+    if (!pending) return;
+    if (pending.kind === 'discard') {
+      discard();
+    } else if (pending.kind === 'switch') {
+      setPending(null);
+      setSwitching(true);
+    } else {
+      resetTransient();
+      onRepeat(pending.session);
+    }
+  }
 
-    for (const ex of exercises) {
-      const weight = ex.weighted ? (toNumber(ex.weight.trim()) ?? 0) : 0;
-      if (weight < 0 || weight > 2000) {
-        fail(`${ex.name}: weight must be between 0 and 2000 lb.`);
-        return;
-      }
+  async function saveTemplate(session: WorkoutDraft, title: string): Promise<string> {
+    const name = (session.templateName.trim() || title).slice(0, 120);
+    const exercises: TemplateExerciseItem[] = session.exercises
+      .filter((ex) => ex.sets.length > 0)
+      .slice(0, 30)
+      .map((ex) => {
+        const reference = ex.sets.find((set) => set.done) ?? ex.sets[0];
+        const loadType = effectiveLoadType(ex);
+        return {
+          slug: ex.slug,
+          name: ex.name.slice(0, 120),
+          equipment: ex.equipment,
+          muscle_group: ex.muscle,
+          load_type: loadType,
+          unit: ex.unit,
+          target_sets: clampInt(ex.sets.length, 1, MAX_SETS_PER_EXERCISE, 3),
+          target_reps: clampInt(toNumber(reference.reps) ?? firstNumber(ex.repRange, 10), 1, 500, 10),
+          target_weight_lb:
+            loadType === 'bodyweight' ? 0 : Math.min(2000, Math.max(0, toNumber(reference.weight) ?? 0)),
+          rest_seconds: ex.restSeconds,
+        };
+      });
+    try {
+      await requestJson('/api/templates', {
+        method: 'POST',
+        body: JSON.stringify({ name, focus: deriveFocus(session), exercises }),
+      });
+      return `Saved template ${name}.`;
+    } catch (err) {
+      return `Template was not saved: ${errorMessage(err)}`;
+    }
+  }
+
+  async function finish(session: WorkoutDraft) {
+    if (busy) return;
+    const title = session.title.trim() || 'Training session';
+    const sets: SetPayload[] = [];
+
+    for (const ex of session.exercises) {
+      const loadType = effectiveLoadType(ex);
       let setNumber = 0;
-      for (const set of ex.sets) {
-        const raw = set.reps.trim();
-        if (!raw) continue;
-        const reps = Number(raw);
-        if (!Number.isInteger(reps) || reps < 1 || reps > 500) {
-          fail(`${ex.name}: reps must be a whole number between 1 and 500.`);
+      for (let i = 0; i < ex.sets.length; i += 1) {
+        if (!ex.sets[i].done) continue;
+        const resolved = resolveSet(ex, i, data.exerciseGhosts[ex.slug]);
+        if ('error' in resolved) {
+          setError(resolved.error);
+          document.getElementById(`${uid}-${ex.sets[i].key}-${resolved.field}`)?.focus();
           return;
         }
         setNumber += 1;
         sets.push({
-          exercise_slug: ex.slug,
+          exercise_slug: ex.slug.slice(0, 64),
           exercise_name: ex.name.slice(0, 120),
           equipment: ex.equipment,
           muscle_group: ex.muscle,
+          load_type: loadType,
+          unit: ex.unit,
           set_number: setNumber,
-          reps,
-          weight_lb: weight,
+          reps: Number(resolved.reps),
+          weight_lb: loadType === 'bodyweight' ? 0 : (toNumber(resolved.weight) ?? 0),
         });
       }
     }
 
     if (sets.length === 0) {
-      fail('Log at least one set before saving.');
+      setError('Check off at least one set before finishing.');
       return;
     }
     if (sets.length > 150) {
-      fail('A session can include up to 150 sets.');
+      setError('A session can include up to 150 sets.');
       return;
     }
 
-    setBusy('log');
+    const elapsedMin = (Date.now() - Date.parse(session.startedAt)) / 60_000;
+    setBusy('finish');
     setError(null);
     try {
-      const result = await requestJson<{ newPrs?: NewPr[] }>('/api/workouts', {
-        method: 'POST',
-        body: JSON.stringify({
-          title: cleanTitle,
-          focus: deriveFocus(),
-          recovery_at_start: todayRecovery,
-          notes: notes.trim() || null,
-          sets,
-        }),
-      });
-      await refresh();
-      setNotes('');
-      announce(
-        `Logged ${cleanTitle} with ${sets.length} set${sets.length === 1 ? '' : 's'}.`,
-        result.newPrs ?? [],
+      const result = await requestJson<{ session?: SessionWithSets; newPrs?: NewPr[] }>(
+        '/api/workouts',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            id: session.sessionId,
+            title: title.slice(0, 120),
+            focus: deriveFocus(session),
+            day_date: data.todayDate,
+            started_at: session.startedAt,
+            duration_min: clampInt(elapsedMin, 1, 360, 1),
+            recovery_at_start: session.recoveryAtStart,
+            sets,
+          }),
+        },
       );
+
+      writeDraft(data.user.id, null);
+      const templateNote = session.saveAsTemplate ? await saveTemplate(session, title) : null;
+      const saved = result.session;
+      const savedSets = saved?.sets ?? [];
+      const volume = saved
+        ? Math.round(toNumber(saved.total_volume_lb) ?? sessionVolume(saved))
+        : Math.round(
+            sets.reduce(
+              (acc, s) =>
+                acc +
+                computeSetVolumeLb({
+                  reps: s.reps,
+                  weightLb: s.weight_lb,
+                  loadType: s.load_type,
+                  unit: s.unit,
+                }),
+              0,
+            ),
+          );
+
+      const next: SessionSummary = {
+        dayDate: saved?.day_date ?? data.todayDate,
+        title: saved?.title ?? title,
+        setsCompleted: savedSets.length || sets.length,
+        totalReps: sets.reduce((acc, s) => acc + (s.unit === 'sec' ? 0 : s.reps), 0),
+        volumeLb: volume,
+        muscles: saved?.muscles_worked ?? Array.from(new Set(sets.map((s) => s.muscle_group))),
+        newPrs: result.newPrs ?? [],
+        templateNote,
+      };
+      resetTransient();
+      onFinished(next);
+      await refresh();
     } catch (err) {
-      fail(errorMessage(err));
+      setError(errorMessage(err));
     } finally {
       setBusy(null);
     }
   }
 
+  function handleFinishClick() {
+    if (!draft) return;
+    const total = draft.exercises.reduce((acc, ex) => acc + ex.sets.length, 0);
+    const done = draft.exercises.reduce((acc, ex) => acc + ex.sets.filter((s) => s.done).length, 0);
+    if (total === 0) {
+      setError('Add an exercise and check off a set before finishing.');
+      return;
+    }
+    if (done < total) {
+      setError(null);
+      setFinishPrompt(true);
+      return;
+    }
+    void finish(draft);
+  }
+
+  function checkAllAndFinish() {
+    if (!draft) return;
+    const exercises: DraftExercise[] = [];
+    for (const original of draft.exercises) {
+      const ex: DraftExercise = { ...original, sets: [...original.sets] };
+      for (let i = 0; i < ex.sets.length; i += 1) {
+        if (ex.sets[i].done) continue;
+        const resolved = resolveSet(ex, i, data.exerciseGhosts[ex.slug]);
+        if ('error' in resolved) {
+          setFinishPrompt(false);
+          setError(resolved.error);
+          document.getElementById(`${uid}-${ex.sets[i].key}-${resolved.field}`)?.focus();
+          return;
+        }
+        ex.sets[i] = { ...ex.sets[i], weight: resolved.weight, reps: resolved.reps, done: true };
+      }
+      exercises.push(ex);
+    }
+    const next = { ...draft, exercises, edited: true };
+    updateDraft(next);
+    setFinishPrompt(false);
+    void finish(next);
+  }
+
   async function createCustomExercise() {
     const name = customName.trim();
     if (name.length < 2) {
-      fail('Exercise name needs at least 2 characters.');
+      setError('Exercise name needs at least 2 characters.');
       return;
     }
     setBusy('custom');
@@ -795,283 +1523,334 @@ function TrainingLog({ data, todayRecovery }: { data: OSPayload; todayRecovery: 
         }),
       });
       const [def] = mergeExerciseCatalog([exercise]);
-      const next = buildActiveExercise(nextKey('ex'), definitionToTemplateItem(def), [def], data);
-      setExercises((prev) => [...prev, next]);
+      addExercise(def);
       setCustomName('');
-      setPanel(null);
+      setStatus(`Added ${name} to your exercises and this session.`);
       await refresh();
-      announce(`Added ${name} to your exercises and this session.`);
     } catch (err) {
-      fail(errorMessage(err));
+      setError(errorMessage(err));
     } finally {
       setBusy(null);
     }
   }
 
-  async function saveTemplate() {
-    const name = templateName.trim();
-    if (!name) {
-      fail('Name this template before saving.');
-      return;
-    }
-    if (exercises.length === 0) {
-      fail('Add at least one exercise before saving a template.');
-      return;
-    }
-    if (exercises.length > 30) {
-      fail('A template can include up to 30 exercises.');
-      return;
-    }
-    const templateExercises: TemplateExerciseItem[] = exercises.map((ex) => ({
-      slug: ex.slug,
-      name: ex.name.slice(0, 120),
-      equipment: ex.equipment,
-      muscle_group: ex.muscle,
-      target_sets: clampInt(ex.sets.length, 1, 20, 3),
-      target_reps: clampInt(toNumber(ex.sets[0]?.reps.trim()) ?? 10, 1, 500, 10),
-      target_weight_lb: ex.weighted
-        ? Math.min(2000, Math.max(0, toNumber(ex.weight.trim()) ?? 0))
-        : 0,
-      rest_seconds: ex.restSeconds,
-    }));
-
-    setBusy('template');
-    setError(null);
-    try {
-      const { template } = await requestJson<{ template: WorkoutTemplateRow }>('/api/templates', {
-        method: 'POST',
-        body: JSON.stringify({ name, focus: deriveFocus(), exercises: templateExercises }),
-      });
-      setTemplateId(template.id);
-      setPanel(null);
-      await refresh();
-      announce(`Saved template ${name}.`);
-    } catch (err) {
-      fail(errorMessage(err));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  function onCustomSubmit(e: SubmitEvent<HTMLFormElement>) {
+  function onCustomSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    void createCustomExercise();
+    if (busy === null) void createCustomExercise();
   }
 
-  function onTemplateSubmit(e: SubmitEvent<HTMLFormElement>) {
-    e.preventDefault();
-    void saveTemplate();
-  }
+  const shellClass = 'flex flex-col gap-5 rounded-2xl border border-outline bg-surface p-4 sm:p-6';
 
-  const activeSlugs = new Set(exercises.map((ex) => ex.slug));
-
-  return (
-    <section
-      aria-labelledby={`${uid}-heading`}
-      className="rounded-2xl bg-surface border border-outline p-6 flex flex-col gap-5"
-    >
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-subtle pb-4">
-        <div className="flex flex-col gap-1">
+  if (!draft) {
+    if (summary) {
+      return (
+        <section aria-labelledby={`${uid}-heading`} className={shellClass}>
           <h2 id={`${uid}-heading`} className="font-headline text-[20px] leading-7 text-on-surface">
             Training Log
           </h2>
-          <p className="font-body text-[13px] text-on-surface-variant">
-            Templates, sets &amp; personal records
-          </p>
+          <SummaryCard summary={summary} onStartAnother={onDismissSummary} />
+        </section>
+      );
+    }
+    return (
+      <section aria-labelledby={`${uid}-heading`} className={shellClass}>
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-col gap-1">
+            <h2 id={`${uid}-heading`} className="font-headline text-[20px] leading-7 text-on-surface">
+              Training Log
+            </h2>
+            <p className="font-body text-[13px] text-on-surface-variant">
+              Choose a template or build a session as you go.
+            </p>
+          </div>
+          <button type="button" className={primaryButtonClass} onClick={beginBlank}>
+            Start blank session
+          </button>
+        </header>
+        <TemplateGrid data={data} onPick={pickTemplate} />
+      </section>
+    );
+  }
+
+  const allSets = draft.exercises.flatMap((ex) => ex.sets);
+  const doneSets = allSets.filter((set) => set.done).length;
+  const uncheckedSets = allSets.length - doneSets;
+  const weightedVolumeLb = Math.round(
+    draft.exercises.reduce(
+      (acc, ex) => acc + ex.sets.reduce((sum, set) => sum + (set.done ? setVolume(ex, set) : 0), 0),
+      0,
+    ),
+  );
+  const activeSlugs = new Set(draft.exercises.map((ex) => ex.slug));
+  const q = query.trim().toLowerCase();
+  const matches = q
+    ? catalog.filter((def) =>
+        [def.name, def.equipmentLabel, MUSCLE_LABELS[def.primaryMuscle], def.primaryMuscle].some(
+          (value) => value.toLowerCase().includes(q),
+        ),
+      )
+    : catalog;
+
+  return (
+    <section aria-labelledby={`${uid}-heading`} className={shellClass}>
+      <header className="flex flex-col gap-3 border-b border-outline-subtle pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id={`${uid}-heading`} className="font-headline text-[20px] leading-7 text-on-surface">
+            Training Log
+          </h2>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              className={textButtonClass}
+              aria-expanded={switching}
+              disabled={busy !== null}
+              onClick={requestSwitch}
+            >
+              Switch template
+            </button>
+            <button
+              type="button"
+              className={textButtonClass}
+              disabled={busy !== null}
+              onClick={requestDiscard}
+            >
+              Discard
+            </button>
+          </div>
         </div>
-        <button
-          type="button"
-          className={primaryButtonClass}
-          disabled={busy !== null}
-          onClick={() => void logSession()}
-        >
-          {busy === 'log' ? 'Logging…' : 'Log Session'}
-        </button>
-      </header>
-
-      <div
-        role="status"
-        aria-live="polite"
-        className={
-          status
-            ? 'flex flex-col gap-1.5 rounded-xl border border-outline-subtle bg-surface-container-low px-4 py-3 font-body text-[13px] text-on-surface'
-            : 'sr-only'
-        }
-      >
-        {status ? <p>{status}</p> : null}
-        {newPrs.length > 0 ? (
-          <ul className="flex flex-col gap-0.5 font-mono text-[12px] tabular-nums text-on-surface-variant">
-            {newPrs.map((pr) => (
-              <li key={pr.exerciseSlug}>
-                {pr.exerciseName}: {pr.reason}
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </div>
-      {error ? (
-        <p
-          role="alert"
-          className="rounded-xl border border-outline bg-surface-container px-4 py-3 font-body text-[13px] text-on-surface"
-        >
-          {error}
-        </p>
-      ) : null}
-
-      <div className="flex flex-col gap-3">
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor={`${uid}-title`} className={labelClass}>
+        <div className="flex items-center gap-3">
+          <label htmlFor={`${uid}-title`} className="sr-only">
             Session title
           </label>
           <input
             id={`${uid}-title`}
             type="text"
             maxLength={120}
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            className={inputClass}
+            value={draft.title}
+            placeholder="Session title"
+            onChange={(e) => {
+              const title = e.target.value;
+              patchDraft((prev) => ({ ...prev, title }));
+            }}
+            className={`${inputClass} min-w-0 flex-1 font-medium`}
           />
+          <ElapsedTime key={draft.sessionId} startedAt={draft.startedAt} />
         </div>
-        {data.workoutTemplates.length > 0 ? (
-          <div role="group" aria-label="Workout templates" className="flex flex-wrap gap-1.5">
-            {data.workoutTemplates.map((template) => {
-              const active = template.id === templateId;
-              return (
-                <button
-                  key={template.id}
-                  type="button"
-                  aria-pressed={active}
-                  title={template.description ?? template.focus ?? undefined}
-                  onClick={() => loadTemplate(template)}
-                  className={`rounded-full border px-3 py-1 font-body text-xs transition-colors duration-100 ${
-                    active
-                      ? 'border-outline bg-surface-container-high text-on-surface'
-                      : 'border-outline-subtle bg-surface-container-low text-on-surface-variant hover:text-on-surface'
-                  }`}
-                >
-                  {template.name}
-                </button>
-              );
-            })}
+      </header>
+
+      {pending ? (
+        <div
+          role="alertdialog"
+          aria-label="Confirm session change"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline bg-surface-container px-4 py-3"
+        >
+          <p className="font-body text-[13px] text-on-surface">
+            {pending.kind === 'discard'
+              ? 'Discard this session and its logged sets?'
+              : pending.kind === 'switch'
+                ? 'Switching templates will replace this session and its logged sets.'
+                : `Replace this session with ${pending.session.title}?`}
+          </p>
+          <div className="flex items-center gap-1.5">
+            <button type="button" className={quietButtonClass} onClick={confirmPending}>
+              {pending.kind === 'discard' ? 'Discard session' : 'Continue'}
+            </button>
+            <button type="button" className={textButtonClass} onClick={() => setPending(null)}>
+              Keep training
+            </button>
           </div>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
+
+      {switching ? (
+        <div className="flex flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-lowest p-4">
+          <div className="flex items-center justify-between gap-2">
+            <p className="font-body text-[13px] text-on-surface-variant">Choose a new template</p>
+            <button type="button" className={textButtonClass} onClick={() => setSwitching(false)}>
+              Cancel
+            </button>
+          </div>
+          <TemplateGrid data={data} onPick={pickTemplate} />
+        </div>
+      ) : null}
+
+      <p role="status" className={status ? 'font-body text-xs text-on-surface-muted' : 'sr-only'}>
+        {status}
+      </p>
 
       <div className="flex flex-col gap-3">
-        {exercises.length === 0 ? (
+        {draft.exercises.length === 0 ? (
           <p className="rounded-xl border border-dashed border-outline-subtle p-4 font-body text-[13px] text-on-surface-muted">
-            No exercises in this session. Pick a template or add an exercise below.
+            No exercises yet. Add one below to start logging sets.
           </p>
         ) : (
-          exercises.map((ex) => (
+          draft.exercises.map((ex) => (
             <ExerciseCard
               key={ex.key}
-              idPrefix={`${uid}-${ex.key}`}
+              idPrefix={uid}
               exercise={ex}
               pr={prBySlug.get(ex.slug)}
               ghost={data.exerciseGhosts[ex.slug]}
-              onRemove={() => {
-                setExercises((prev) => prev.filter((item) => item.key !== ex.key));
-                setTemplateFocus(null);
-              }}
-              onWeight={(weight) => updateExercise(ex.key, (item) => ({ ...item, weight }))}
-              onReps={(setKey, reps) =>
-                updateExercise(ex.key, (item) => ({
-                  ...item,
-                  sets: item.sets.map((s) => (s.key === setKey ? { ...s, reps } : s)),
+              onRemove={() =>
+                patchDraft((prev) => ({
+                  ...prev,
+                  focus: null,
+                  edited: true,
+                  exercises: prev.exercises.filter((item) => item.key !== ex.key),
                 }))
               }
+              onToggleWeight={() =>
+                updateExercise(ex.key, (item) => ({ ...item, addWeight: !item.addWeight }))
+              }
+              onWeight={(setKey, weight) => updateSet(ex.key, setKey, { weight })}
+              onReps={(setKey, reps) => updateSet(ex.key, setKey, { reps })}
+              onToggleSet={(index) => toggleSet(ex, index)}
               onAddSet={() => {
-                const key = nextKey('set');
+                const last = ex.sets[ex.sets.length - 1];
+                const next = blankSet(last?.hintWeight ?? '', last?.hintReps ?? '');
+                updateExercise(ex.key, (item) => ({ ...item, sets: [...item.sets, next] }));
+              }}
+              onRemoveSet={(setKey) =>
                 updateExercise(ex.key, (item) => ({
                   ...item,
-                  sets: [...item.sets, { key, reps: item.sets[item.sets.length - 1]?.reps ?? '' }],
-                }));
-              }}
-              onRemoveSet={() =>
-                updateExercise(ex.key, (item) =>
-                  item.sets.length > 1 ? { ...item, sets: item.sets.slice(0, -1) } : item,
-                )
+                  sets: item.sets.filter((set) => set.key !== setKey),
+                }))
               }
             />
           ))
         )}
       </div>
 
-      <div className="flex flex-col gap-1.5">
-        <label htmlFor={`${uid}-notes`} className={labelClass}>
-          Session notes
-        </label>
-        <input
-          id={`${uid}-notes`}
-          type="text"
-          maxLength={2000}
-          value={notes}
-          placeholder="Optional"
-          onChange={(e) => setNotes(e.target.value)}
-          className={inputClass}
-        />
-      </div>
-
       <div className="flex flex-col gap-3 border-t border-outline-subtle pt-4">
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            className={quietButtonClass}
+            className={`${quietButtonClass} min-h-11`}
             aria-expanded={panel === 'add'}
             aria-controls={`${uid}-add`}
-            onClick={() => togglePanel('add')}
+            onClick={() => setPanel((current) => (current === 'add' ? null : 'add'))}
           >
             + Add Exercise
           </button>
           <button
             type="button"
-            className={quietButtonClass}
+            className={`${quietButtonClass} min-h-11`}
             aria-expanded={panel === 'custom'}
             aria-controls={`${uid}-custom`}
-            onClick={() => togglePanel('custom')}
+            onClick={() => setPanel((current) => (current === 'custom' ? null : 'custom'))}
           >
-            + Custom Exercise
+            + New Custom Exercise
           </button>
           <button
             type="button"
-            className={quietButtonClass}
-            aria-expanded={panel === 'template'}
-            aria-controls={`${uid}-template`}
-            onClick={() => togglePanel('template')}
+            role="switch"
+            aria-checked={draft.saveAsTemplate}
+            onClick={() =>
+              patchDraft((prev) => ({
+                ...prev,
+                saveAsTemplate: !prev.saveAsTemplate,
+                templateName: prev.templateName || prev.title,
+              }))
+            }
+            className={`inline-flex min-h-11 items-center gap-2 rounded-full border px-3.5 font-body text-[13px] transition-colors duration-100 ${
+              draft.saveAsTemplate
+                ? 'border-outline bg-surface-container-high text-on-surface'
+                : 'border-outline-subtle bg-surface-container-low text-on-surface-variant hover:text-on-surface'
+            }`}
           >
-            Save Split as Template
+            <span
+              aria-hidden="true"
+              className={`inline-flex h-4 w-7 items-center rounded-full p-0.5 ${
+                draft.saveAsTemplate ? 'justify-end bg-primary' : 'justify-start bg-surface-container-highest'
+              }`}
+            >
+              <span
+                className={`h-3 w-3 rounded-full ${draft.saveAsTemplate ? 'bg-on-primary' : 'bg-on-surface-muted'}`}
+              />
+            </span>
+            Save as Template
           </button>
         </div>
 
-        <div id={`${uid}-add`} hidden={panel !== 'add'}>
+        {draft.saveAsTemplate ? (
           <div className="flex flex-col gap-1.5">
-            <label htmlFor={`${uid}-add-select`} className={labelClass}>
-              Choose an exercise
+            <label htmlFor={`${uid}-template-name`} className={labelClass}>
+              Template name, saved when you finish
             </label>
-            <select
-              id={`${uid}-add-select`}
-              value=""
-              className={inputClass}
+            <input
+              id={`${uid}-template-name`}
+              type="text"
+              maxLength={120}
+              value={draft.templateName}
+              placeholder={draft.title || 'Template name'}
               onChange={(e) => {
-                const def = catalog.find((d) => d.slug === e.target.value);
-                if (!def) return;
-                addExercise(def);
-                setTemplateFocus(null);
-                setPanel(null);
-                announce(`Added ${def.name}.`);
+                const templateName = e.target.value;
+                patchDraft((prev) => ({ ...prev, templateName }));
               }}
-            >
-              <option value="" disabled>
-                Select an exercise…
-              </option>
-              {catalog.map((def) => (
-                <option key={def.slug} value={def.slug} disabled={activeSlugs.has(def.slug)}>
-                  {def.name} · {def.equipmentLabel}
-                  {activeSlugs.has(def.slug) ? ' (added)' : ''}
-                </option>
-              ))}
-            </select>
+              className={inputClass}
+            />
+          </div>
+        ) : null}
+
+        <div id={`${uid}-add`} hidden={panel !== 'add'}>
+          <div className="flex flex-col gap-2 rounded-xl border border-outline-subtle bg-surface-container-low p-3">
+            <div className="relative flex items-center">
+              <label htmlFor={`${uid}-search`} className="sr-only">
+                Search exercises
+              </label>
+              <Search
+                className="pointer-events-none absolute left-3 h-4 w-4 text-on-surface-muted"
+                aria-hidden="true"
+              />
+              <input
+                id={`${uid}-search`}
+                type="search"
+                autoComplete="off"
+                value={query}
+                placeholder="Search exercises, muscles, or equipment"
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setPanel(null);
+                  if (isImeSafeEnter(e)) {
+                    e.preventDefault();
+                    const first = matches.find((def) => !activeSlugs.has(def.slug));
+                    if (first && q) addExercise(first);
+                  }
+                }}
+                className={`${inputClass} pl-9`}
+              />
+            </div>
+            {matches.length === 0 ? (
+              <p className="px-2 py-3 font-body text-[13px] text-on-surface-muted">
+                No matching exercises.
+              </p>
+            ) : (
+              <ul className="flex max-h-72 flex-col gap-0.5 overflow-y-auto">
+                {matches.map((def) => {
+                  const added = activeSlugs.has(def.slug);
+                  return (
+                    <li key={def.slug}>
+                      <button
+                        type="button"
+                        disabled={added}
+                        onClick={() => addExercise(def)}
+                        className="flex min-h-11 w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left transition-colors duration-100 hover:bg-surface-container-high disabled:opacity-40 disabled:hover:bg-transparent"
+                      >
+                        <span className="flex min-w-0 flex-col">
+                          <span className="font-body text-sm text-on-surface">{def.name}</span>
+                          <span className="font-body text-xs text-on-surface-muted">
+                            {muscleLabel(def.primaryMuscle)} · {def.equipmentLabel}
+                          </span>
+                        </span>
+                        <span className="shrink-0 font-mono text-[11px] text-on-surface-muted">
+                          {added ? 'Added' : getLoadTypeUnitLabel(def.loadType)}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </div>
         </div>
 
@@ -1103,7 +1882,11 @@ function TrainingLog({ data, todayRecovery }: { data: OSPayload; todayRecovery: 
               <select
                 id={`${uid}-custom-equipment`}
                 value={customEquipment}
-                onChange={(e) => setCustomEquipment(safeEquipment(e.target.value))}
+                onChange={(e) => {
+                  const equipment = safeEquipment(e.target.value);
+                  setCustomEquipment(equipment);
+                  setCustomWeighted(equipment !== 'bodyweight');
+                }}
                 className={inputClass}
               >
                 {EQUIPMENT_OPTIONS.map((eq) => (
@@ -1130,52 +1913,80 @@ function TrainingLog({ data, todayRecovery }: { data: OSPayload; todayRecovery: 
                 ))}
               </select>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex min-h-11 items-center gap-2">
               <input
                 id={`${uid}-custom-weighted`}
                 type="checkbox"
                 checked={customWeighted}
                 onChange={(e) => setCustomWeighted(e.target.checked)}
-                className="h-4 w-4"
+                className="h-4 w-4 text-[16px] sm:text-[14px]"
               />
-              <label htmlFor={`${uid}-custom-weighted`} className="font-body text-[13px] text-on-surface-variant">
+              <label
+                htmlFor={`${uid}-custom-weighted`}
+                className="font-body text-[13px] text-on-surface-variant"
+              >
                 Weighted
               </label>
             </div>
             <div className="flex justify-end">
-              <button type="submit" className={quietButtonClass} disabled={busy !== null}>
+              <button type="submit" className={`${quietButtonClass} min-h-11`} disabled={busy !== null}>
                 {busy === 'custom' ? 'Saving…' : 'Create exercise'}
               </button>
             </div>
           </div>
         </form>
+      </div>
 
-        <form id={`${uid}-template`} hidden={panel !== 'template'} onSubmit={onTemplateSubmit}>
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor={`${uid}-template-name`} className={labelClass}>
-              Template name
-            </label>
-            <div className="flex flex-wrap gap-2">
-              <input
-                id={`${uid}-template-name`}
-                type="text"
-                maxLength={120}
-                value={templateName}
-                onChange={(e) => setTemplateName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (isImeSafeEnter(e)) {
-                    e.preventDefault();
-                    if (busy === null) void saveTemplate();
-                  }
+      <div className="sticky bottom-[74px] sm:bottom-4 z-20 flex flex-col gap-2.5 rounded-2xl border border-outline bg-surface-container p-3">
+        {error ? (
+          <p role="alert" className="font-body text-[13px] text-on-surface">
+            {error}
+          </p>
+        ) : null}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p aria-live="polite" className="font-mono text-[12px] tabular-nums text-on-surface-variant">
+            {doneSets} sets · {weightedVolumeLb.toLocaleString()} lb weighted vol
+          </p>
+          <button
+            type="button"
+            className={`${primaryButtonClass} ml-auto`}
+            disabled={busy !== null}
+            onClick={handleFinishClick}
+          >
+            {busy === 'finish' ? 'Saving…' : 'Finish Session'}
+          </button>
+        </div>
+        {finishPrompt && uncheckedSets > 0 ? (
+          <div className="flex flex-wrap items-center gap-2 border-t border-outline-subtle pt-2.5">
+            <p className="w-full font-body text-xs text-on-surface-muted">
+              {plural(uncheckedSets, 'set')} still unchecked.
+            </p>
+            {doneSets > 0 ? (
+              <button
+                type="button"
+                className={`${quietButtonClass} min-h-11`}
+                disabled={busy !== null}
+                onClick={() => {
+                  setFinishPrompt(false);
+                  void finish(draft);
                 }}
-                className={`${inputClass} min-w-0 flex-1`}
-              />
-              <button type="submit" className={quietButtonClass} disabled={busy !== null}>
-                {busy === 'template' ? 'Saving…' : 'Save template'}
+              >
+                Log {doneSets} checked sets
               </button>
-            </div>
+            ) : null}
+            <button
+              type="button"
+              className={`${quietButtonClass} min-h-11`}
+              disabled={busy !== null}
+              onClick={checkAllAndFinish}
+            >
+              Check all &amp; finish
+            </button>
+            <button type="button" className={textButtonClass} onClick={() => setFinishPrompt(false)}>
+              Cancel
+            </button>
           </div>
-        </form>
+        ) : null}
       </div>
     </section>
   );
@@ -1187,121 +1998,264 @@ function ExerciseCard({
   pr,
   ghost,
   onRemove,
+  onToggleWeight,
   onWeight,
   onReps,
+  onToggleSet,
   onAddSet,
   onRemoveSet,
 }: {
   idPrefix: string;
-  exercise: ActiveExercise;
+  exercise: DraftExercise;
   pr: PersonalRecord | undefined;
   ghost: ExerciseGhost | undefined;
   onRemove: () => void;
-  onWeight: (weight: string) => void;
+  onToggleWeight: () => void;
+  onWeight: (setKey: string, weight: string) => void;
   onReps: (setKey: string, reps: string) => void;
+  onToggleSet: (index: number) => void;
   onAddSet: () => void;
-  onRemoveSet: () => void;
+  onRemoveSet: (setKey: string) => void;
 }) {
+  const loadType = effectiveLoadType(ex);
+  const withWeight = showsWeight(ex);
+  const rowGrid = withWeight
+    ? 'grid grid-cols-[2rem_minmax(0,1fr)_minmax(0,1fr)_2.75rem_1.75rem] items-center gap-1.5 sm:gap-2'
+    : 'grid grid-cols-[2rem_minmax(0,1fr)_2.75rem_1.75rem] items-center gap-1.5 sm:gap-2';
+  const amountLabel = ex.unit === 'sec' ? 'Sec' : 'Reps';
+
   return (
-    <article className="rounded-xl bg-surface-container-low border border-outline-subtle p-4 flex flex-col gap-3">
+    <article className="flex flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-low p-3 sm:p-4">
       <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-          <h3 className="font-body text-sm font-medium text-on-surface">{ex.name}</h3>
-          <span className="font-body text-xs text-on-surface-muted">
-            {EQUIPMENT_LABELS[ex.equipment]}
-          </span>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {pr ? (
-            <span className="inline-flex items-center rounded-full border border-outline bg-primary/10 px-2 py-0.5 font-mono text-[11px] tabular-nums text-on-surface">
-              {prLabel(pr)}
-            </span>
-          ) : null}
-          <button
-            type="button"
-            onClick={onRemove}
-            aria-label={`Remove ${ex.name}`}
-            className="inline-flex h-6 w-6 items-center justify-center rounded-full text-on-surface-muted transition-colors duration-100 hover:bg-surface-container-high hover:text-on-surface"
-          >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="font-mono text-[12px] tabular-nums text-on-surface-variant">
-          {ghost ? `Last session: ${ghost.setsSummary}` : 'First logged session'}
-        </p>
-        {ex.weighted ? (
-          <div className="flex items-center gap-1.5">
-            <label htmlFor={`${idPrefix}-weight`} className="font-body text-xs text-on-surface-muted">
-              Weight
-            </label>
-            <input
-              id={`${idPrefix}-weight`}
-              type="text"
-              inputMode="decimal"
-              value={ex.weight}
-              onChange={(e) => onWeight(e.target.value.replace(/[^\d.]/g, ''))}
-              className="w-16 text-center rounded bg-surface-container-high border border-outline py-1.5 font-mono text-[13px] tabular-nums text-on-surface"
-            />
-            <span className="font-mono text-[12px] text-on-surface-muted">lb</span>
+        <div className="flex min-w-0 flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-body text-[15px] font-medium text-on-surface">{ex.name}</h3>
+            {pr ? (
+              <span className="inline-flex items-center rounded-full border border-outline bg-primary/10 px-2 py-0.5 font-mono text-[11px] tabular-nums text-on-surface">
+                {prLabel(pr, ex.unit)}
+              </span>
+            ) : null}
           </div>
-        ) : null}
+          <p className="font-mono text-[11px] text-on-surface-muted">
+            {EQUIPMENT_LABELS[ex.equipment]} · {getLoadTypeUnitLabel(loadType)}
+          </p>
+          {ex.cue ? <p className="font-body text-xs leading-5 text-on-surface-muted">{ex.cue}</p> : null}
+          {ghost ? (
+            <p className="font-mono text-[12px] tabular-nums text-on-surface-variant">
+              Last: {ghost.setsSummary}
+            </p>
+          ) : null}
+        </div>
+        <button
+          type="button"
+          onClick={onRemove}
+          aria-label={`Remove ${ex.name}`}
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-on-surface-muted transition-colors duration-100 hover:bg-surface-container-high hover:text-on-surface"
+        >
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={`${ex.name} sets`}>
-        <span className="mr-1 font-body text-xs text-on-surface-muted" aria-hidden="true">
-          Reps
-        </span>
-        {ex.sets.map((set, i) => {
-          const id = `${idPrefix}-${set.key}`;
-          return (
-            <div key={set.key}>
-              <label htmlFor={id} className="sr-only">
-                {ex.name} set {i + 1} reps
-              </label>
-              <input
-                id={id}
-                type="text"
-                inputMode="numeric"
-                maxLength={3}
-                value={set.reps}
-                onChange={(e) => onReps(set.key, e.target.value.replace(/\D/g, ''))}
-                className={setInputClass}
-              />
-            </div>
-          );
-        })}
-        <div className="ml-1 flex items-center gap-1">
-          <button
-            type="button"
-            className={stepButtonClass}
-            onClick={onRemoveSet}
-            disabled={ex.sets.length <= 1}
-            aria-label={`Remove a set from ${ex.name}`}
-          >
-            -
-          </button>
-          <button
-            type="button"
-            className={stepButtonClass}
-            onClick={onAddSet}
-            disabled={ex.sets.length >= 20}
-            aria-label={`Add a set to ${ex.name}`}
-          >
-            +
-          </button>
+      {ex.loadType === 'bodyweight' ? (
+        <button
+          type="button"
+          aria-pressed={ex.addWeight}
+          onClick={onToggleWeight}
+          className={`${quietButtonClass} self-start`}
+        >
+          {ex.addWeight ? 'Remove weight' : '+ Add weight'}
+        </button>
+      ) : null}
+
+      {ex.sets.length > 0 ? (
+        <div className="flex flex-col gap-1.5" role="group" aria-label={`${ex.name} sets`}>
+          <div className={`${rowGrid} px-1.5 font-body text-[11px] text-on-surface-muted`} aria-hidden="true">
+            <span className="text-center">Set</span>
+            {withWeight ? <span className="text-center">{getLoadTypeUnitLabel(loadType)}</span> : null}
+            <span className="text-center">{amountLabel}</span>
+            <span className="text-center">Done</span>
+            <span />
+          </div>
+          {ex.sets.map((set, i) => {
+            const hints = hintsFor(ex, i, ghost);
+            const weightId = `${idPrefix}-${set.key}-weight`;
+            const repsId = `${idPrefix}-${set.key}-reps`;
+            return (
+              <div
+                key={set.key}
+                className={`${rowGrid} rounded-xl border p-1.5 transition-colors duration-100 ${
+                  set.done ? 'border-outline bg-surface-container-high' : 'border-transparent'
+                }`}
+              >
+                <span className="text-center font-mono text-[12px] tabular-nums text-on-surface-variant">
+                  {i + 1}
+                </span>
+                {withWeight ? (
+                  <input
+                    id={weightId}
+                    type="text"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    aria-label={`${ex.name} set ${i + 1} weight (${getLoadTypeUnitLabel(loadType)})`}
+                    value={set.weight}
+                    placeholder={hints.weight}
+                    onFocus={selectOnFocus}
+                    onMouseUp={keepSelectionOnClick}
+                    onBlur={(e) => {
+                      delete e.currentTarget.dataset.justFocused;
+                    }}
+                    onChange={(e) => onWeight(set.key, sanitizeWeight(e.target.value))}
+                    className={setInputClass}
+                  />
+                ) : null}
+                <input
+                  id={repsId}
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  aria-label={`${ex.name} set ${i + 1} ${amountLabel.toLowerCase()}`}
+                  value={set.reps}
+                  placeholder={hints.reps}
+                  onFocus={selectOnFocus}
+                  onMouseUp={keepSelectionOnClick}
+                  onBlur={(e) => {
+                    delete e.currentTarget.dataset.justFocused;
+                  }}
+                  onChange={(e) => onReps(set.key, sanitizeReps(e.target.value))}
+                  onKeyDown={(e) => {
+                    if (isImeSafeEnter(e) && !set.done) {
+                      e.preventDefault();
+                      onToggleSet(i);
+                    }
+                  }}
+                  className={setInputClass}
+                />
+                <button
+                  type="button"
+                  role="checkbox"
+                  aria-checked={set.done}
+                  aria-label={`${ex.name} set ${i + 1} done`}
+                  onClick={() => onToggleSet(i)}
+                  className={`inline-flex h-11 w-11 items-center justify-center rounded-lg border font-body text-[16px] transition-colors duration-100 ${
+                    set.done
+                      ? 'border-primary bg-primary text-on-primary'
+                      : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
+                  }`}
+                >
+                  <span aria-hidden="true">✓</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onRemoveSet(set.key)}
+                  aria-label={`Remove ${ex.name} set ${i + 1}`}
+                  className="inline-flex h-11 w-7 items-center justify-center rounded-lg font-body text-[16px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface"
+                >
+                  <span aria-hidden="true">×</span>
+                </button>
+              </div>
+            );
+          })}
         </div>
-      </div>
+      ) : null}
+
+      <button
+        type="button"
+        onClick={onAddSet}
+        disabled={ex.sets.length >= MAX_SETS_PER_EXERCISE}
+        aria-label={`Add a set to ${ex.name}`}
+        className="inline-flex min-h-11 w-full items-center justify-center rounded-lg border border-dashed border-outline-subtle font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-40"
+      >
+        + Add set
+      </button>
     </article>
   );
 }
 
-function RecentSessions({ data }: { data: OSPayload }) {
+function SummaryCard({
+  summary,
+  onStartAnother,
+}: {
+  summary: SessionSummary;
+  onStartAnother: () => void;
+}) {
+  const dayDate = summary.dayDate;
+  const stats = [
+    { label: 'Sets completed', value: String(summary.setsCompleted) },
+    { label: 'Total reps', value: summary.totalReps.toLocaleString('en-US') },
+    { label: 'Weighted volume', value: `${summary.volumeLb.toLocaleString('en-US')} lb` },
+  ];
+
+  return (
+    <div
+      role="status"
+      className="flex flex-col gap-4 rounded-xl border border-outline-subtle bg-surface-container-low p-4 sm:p-5"
+    >
+      <div className="flex flex-col gap-0.5">
+        <p className="font-mono text-[11px] text-on-surface-muted">
+          Session saved · {formatDateShort(dayDate)}
+        </p>
+        <h3 className="font-headline text-[20px] leading-7 text-on-surface">{summary.title}</h3>
+      </div>
+      <dl className="grid grid-cols-3 gap-3">
+        {stats.map((stat) => (
+          <div key={stat.label} className="flex min-w-0 flex-col gap-1">
+            <dt className="font-body text-[11px] text-on-surface-muted">{stat.label}</dt>
+            <dd className="font-mono text-[16px] tabular-nums text-on-surface">{stat.value}</dd>
+          </div>
+        ))}
+      </dl>
+      {summary.muscles.length > 0 ? (
+        <ul aria-label="Muscles worked" className="flex flex-wrap gap-1.5">
+          {summary.muscles.map((muscle) => (
+            <li
+              key={muscle}
+              className="rounded-full border border-outline-subtle bg-surface px-2.5 py-0.5 font-body text-xs text-on-surface-variant"
+            >
+              {muscleLabel(muscle)}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {summary.newPrs.length > 0 ? (
+        <div className="flex flex-col gap-1.5">
+          <p className={labelClass}>New personal records</p>
+          <ul className="flex flex-col gap-1 font-mono text-[12px] tabular-nums text-on-surface">
+            {summary.newPrs.map((pr) => (
+              <li key={pr.exerciseSlug}>
+                {pr.exerciseName}: {pr.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {summary.templateNote ? (
+        <p className="font-body text-xs text-on-surface-muted">{summary.templateNote}</p>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-2 border-t border-outline-subtle pt-4">
+        <Link href={`/journal?date=${dayDate}`} className={primaryButtonClass}>
+          Reflect in today&apos;s Journal →
+        </Link>
+        <button type="button" className={`${quietButtonClass} min-h-11`} onClick={onStartAnother}>
+          Start another session
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function RecentSessions({
+  data,
+  onRepeat,
+}: {
+  data: OSPayload;
+  onRepeat: (session: SessionWithSets) => void;
+}) {
   const { refresh } = useOS();
+  const uid = useId();
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [visibleCount, setVisibleCount] = useState(8);
   const [status, setStatus] = useState('');
   const [error, setError] = useState<string | null>(null);
 
@@ -1321,13 +2275,15 @@ function RecentSessions({ data }: { data: OSPayload }) {
     }
   }
 
+  const sessions = data.workoutSessions.slice(0, visibleCount);
+
   return (
     <section
-      aria-labelledby="recent-sessions-heading"
-      className="flex flex-col gap-4 rounded-2xl border border-outline-subtle bg-surface p-6"
+      aria-labelledby={`${uid}-heading`}
+      className="flex flex-col gap-4 rounded-2xl border border-outline-subtle bg-surface p-4 sm:p-6"
     >
       <div className="flex items-baseline justify-between gap-3">
-        <h2 id="recent-sessions-heading" className="font-headline text-[20px] leading-7 text-on-surface">
+        <h2 id={`${uid}-heading`} className="font-headline text-[20px] leading-7 text-on-surface">
           Recent Logged Sessions
         </h2>
         <span className="font-mono text-[12px] tabular-nums text-on-surface-muted">
@@ -1346,21 +2302,22 @@ function RecentSessions({ data }: { data: OSPayload }) {
 
       {data.workoutSessions.length === 0 ? (
         <p className="font-body text-[13px] text-on-surface-muted">
-          Your Session Log is empty. Logged sessions will appear here.
+          Finished sessions will appear here.
         </p>
       ) : (
-        <ul className="flex max-h-[560px] flex-col gap-2 overflow-y-auto">
-          {data.workoutSessions.map((session) => {
-            const parts = localParts(session.started_at);
+        <ul className="flex flex-col gap-2">
+          {sessions.map((session) => {
             const hasPr = session.sets.some((s) => s.is_pr);
-            const volume = Math.round(toNumber(session.total_volume_lb) ?? 0);
+            const volume = sessionVolume(session);
             const confirming = confirmId === session.id;
+            const expanded = expandedId === session.id;
+            const breakdownId = `${uid}-${session.id}`;
             return (
               <li
                 key={session.id}
-                className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-outline-subtle bg-surface-container-low p-4"
+                className="flex flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-low p-4"
               >
-                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                <div className="flex flex-col gap-1.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="font-body text-sm font-medium text-on-surface">{session.title}</h3>
                     {hasPr ? (
@@ -1370,59 +2327,112 @@ function RecentSessions({ data }: { data: OSPayload }) {
                     ) : null}
                   </div>
                   <p className="font-mono text-[12px] tabular-nums text-on-surface-variant">
-                    {[
-                      parts ? formatDateRelative(parts.dayDate, data.todayDate) : null,
-                      `${session.sets.length} set${session.sets.length === 1 ? '' : 's'}`,
-                      `${volume.toLocaleString('en-US')} lb`,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
+                    <time dateTime={session.day_date}>
+                      {formatDateRelative(session.day_date, data.todayDate)}
+                    </time>
+                    {` · ${plural(session.sets.length, 'set')} · ${volume.toLocaleString('en-US')} lb weighted vol`}
                   </p>
                   {session.muscles_worked.length > 0 ? (
                     <p className="font-body text-xs text-on-surface-muted">
-                      {session.muscles_worked.map(muscleLabel).join(', ')}
+                      {session.muscles_worked.map(muscleLabel).join(' · ')}
                     </p>
                   ) : null}
-                  {session.notes ? (
-                    <p className="font-body text-xs text-on-surface-variant">{session.notes}</p>
-                  ) : null}
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {confirming ? (
-                    <>
-                      <button
-                        type="button"
-                        className={quietButtonClass}
-                        disabled={deletingId === session.id}
-                        onClick={() => void deleteSession(session)}
-                      >
-                        {deletingId === session.id ? 'Deleting…' : 'Confirm delete'}
-                      </button>
-                      <button
-                        type="button"
-                        className="px-2 py-1.5 font-body text-[13px] text-on-surface-muted hover:text-on-surface"
-                        disabled={deletingId === session.id}
-                        onClick={() => setConfirmId(null)}
-                      >
-                        Cancel
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      aria-label={`Delete ${session.title}`}
-                      className="rounded-full px-3 py-1.5 font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:bg-surface-container-high hover:text-on-surface"
-                      onClick={() => setConfirmId(session.id)}
-                    >
-                      Delete
-                    </button>
-                  )}
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    aria-expanded={expanded}
+                    aria-controls={breakdownId}
+                    onClick={() => setExpandedId(expanded ? null : session.id)}
+                    className={`${textButtonClass} -ml-2.5 gap-1`}
+                  >
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 transition-transform duration-150 ${expanded ? 'rotate-180' : ''}`}
+                      aria-hidden="true"
+                    />
+                    {expanded ? 'Hide sets' : 'Show sets'}
+                  </button>
+                  <div className="ml-auto flex items-center gap-1.5">
+                    {confirming ? (
+                      <>
+                        <button
+                          type="button"
+                          className={quietButtonClass}
+                          disabled={deletingId === session.id}
+                          onClick={() => void deleteSession(session)}
+                        >
+                          {deletingId === session.id ? 'Deleting…' : 'Confirm delete'}
+                        </button>
+                        <button
+                          type="button"
+                          className={textButtonClass}
+                          disabled={deletingId === session.id}
+                          onClick={() => setConfirmId(null)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          aria-label={`Repeat ${session.title}`}
+                          className={quietButtonClass}
+                          disabled={session.sets.length === 0}
+                          onClick={() => onRepeat(session)}
+                        >
+                          Repeat
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Delete ${session.title}`}
+                          className={textButtonClass}
+                          onClick={() => setConfirmId(session.id)}
+                        >
+                          Delete
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div id={breakdownId} hidden={!expanded}>
+                  <ul className="flex flex-col gap-3 border-t border-outline-subtle pt-3">
+                    {groupSets(session.sets).map((group) => (
+                      <li key={group.slug} className="flex flex-col gap-1">
+                        <p className="font-body text-[13px] font-medium text-on-surface">{group.name}</p>
+                        <ol className="flex flex-col gap-0.5">
+                          {group.sets.map((set, i) => (
+                            <li
+                              key={`${group.slug}-${set.set_number}-${i}`}
+                              className="flex items-baseline gap-2 font-mono text-[12px] tabular-nums text-on-surface-variant"
+                            >
+                              <span className="w-5 text-on-surface-muted">{i + 1}</span>
+                              <span>{describeSet(set)}</span>
+                              {set.is_pr ? <span className="text-on-surface">PR</span> : null}
+                            </li>
+                          ))}
+                        </ol>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               </li>
             );
           })}
         </ul>
       )}
+
+      {data.workoutSessions.length > sessions.length ? (
+        <button
+          type="button"
+          className={`${quietButtonClass} self-center`}
+          onClick={() => setVisibleCount((n) => n + 8)}
+        >
+          Show more
+        </button>
+      ) : null}
     </section>
   );
 }

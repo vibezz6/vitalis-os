@@ -1,58 +1,72 @@
 'use client';
 
-import { useMemo, useState, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
+import Link from 'next/link';
+import { useMemo, useState, type MouseEvent, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { useOS } from '@/components/OSProvider';
+import { shiftDayDate } from '@/lib/analytics/insights';
 import {
+  formatBottleCount,
+  formatBottlesLabel,
+  formatDateLong,
+  formatDateRelative,
   formatDateShort,
-  formatLastSynced,
-  formatLiters,
   formatMinutes,
+  formatTimeShort,
+  getLoadTypeUnitLabel,
   getRecoveryColorClass,
 } from '@/lib/format';
 import type {
-  ACWRMetrics,
   BaselineMetric,
+  CalibrationProgress,
+  ExerciseGhost,
   HydrationCorrelation,
+  InsightReadiness,
   OSPayload,
   OSRange,
-  PersonalBaselines,
   PersonalInsights,
   PersonalRecord,
   SleepStudyCorrelation,
-  TimeOfDay,
+  StrainLoadSummary,
   WhoopDailyMetric,
-  WorkoutTimingBucket,
 } from '@/types/os';
 
 const RANGES: OSRange[] = [14, 30, 90];
-const TIME_ORDER: TimeOfDay[] = ['morning', 'afternoon', 'evening', 'night'];
-const TIME_LABELS: Record<TimeOfDay, string> = {
-  morning: 'Morning',
-  afternoon: 'Afternoon',
-  evening: 'Evening',
-  night: 'Night',
-};
+const EARLY_HISTORY_DAYS = 15;
+const EARLY_RANGE_HINT = 'Unlocks full window as more days sync';
 
 const CHART_W = 560;
-const CHART_H = 190;
-const PLOT_L = 8;
+const PLOT_L = 36;
 const PLOT_R = 552;
 const PLOT_W = PLOT_R - PLOT_L;
-const PLOT_T = 16;
-const PLOT_B = 172;
+const PLOT_T = 18;
+const PLOT_B = 164;
 
-const CARD =
-  'flex h-full min-w-0 flex-col justify-between gap-4 rounded-2xl border border-outline-subtle bg-surface-container-low p-5 sm:p-6';
+const PANEL = 'min-w-0 rounded-2xl border border-outline-subtle bg-surface-container-low';
+const CARD = `${PANEL} flex h-full flex-col justify-between gap-4 p-5 sm:p-6`;
 const CARD_TITLE = 'font-headline text-[20px] leading-[26px] text-on-surface';
 const METRIC_LG = 'font-mono text-[20px] leading-[26px] tabular-nums';
 const METRIC_SM = 'font-mono text-[12px] leading-4 tabular-nums';
+const LABEL = 'font-body text-[12px] leading-4 text-on-surface-muted';
 const FOOTER =
   'flex flex-wrap items-center justify-between gap-x-4 gap-y-1 font-mono text-[12px] leading-4 text-on-surface-variant tabular-nums';
 const INNER = 'rounded-lg border border-outline-subtle bg-surface-container';
+const CHIP =
+  'inline-flex items-center gap-1.5 rounded-lg border border-outline-subtle bg-surface px-2 py-1 font-mono text-[11px] leading-4 tabular-nums';
+const BADGE =
+  'inline-flex items-center rounded-full border border-outline px-2 py-0.5 font-body text-[11px] leading-4 text-on-surface-variant';
+const TEXT_LINK =
+  'inline-flex items-center whitespace-nowrap rounded-lg font-body text-[13px] text-on-surface transition-opacity duration-100 hover:opacity-75';
 const TH = 'px-3 py-2.5 font-body text-[12px] font-medium text-on-surface-muted';
 const TD = 'px-3 py-2.5 font-mono text-[12px] tabular-nums';
+
+const SLEEP_STAGES = {
+  deep: { label: 'Deep', text: 'text-sleep-indigo', bg: 'bg-sleep-indigo' },
+  rem: { label: 'REM', text: 'text-sleep-indigo/70', bg: 'bg-sleep-indigo/70' },
+  light: { label: 'Light', text: 'text-sleep-indigo/45', bg: 'bg-sleep-indigo/45' },
+  awake: { label: 'Awake', text: 'text-sleep-indigo/20', bg: 'bg-sleep-indigo/20' },
+} as const;
 
 /* ------------------------------------------------------------------ */
 /* Numeric helpers                                                     */
@@ -68,10 +82,9 @@ function present(values: Array<number | null>): number[] {
   return values.filter((v): v is number => v != null);
 }
 
-function average(values: Array<number | null>): { value: number | null; n: number } {
-  const list = present(values);
-  if (list.length === 0) return { value: null, n: 0 };
-  return { value: list.reduce((a, b) => a + b, 0) / list.length, n: list.length };
+function average(values: number[]): number | null {
+  if (values.length === 0) return null;
+  return values.reduce((a, b) => a + b, 0) / values.length;
 }
 
 function fmt(value: number | null | undefined, digits = 0, unit = ''): string {
@@ -80,51 +93,75 @@ function fmt(value: number | null | undefined, digits = 0, unit = ''): string {
   return `${v.toFixed(digits)}${unit}`;
 }
 
-function signed(value: number | null | undefined, digits = 1, unit = ''): string {
-  const v = num(value);
-  if (v == null) return '—';
-  const rounded = Number(v.toFixed(digits));
-  const sign = rounded > 0 ? '+' : rounded < 0 ? '−' : '±';
-  return `${sign}${Math.abs(rounded).toFixed(digits)}${unit}`;
+function signed(value: number, digits = 1, unit = ''): string {
+  const rounded = Number(value.toFixed(digits));
+  if (rounded === 0) return `${(0).toFixed(digits)}${unit}`;
+  return `${rounded > 0 ? '+' : '−'}${Math.abs(rounded).toFixed(digits)}${unit}`;
 }
 
-function signedMinutes(value: number | null | undefined): string {
-  const v = num(value);
-  if (v == null) return '—';
-  const rounded = Math.round(v);
-  const sign = rounded > 0 ? '+' : rounded < 0 ? '−' : '±';
-  return `${sign}${formatMinutes(Math.abs(rounded))}`;
+function baselineDelta(metric: BaselineMetric, unit: string): string | null {
+  if (metric.state === 'locked' || metric.delta == null) return null;
+  const rounded = Number(metric.delta.toFixed(1));
+  if (rounded === 0) return 'At 30d baseline';
+  return `${signed(rounded, 1, unit)} vs 30d`;
 }
 
 function rating(value: number | null | undefined): string {
   return fmt(value, 1, '/5');
 }
 
-function sampleLabel(n: number): string {
-  return `n = ${n} ${n === 1 ? 'day' : 'days'}`;
+function plural(n: number, one: string, many: string): string {
+  return n === 1 ? one : many;
 }
 
-function latestOf(
-  days: WhoopDailyMetric[],
-  pick: (d: WhoopDailyMetric) => number | null,
-): number | null {
-  for (let i = days.length - 1; i >= 0; i -= 1) {
-    const v = pick(days[i]);
+function weekdayShort(dayDate: string): string {
+  const dt = new Date(`${dayDate}T12:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return dayDate;
+  return new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' }).format(dt);
+}
+
+/* ------------------------------------------------------------------ */
+/* Calendar & shared selection                                         */
+/* ------------------------------------------------------------------ */
+
+interface CalendarDay {
+  date: string;
+  metric: WhoopDailyMetric | null;
+}
+
+interface DaySelection {
+  date: string;
+  index: number;
+  select: (date: string) => void;
+}
+
+interface ChartProps {
+  days: CalendarDay[];
+  selection: DaySelection;
+}
+
+function buildCalendar(metrics: WhoopDailyMetric[], todayDate: string, range: OSRange): CalendarDay[] {
+  const byDate = new Map<string, WhoopDailyMetric>();
+  for (const m of metrics) {
+    if (!byDate.has(m.day_date)) byDate.set(m.day_date, m);
+  }
+  return Array.from({ length: range }, (_, slot) => {
+    const i = range - 1 - slot;
+    const date = shiftDayDate(todayDate, -i);
+    return { date, metric: byDate.get(date) ?? null };
+  });
+}
+
+function series(days: CalendarDay[], pick: (m: WhoopDailyMetric) => number | null): Array<number | null> {
+  return days.map((d) => (d.metric ? num(pick(d.metric)) : null));
+}
+
+function latestOf(values: Array<number | null>): number | null {
+  for (let i = values.length - 1; i >= 0; i -= 1) {
+    const v = values[i];
     if (v != null) return v;
   }
   return null;
-}
-
-function resolveLatest(
-  baseline: BaselineMetric,
-  days: WhoopDailyMetric[],
-  pick: (d: WhoopDailyMetric) => number | null,
-): { latest: number | null; delta: number | null } {
-  if (baseline.latest != null) return { latest: baseline.latest, delta: baseline.delta };
-  const latest = latestOf(days, pick);
-  const delta =
-    latest != null && baseline.baseline30d != null ? latest - baseline.baseline30d : null;
-  return { latest, delta };
 }
 
 /* ------------------------------------------------------------------ */
@@ -141,8 +178,13 @@ function xAt(index: number, count: number): number {
 }
 
 function barWidth(count: number): number {
-  const slot = slotWidth(count);
-  return Math.max(1.5, Math.min(18, slot * 0.58));
+  return Math.max(1.5, Math.min(18, slotWidth(count) * 0.6));
+}
+
+function dotRadius(count: number): number {
+  if (count > 45) return 1.8;
+  if (count > 20) return 2.6;
+  return 3.4;
 }
 
 function scaleY(value: number, min: number, max: number, top = PLOT_T, bottom = PLOT_B): number {
@@ -151,39 +193,27 @@ function scaleY(value: number, min: number, max: number, top = PLOT_T, bottom = 
   return bottom - t * (bottom - top);
 }
 
-function domain(values: number[], minSpan: number): [number, number] {
-  if (values.length === 0) return [0, minSpan];
+function niceDomain(values: number[], minSpan: number, step: number, fallback: [number, number]): [number, number] {
+  if (values.length === 0) return fallback;
   const lo = Math.min(...values);
   const hi = Math.max(...values);
   const span = Math.max(minSpan, hi - lo);
   const mid = (lo + hi) / 2;
-  const pad = span * 0.12;
-  return [mid - span / 2 - pad, mid + span / 2 + pad];
+  const pad = span * 0.15;
+  const min = Math.max(0, Math.floor((mid - span / 2 - pad) / step) * step);
+  const max = Math.ceil((mid + span / 2 + pad) / step) * step;
+  return [min, max > min ? max : min + step];
 }
 
-function lineSegments(
-  values: Array<number | null>,
-  toY: (v: number) => number,
-): Array<Array<{ x: number; y: number }>> {
-  const segments: Array<Array<{ x: number; y: number }>> = [];
-  let current: Array<{ x: number; y: number }> = [];
-  values.forEach((v, i) => {
-    if (v == null) {
-      if (current.length > 0) segments.push(current);
-      current = [];
-      return;
-    }
-    current.push({ x: xAt(i, values.length), y: toY(v) });
-  });
-  if (current.length > 0) segments.push(current);
-  return segments;
+function isIsolated(values: Array<number | null>, i: number): boolean {
+  return values[i] != null && values[i - 1] == null && values[i + 1] == null;
 }
 
 function SeriesLine({
   values,
   toY,
   className,
-  width = 2.5,
+  width = 2,
   dashed = false,
 }: {
   values: Array<number | null>;
@@ -192,223 +222,202 @@ function SeriesLine({
   width?: number;
   dashed?: boolean;
 }) {
+  const segments: string[][] = [];
+  let current: string[] = [];
+  values.forEach((v, i) => {
+    if (v == null) {
+      if (current.length > 1) segments.push(current);
+      current = [];
+      return;
+    }
+    current.push(`${xAt(i, values.length).toFixed(1)},${toY(v).toFixed(1)}`);
+  });
+  if (current.length > 1) segments.push(current);
+
   return (
     <g className={className}>
-      {lineSegments(values, toY).map((segment) =>
-        segment.length === 1 ? (
-          <circle
-            key={segment[0].x}
-            cx={segment[0].x}
-            cy={segment[0].y}
-            r={width}
-            fill="currentColor"
-          />
-        ) : (
-          <polyline
-            key={segment[0].x}
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={width}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeDasharray={dashed ? '4 4' : undefined}
-            points={segment.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')}
-          />
-        ),
-      )}
-    </g>
-  );
-}
-
-function GridLines() {
-  const rows = [PLOT_T + 24, (PLOT_T + PLOT_B) / 2, PLOT_B];
-  return (
-    <g className="text-outline-subtle">
-      {rows.map((y) => (
-        <line key={y} x1={0} x2={CHART_W} y1={y} y2={y} stroke="currentColor" strokeWidth={1} />
+      {segments.map((segment) => (
+        <polyline
+          key={segment[0]}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={width}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeDasharray={dashed ? '4 4' : undefined}
+          points={segment.join(' ')}
+        />
       ))}
     </g>
   );
 }
 
-/* ------------------------------------------------------------------ */
-/* Day selection                                                       */
-/* ------------------------------------------------------------------ */
-
-interface DaySelection {
-  index: number;
-  day: WhoopDailyMetric | null;
-  pinned: boolean;
-  hover: (index: number | null) => void;
-  pin: (index: number) => void;
-  step: (delta: number) => void;
-  clear: () => void;
+function AxisTick({ y, label, className = 'text-on-surface-muted' }: { y: number; label: string; className?: string }) {
+  return (
+    <g>
+      <line
+        x1={PLOT_L}
+        x2={PLOT_R}
+        y1={y}
+        y2={y}
+        stroke="currentColor"
+        strokeWidth={1}
+        className="text-outline-subtle"
+      />
+      <text
+        x={PLOT_L - 6}
+        y={y}
+        textAnchor="end"
+        dominantBaseline="middle"
+        fontSize={10}
+        fill="currentColor"
+        className={`font-mono tabular-nums ${className}`}
+      >
+        {label}
+      </text>
+    </g>
+  );
 }
 
-function useDaySelection(days: WhoopDailyMetric[]): DaySelection {
-  const [pinnedDate, setPinnedDate] = useState<string | null>(null);
-  const [hoverDate, setHoverDate] = useState<string | null>(null);
-
-  const pinnedIndex = pinnedDate ? days.findIndex((d) => d.day_date === pinnedDate) : -1;
-  const hoverIndex = hoverDate ? days.findIndex((d) => d.day_date === hoverDate) : -1;
-  const restIndex = pinnedIndex >= 0 ? pinnedIndex : days.length - 1;
-  const index = hoverIndex >= 0 ? hoverIndex : restIndex;
-
-  return {
-    index,
-    day: index >= 0 ? days[index] : null,
-    pinned: pinnedIndex >= 0,
-    hover: (i) => setHoverDate(i == null ? null : (days[i]?.day_date ?? null)),
-    pin: (i) => {
-      const date = days[i]?.day_date;
-      if (!date) return;
-      setPinnedDate((prev) => (prev === date ? null : date));
-    },
-    step: (delta) => {
-      if (days.length === 0) return;
-      const next = Math.min(days.length - 1, Math.max(0, restIndex + delta));
-      setHoverDate(null);
-      setPinnedDate(days[next].day_date);
-    },
-    clear: () => setPinnedDate(null),
-  };
+function AnchorDot({
+  x,
+  y,
+  r,
+  className,
+  label,
+  selected = false,
+}: {
+  x: number;
+  y: number;
+  r: number;
+  className: string;
+  label?: string;
+  selected?: boolean;
+}) {
+  const flip = x > PLOT_R - 56;
+  const labelY = y < PLOT_T + 14 ? y + 14 : y - 9;
+  return (
+    <g className={className}>
+      {selected ? (
+        <circle cx={x} cy={y} r={r + 3} fill="none" stroke="currentColor" strokeWidth={1} opacity={0.5} />
+      ) : null}
+      <circle cx={x} cy={y} r={r} fill="currentColor" />
+      {label ? (
+        <text
+          x={flip ? x - r - 6 : x + r + 6}
+          y={labelY}
+          textAnchor={flip ? 'end' : 'start'}
+          fontSize={11}
+          fill="currentColor"
+          className="font-mono tabular-nums"
+        >
+          {label}
+        </text>
+      ) : null}
+    </g>
+  );
 }
 
-function indexFromPointer(
-  event: MouseEvent<SVGSVGElement> | PointerEvent<SVGSVGElement>,
-  count: number,
-): number {
+function indexFromPointer(event: MouseEvent<SVGSVGElement>, count: number): number {
   const rect = event.currentTarget.getBoundingClientRect();
-  if (rect.width <= 0) return 0;
+  if (rect.width <= 0) return count - 1;
   const x = ((event.clientX - rect.left) / rect.width) * CHART_W;
   const i = Math.floor((x - PLOT_L) / slotWidth(count));
   return Math.min(count - 1, Math.max(0, i));
 }
 
-function InteractiveChart({
-  label,
-  count,
+function CalendarChart({
+  days,
   selection,
+  label,
   children,
-}: {
-  label: string;
-  count: number;
-  selection: DaySelection;
-  children: ReactNode;
-}) {
+}: ChartProps & { label: string; children: ReactNode }) {
+  const count = days.length;
   const slot = slotWidth(count);
-  const cursorX = selection.index >= 0 ? xAt(selection.index, count) : null;
+  const cursorX = xAt(selection.index, count);
+  const mid = Math.floor((count - 1) / 2);
+  const ticks = [0, mid, count - 1];
+
+  const selectAt = (event: MouseEvent<SVGSVGElement>) => {
+    const day = days[indexFromPointer(event, count)];
+    if (day && day.date !== selection.date) selection.select(day.date);
+  };
 
   return (
     <svg
-      viewBox={`0 0 ${CHART_W} ${CHART_H}`}
+      viewBox="0 0 560 190"
       className="block h-auto w-full cursor-crosshair touch-pan-y select-none"
       role="img"
       aria-label={label}
       onPointerMove={(event) => {
-        if (event.pointerType === 'mouse') selection.hover(indexFromPointer(event, count));
+        if (event.pointerType === 'mouse') selectAt(event);
       }}
-      onPointerLeave={() => selection.hover(null)}
-      onClick={(event) => selection.pin(indexFromPointer(event, count))}
+      onClick={selectAt}
     >
-      <GridLines />
-      {cursorX != null ? (
-        <rect
-          x={cursorX - slot / 2}
-          y={PLOT_T - 8}
-          width={slot}
-          height={PLOT_B - PLOT_T + 8}
-          rx={2}
-          fill="currentColor"
-          className="text-on-surface/5"
-        />
-      ) : null}
+      <rect
+        x={cursorX - slot / 2}
+        y={PLOT_T - 8}
+        width={slot}
+        height={PLOT_B - PLOT_T + 8}
+        rx={2}
+        fill="currentColor"
+        className="text-on-surface/5"
+      />
+      <line
+        x1={cursorX}
+        x2={cursorX}
+        y1={PLOT_T - 8}
+        y2={PLOT_B}
+        stroke="currentColor"
+        strokeWidth={1}
+        className="text-outline-subtle"
+      />
       {children}
-      {cursorX != null ? (
-        <line
-          x1={cursorX}
-          x2={cursorX}
-          y1={PLOT_B + 4}
-          y2={PLOT_B + 10}
-          stroke="currentColor"
-          strokeWidth={2}
-          strokeLinecap="round"
-          className="text-on-surface"
-        />
-      ) : null}
+      <g className="font-mono text-on-surface-muted tabular-nums">
+        {ticks.map((i, pos) => (
+          <text
+            key={days[i].date}
+            x={pos === 0 ? PLOT_L : pos === 2 ? PLOT_R : xAt(i, count)}
+            y={184}
+            textAnchor={pos === 0 ? 'start' : pos === 2 ? 'end' : 'middle'}
+            fontSize={10}
+            fill="currentColor"
+          >
+            {formatDateShort(days[i].date)}
+          </text>
+        ))}
+      </g>
     </svg>
   );
 }
 
-function DayReadout({
-  selection,
-  count,
-  chartName,
-  children,
-}: {
-  selection: DaySelection;
-  count: number;
-  chartName: string;
-  children: ReactNode;
-}) {
-  const { day } = selection;
-  if (!day) return null;
-  const stepClass =
-    'inline-flex h-7 w-7 items-center justify-center rounded-lg border border-outline-subtle text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-40';
-
+function Legend({ children }: { children: ReactNode }) {
   return (
-    <div className="flex min-h-[44px] items-center justify-between gap-3 rounded-lg border border-outline-subtle bg-surface px-3 py-2">
-      <div
-        className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5 font-mono text-[12px] leading-4 tabular-nums"
-        aria-live={selection.pinned ? 'polite' : 'off'}
-      >
-        <span className="text-on-surface">{formatDateShort(day.day_date)}</span>
-        {children}
-      </div>
-      <div className="flex shrink-0 items-center gap-1">
-        {selection.pinned ? (
-          <button
-            type="button"
-            onClick={selection.clear}
-            className="rounded-lg px-2 py-1 text-[11px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface"
-          >
-            Latest
-          </button>
-        ) : null}
-        <button
-          type="button"
-          onClick={() => selection.step(-1)}
-          disabled={selection.index <= 0}
-          aria-label={`Previous day in ${chartName}`}
-          className={stepClass}
-        >
-          <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          onClick={() => selection.step(1)}
-          disabled={selection.index >= count - 1}
-          aria-label={`Next day in ${chartName}`}
-          className={stepClass}
-        >
-          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
-      </div>
-    </div>
+    <ul className="flex flex-wrap items-center gap-x-4 gap-y-1 font-body text-[11px] leading-4 text-on-surface-muted">
+      {children}
+    </ul>
   );
 }
 
-function EmptyChart({ message, n }: { message: string; n: number }) {
+function LegendItem({ swatch, children }: { swatch: ReactNode; children: ReactNode }) {
   return (
-    <div className="flex min-h-[190px] flex-1 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-outline-subtle bg-surface px-6 py-8 text-center">
-      <p className="max-w-xs font-body text-[14px] leading-5 text-on-surface-variant">{message}</p>
-      <p className={`${METRIC_SM} text-on-surface-muted`}>{sampleLabel(n)}</p>
-    </div>
+    <li className="inline-flex items-center gap-1.5">
+      {swatch}
+      {children}
+    </li>
   );
 }
 
-function SampleCount({ n }: { n: number }) {
-  return <span className={`${METRIC_SM} text-on-surface-muted`}>{sampleLabel(n)}</span>;
+function Swatch({ className }: { className: string }) {
+  return <span className={`h-2 w-2 rounded-[2px] ${className}`} aria-hidden="true" />;
+}
+
+function ChartNote({ children }: { children: ReactNode }) {
+  return <p className="font-body text-[12px] leading-4 text-on-surface-muted">{children}</p>;
+}
+
+function windowLabel(days: CalendarDay[]): string {
+  return `${formatDateShort(days[0].date)} to ${formatDateShort(days[days.length - 1].date)}`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -416,66 +425,51 @@ function SampleCount({ n }: { n: number }) {
 /* ------------------------------------------------------------------ */
 
 export default function ChartsPage() {
-  const { data, loading, error, range, setRange, refresh } = useOS();
-
-  const todayMetric = data
-    ? (data.historyMetrics.find((m) => m.day_date === data.todayDate) ??
-      (data.latestMetrics?.day_date === data.todayDate ? data.latestMetrics : null))
-    : null;
-  const todayRecovery = num(todayMetric?.recovery_score);
-  const windowRange = data?.insights.range ?? range;
-  const switching = data != null && data.range !== range;
+  const { data, insights, loading, error, range, setRange, refresh } = useOS();
+  const early = data != null && data.allHistoryMetrics.length < EARLY_HISTORY_DAYS;
 
   return (
     <AppShell>
       <header className="flex flex-wrap items-baseline justify-between gap-4 border-b border-outline-subtle pb-4">
         <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-          <h1 className="font-headline text-[28px] leading-[34px] text-on-surface">
-            Analytics Matrix
-          </h1>
+          <h1 className="font-headline text-[28px] leading-[34px] text-on-surface">Charts</h1>
           <p className={`${METRIC_SM} text-on-surface-variant`} aria-live="polite">
-            {data
-              ? `${windowRange}-Day Window · ${data.insights.syncedDaysInRange} synced ${
-                  data.insights.syncedDaysInRange === 1 ? 'day' : 'days'
-                }`
-              : `${range}-Day Window`}
-            {switching ? ` · Loading ${range}D…` : ''}
+            {range}-Day Window
+            {insights
+              ? ` · ${insights.syncedDaysInRange} synced ${plural(insights.syncedDaysInRange, 'day', 'days')}`
+              : ''}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 self-center">
-          <div
-            role="group"
-            aria-label="Analysis window"
-            className="inline-flex items-center gap-1 rounded-full border border-outline bg-surface p-1"
-          >
-            {RANGES.map((r) => {
-              const active = r === range;
-              return (
-                <button
-                  key={r}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setRange(r)}
-                  className={`rounded-full px-3 py-1 font-mono text-[12px] leading-4 tabular-nums transition-colors duration-100 ${
-                    active
-                      ? 'bg-primary text-on-primary'
+        <div
+          role="group"
+          aria-label="Analysis window"
+          className="inline-flex items-center gap-1 self-center rounded-full border border-outline bg-surface p-1"
+        >
+          {RANGES.map((r) => {
+            const active = r === range;
+            const dimmed = early && r !== 14;
+            return (
+              <button
+                key={r}
+                type="button"
+                aria-pressed={active}
+                title={dimmed ? EARLY_RANGE_HINT : undefined}
+                onClick={() => setRange(r)}
+                className={`rounded-full px-3 py-1 font-mono text-[12px] leading-4 tabular-nums transition-colors duration-100 ${
+                  active
+                    ? dimmed
+                      ? 'bg-surface-container-highest text-on-surface'
+                      : 'bg-primary text-on-primary'
+                    : dimmed
+                      ? 'text-on-surface-muted opacity-50 hover:opacity-90'
                       : 'text-on-surface-muted hover:text-on-surface'
-                  }`}
-                >
-                  {r}D
-                </button>
-              );
-            })}
-          </div>
-          {data ? (
-            <span
-              className={`inline-flex items-center rounded-full border border-outline-subtle bg-surface px-3 py-1.5 font-mono text-[12px] leading-4 tabular-nums ${getRecoveryColorClass(todayRecovery)}`}
-              title="Today's WHOOP recovery"
-            >
-              {todayRecovery != null ? `${Math.round(todayRecovery)}% Today` : 'Today —'}
-            </span>
-          ) : null}
+                }`}
+              >
+                {r}D
+              </button>
+            );
+          })}
         </div>
       </header>
 
@@ -487,7 +481,7 @@ export default function ChartsPage() {
           <span>{error}</span>
           <button
             type="button"
-            onClick={() => void refresh({ autoSync: false })}
+            onClick={() => void refresh()}
             className="rounded-lg border border-outline px-3 py-1.5 text-[13px] text-on-surface transition-colors duration-100 hover:bg-surface-container-low"
           >
             Retry
@@ -495,17 +489,14 @@ export default function ChartsPage() {
         </div>
       ) : null}
 
-      {data ? (
-        <ChartsContent data={data} />
+      {data && insights ? (
+        <ChartsContent data={data} insights={insights} range={range} />
       ) : loading ? (
         <div role="status" className="mt-6">
-          <span className="sr-only">Loading analytics</span>
-          <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-2" aria-hidden="true">
+          <span className="sr-only">Loading charts</span>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch" aria-hidden="true">
             {[0, 1, 2, 3].map((i) => (
-              <div
-                key={i}
-                className="h-[340px] animate-pulse rounded-2xl border border-outline-subtle bg-surface-container-low"
-              />
+              <div key={i} className={`${PANEL} h-[340px] animate-pulse`} />
             ))}
           </div>
         </div>
@@ -514,43 +505,256 @@ export default function ChartsPage() {
   );
 }
 
-function ChartsContent({ data }: { data: OSPayload }) {
+function ChartsContent({
+  data,
+  insights,
+  range,
+}: {
+  data: OSPayload;
+  insights: PersonalInsights;
+  range: OSRange;
+}) {
+  const { allHistoryMetrics, todayDate } = data;
   const days = useMemo(
-    () => [...data.historyMetrics].sort((a, b) => a.day_date.localeCompare(b.day_date)),
-    [data.historyMetrics],
+    () => buildCalendar(allHistoryMetrics, todayDate, range),
+    [allHistoryMetrics, todayDate, range],
   );
-  const { insights } = data;
+  const syncedDates = useMemo(() => days.filter((d) => d.metric != null).map((d) => d.date), [days]);
+
+  const [chosenDate, setChosenDate] = useState<string | null>(null);
+  const defaultDate = syncedDates[syncedDates.length - 1] ?? todayDate;
+  const chosenIndex = chosenDate ? days.findIndex((d) => d.date === chosenDate) : -1;
+  const selectedDate = chosenIndex >= 0 && chosenDate ? chosenDate : defaultDate;
+  const selectedIndex = chosenIndex >= 0 ? chosenIndex : days.findIndex((d) => d.date === selectedDate);
+  const selection: DaySelection = { date: selectedDate, index: selectedIndex, select: setChosenDate };
 
   return (
-    <>
-      <div className="mt-6 grid grid-cols-1 items-stretch gap-6 lg:grid-cols-2">
-        <RecoveryCard days={days} acwr={insights.acwr} />
-        <HrvCard days={days} insights={insights} />
-        <SleepCard days={days} insights={insights} />
-        <RecordsCard data={data} />
+    <div className="mt-6 flex flex-col gap-6">
+      <VitalsStrip data={data} />
+      {insights.calibration.isBaselineReady ? null : <CalibrationBar calibration={insights.calibration} />}
+      <SelectedDayBar
+        data={data}
+        day={days[selectedIndex]}
+        selectedDate={selectedDate}
+        syncedDates={syncedDates}
+        onSelect={setChosenDate}
+      />
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+        <RecoveryCard days={days} selection={selection} strainLoad={insights.strainLoad} />
+        <HrvCard days={days} selection={selection} insights={insights} />
+        <SleepCard days={days} selection={selection} insights={insights} timezone={data.timezone} />
+        <HydrationRecordsCard data={data} selection={selection} />
       </div>
 
-      <section aria-labelledby="personal-intelligence" className="mt-8 flex flex-col gap-6">
-        <div className="flex flex-col gap-1">
-          <h2
-            id="personal-intelligence"
-            className="font-headline text-[24px] leading-[30px] text-on-surface"
-          >
-            Personal Intelligence
-          </h2>
-          <p className="font-body text-[14px] leading-5 text-on-surface-muted">
-            Computed strictly from synced WHOOP history, journal entries, hydration, and study logs
-          </p>
-        </div>
+      <PersonalIntelligence insights={insights} />
+    </div>
+  );
+}
 
-        <WorkoutTimingPanel timing={insights.workoutTiming} />
+/* ------------------------------------------------------------------ */
+/* Physiological snapshot                                              */
+/* ------------------------------------------------------------------ */
 
-        <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-2">
-          <SleepStudyPanel study={insights.sleepToStudy} />
-          <HydrationPanel hydration={insights.hydrationImpact} baselines={insights.baselines} />
-        </div>
-      </section>
-    </>
+function VitalsStrip({ data }: { data: OSPayload }) {
+  const primary = data.currentVitals.primary;
+  if (!primary) return null;
+
+  const recovery = num(primary.recovery_score);
+  const candidates: Array<{ label: string; value: number | null; text: (v: number) => string; tone: string }> = [
+    { label: 'Recovery', value: recovery, text: (v) => fmt(v, 0, '%'), tone: getRecoveryColorClass(recovery) },
+    { label: 'HRV', value: num(primary.hrv_rmssd_milli), text: (v) => fmt(v, 0, ' ms'), tone: 'text-on-surface' },
+    {
+      label: 'Resting HR',
+      value: num(primary.resting_heart_rate),
+      text: (v) => fmt(v, 0, ' bpm'),
+      tone: 'text-on-surface-variant',
+    },
+    { label: 'SpO₂', value: num(primary.spo2_percentage), text: (v) => fmt(v, 1, '%'), tone: 'text-on-surface' },
+    { label: 'Skin Temp', value: num(primary.skin_temp_celsius), text: (v) => fmt(v, 1, '°C'), tone: 'text-on-surface' },
+    {
+      label: 'Resp. Rate',
+      value: num(primary.respiratory_rate),
+      text: (v) => fmt(v, 1, ' rpm'),
+      tone: 'text-on-surface',
+    },
+  ];
+  const metrics = candidates.filter(
+    (m): m is (typeof candidates)[number] & { value: number } => m.value != null,
+  );
+  if (metrics.length === 0) return null;
+
+  return (
+    <section
+      aria-label="Latest physiological snapshot"
+      className={`${PANEL} flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-5 py-4`}
+    >
+      <dl className="flex flex-1 flex-wrap items-start gap-x-8 gap-y-3">
+        {metrics.map((m) => (
+          <div key={m.label} className="flex flex-col gap-1">
+            <dt className={LABEL}>{m.label}</dt>
+            <dd className="flex items-center gap-2">
+              <span className={`${METRIC_LG} ${m.tone}`}>{m.text(m.value)}</span>
+              {m.label === 'Recovery' && primary.user_calibrating === true ? (
+                <span className={BADGE}>Calibrating</span>
+              ) : null}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      {primary.day_date !== data.todayDate ? (
+        <span className={`${METRIC_SM} text-on-surface-muted`}>
+          Cycle · {formatDateRelative(primary.day_date, data.todayDate)}
+        </span>
+      ) : null}
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Calibration progress                                                */
+/* ------------------------------------------------------------------ */
+
+function CalibrationBar({ calibration }: { calibration: CalibrationProgress }) {
+  const { priorBaselineDays, baselineTargetDays, provisionalTargetDays } = calibration;
+  const filled = Math.min(priorBaselineDays, baselineTargetDays);
+
+  return (
+    <section aria-label="Baseline calibration" className={`${PANEL} flex flex-col gap-3 px-5 py-4`}>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="font-body text-[13px] font-medium text-on-surface">Baseline calibration</h2>
+        <span className={`${METRIC_SM} text-on-surface-variant`}>
+          {priorBaselineDays} / {baselineTargetDays} prior days
+        </span>
+      </div>
+      <div
+        role="progressbar"
+        aria-label="Prior days collected toward full baselines"
+        aria-valuemin={0}
+        aria-valuemax={baselineTargetDays}
+        aria-valuenow={filled}
+        className="flex gap-1"
+      >
+        {Array.from({ length: baselineTargetDays }, (_, i) => (
+          <span
+            key={i}
+            className={`h-1.5 flex-1 rounded-full ${i < filled ? 'bg-on-surface' : 'bg-surface-container-highest'} ${
+              i === provisionalTargetDays - 1 ? 'mr-1.5' : ''
+            }`}
+          />
+        ))}
+      </div>
+      <p className="flex flex-wrap gap-x-2 gap-y-1 font-body text-[12px] leading-4 text-on-surface-muted">
+        <span className={priorBaselineDays >= provisionalTargetDays ? 'text-on-surface' : undefined}>
+          7 prior days → Provisional baselines
+        </span>
+        <span aria-hidden="true">·</span>
+        <span>14 prior days → Full 30-day rolling baselines &amp; Strain Load</span>
+      </p>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Shared selected-day readout                                         */
+/* ------------------------------------------------------------------ */
+
+function Readout({ label, value, tone = 'text-on-surface' }: { label: string; value: string; tone?: string }) {
+  return (
+    <div className="flex shrink-0 items-baseline gap-1.5">
+      <dt className="text-on-surface-muted">{label}</dt>
+      <dd className={tone}>{value}</dd>
+    </div>
+  );
+}
+
+function SelectedDayBar({
+  data,
+  day,
+  selectedDate,
+  syncedDates,
+  onSelect,
+}: {
+  data: OSPayload;
+  day: CalendarDay;
+  selectedDate: string;
+  syncedDates: string[];
+  onSelect: (date: string) => void;
+}) {
+  const m = day.metric;
+  const recovery = num(m?.recovery_score);
+  const hrv = num(m?.hrv_rmssd_milli);
+  const rhr = num(m?.resting_heart_rate);
+  const sleep = num(m?.sleep_duration_min);
+  const strain = num(m?.strain);
+  const { byDay, goalBottles, bottleSizeMl } = data.hydration;
+  const waterMl = byDay[selectedDate] ?? 0;
+  const showWater = waterMl > 0 || selectedDate === data.todayDate;
+
+  const prevDate = [...syncedDates].reverse().find((d) => d < selectedDate) ?? null;
+  const nextDate = syncedDates.find((d) => d > selectedDate) ?? null;
+  const stepClass =
+    'inline-flex h-8 w-8 items-center justify-center rounded-lg border border-outline-subtle text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:cursor-not-allowed disabled:opacity-35';
+
+  return (
+    <section
+      aria-label="Selected day"
+      className="flex flex-wrap items-center gap-x-5 gap-y-3 rounded-2xl border border-outline-subtle bg-surface px-4 py-3"
+    >
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => prevDate && onSelect(prevDate)}
+          disabled={!prevDate}
+          aria-label="Previous synced day"
+          className={stepClass}
+        >
+          <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+        </button>
+        <time
+          dateTime={selectedDate}
+          className="min-w-[8.5rem] text-center font-body text-[14px] font-medium text-on-surface"
+        >
+          {formatDateLong(selectedDate)}
+        </time>
+        <button
+          type="button"
+          onClick={() => nextDate && onSelect(nextDate)}
+          disabled={!nextDate}
+          aria-label="Next synced day"
+          className={stepClass}
+        >
+          <ChevronRight className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </div>
+
+      <dl
+        className={`${METRIC_SM} flex min-w-0 grow basis-full items-baseline gap-x-4 overflow-x-auto whitespace-nowrap md:basis-0`}
+      >
+        {m == null ? <Readout label="WHOOP" value="Not synced" tone="text-on-surface-muted" /> : null}
+        {m != null && recovery == null && hrv == null && rhr == null && sleep == null && strain == null ? (
+          <Readout label="WHOOP" value="Pending score" tone="text-on-surface-muted" />
+        ) : null}
+        {recovery != null ? (
+          <Readout label="Rec" value={fmt(recovery, 0, '%')} tone={getRecoveryColorClass(recovery)} />
+        ) : null}
+        {hrv != null ? <Readout label="HRV" value={fmt(hrv, 0, ' ms')} /> : null}
+        {rhr != null ? <Readout label="RHR" value={fmt(rhr, 0, ' bpm')} tone="text-on-surface-variant" /> : null}
+        {sleep != null ? <Readout label="Sleep" value={formatMinutes(sleep)} tone="text-sleep-indigo" /> : null}
+        {strain != null ? <Readout label="Strain" value={fmt(strain, 1)} tone="text-on-surface-variant" /> : null}
+        {showWater ? (
+          <Readout
+            label="Water"
+            value={formatBottlesLabel(waterMl, goalBottles, bottleSizeMl)}
+            tone="text-water-cyan"
+          />
+        ) : null}
+      </dl>
+
+      <Link href={`/journal?date=${selectedDate}`} className={TEXT_LINK}>
+        Open in Journal →
+      </Link>
+    </section>
   );
 }
 
@@ -558,119 +762,124 @@ function ChartsContent({ data }: { data: OSPayload }) {
 /* Card 1 — Recovery & Strain                                          */
 /* ------------------------------------------------------------------ */
 
-const ACWR_TONE: Record<ACWRMetrics['status'], string> = {
-  undertraining: 'text-on-surface-variant',
-  optimal: 'text-recovery-green',
-  caution: 'text-recovery-amber',
-  overreaching: 'text-recovery-red',
-  insufficient: 'text-on-surface-muted',
-};
+function StrainLoadChip({ strainLoad }: { strainLoad: StrainLoadSummary }) {
+  if (strainLoad.state === 'locked') {
+    return (
+      <span className={`${CHIP} text-on-surface-muted`} title={strainLoad.label}>
+        <span className="font-body">Strain Load</span>
+        Calibrating ({strainLoad.days28d}/14d)
+      </span>
+    );
+  }
+  const recent = strainLoad.avg7d != null ? fmt(strainLoad.avg7d, 1) : `${strainLoad.days7d}/3d`;
+  return (
+    <span className={`${CHIP} text-on-surface-variant`} title={strainLoad.label}>
+      <span className="font-body text-on-surface-muted">Strain Load</span>
+      7d {recent} · 28d {fmt(strainLoad.avg28d, 1)}
+    </span>
+  );
+}
 
-function RecoveryCard({ days, acwr }: { days: WhoopDailyMetric[]; acwr: ACWRMetrics }) {
-  const selection = useDaySelection(days);
-  const recoveries = days.map((d) => num(d.recovery_score));
-  const strains = days.map((d) => num(d.strain));
-  const avgRecovery = average(recoveries);
-  const avgStrain = average(strains);
+function RecoveryCard({ days, selection, strainLoad }: ChartProps & { strainLoad: StrainLoadSummary }) {
   const count = days.length;
+  const recoveries = series(days, (m) => m.recovery_score);
+  const strains = series(days, (m) => m.strain);
+  const scored = present(recoveries);
+  const avgRecovery = average(scored);
   const width = barWidth(count);
+  const r = dotRadius(count);
   const recoveryY = (v: number) => scaleY(v, 0, 100);
   const strainY = (v: number) => scaleY(v, 0, 21);
-
-  const active = selection.day;
-  const activeRecovery = num(active?.recovery_score);
-  const activeStrain = num(active?.strain);
-  const mid = days[Math.floor((count - 1) / 2)];
+  const sparse = scored.length <= 3;
 
   return (
     <section aria-labelledby="matrix-recovery" className={CARD}>
-      <div className="flex flex-col gap-3">
-        <header className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-          <div className="flex flex-col gap-0.5">
-            <h2 id="matrix-recovery" className={CARD_TITLE}>
-              Recovery &amp; Strain
-            </h2>
-            <SampleCount n={avgRecovery.n} />
-          </div>
-          <div className="flex items-baseline gap-4">
-            <span className={`${METRIC_LG} ${getRecoveryColorClass(avgRecovery.value)}`}>
-              <span className="sr-only">Average recovery </span>
-              {fmt(avgRecovery.value, 0, '%')}
+      <header className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+          <h2 id="matrix-recovery" className={CARD_TITLE}>
+            Recovery &amp; Strain
+          </h2>
+          {avgRecovery != null ? (
+            <span className="inline-flex items-baseline gap-2">
+              <span className={LABEL}>{scored.length === 1 ? 'Recovery' : 'Avg'}</span>
+              <span className={`${METRIC_LG} ${getRecoveryColorClass(avgRecovery)}`}>
+                {fmt(avgRecovery, 0, '%')}
+              </span>
             </span>
-            <span className={`${METRIC_SM} text-on-surface-variant`}>
-              <span className="sr-only">Average </span>
-              {fmt(avgStrain.value, 1)} Strain
-            </span>
-          </div>
-        </header>
-
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-lg border border-outline-subtle bg-surface px-3 py-2">
-          <span className="font-body text-[12px] text-on-surface-muted">Acute:Chronic Load</span>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[12px] leading-4 tabular-nums">
-            <span className="text-on-surface-variant">
-              7d {fmt(acwr.acute7d, 1)} / 28d {fmt(acwr.chronic28d, 1)}
-            </span>
-            <span className={ACWR_TONE[acwr.status]}>
-              {acwr.ratio != null ? `${acwr.ratio.toFixed(2)} · ${acwr.label}` : acwr.label}
-            </span>
-          </div>
+          ) : null}
         </div>
+        <div>
+          <StrainLoadChip strainLoad={strainLoad} />
+        </div>
+      </header>
+
+      <div className="flex flex-col gap-2">
+        <CalendarChart
+          days={days}
+          selection={selection}
+          label={`Recovery and Strain from ${windowLabel(days)}. ${scored.length} scored ${plural(scored.length, 'day', 'days')}${
+            avgRecovery != null ? `, average recovery ${fmt(avgRecovery, 0, '%')}` : ''
+          }.`}
+        >
+          {[100, 50, 0].map((tick) => (
+            <AxisTick key={tick} y={recoveryY(tick)} label={`${tick}%`} />
+          ))}
+          <g className="text-surface-container-high">
+            {strains.map((s, i) => {
+              if (s == null) return null;
+              const y = strainY(s);
+              return (
+                <rect
+                  key={days[i].date}
+                  x={xAt(i, count) - width / 2}
+                  y={y}
+                  width={width}
+                  height={Math.max(0, PLOT_B - y)}
+                  rx={Math.min(2, width / 2)}
+                  fill="currentColor"
+                />
+              );
+            })}
+          </g>
+          <SeriesLine values={recoveries} toY={recoveryY} className="text-on-surface-muted/60" width={1.5} />
+          {recoveries.map((v, i) => {
+            if (v == null) return null;
+            const selected = i === selection.index;
+            const isolated = isIsolated(recoveries, i);
+            const labeled = selected || (sparse && isolated);
+            return (
+              <AnchorDot
+                key={days[i].date}
+                x={xAt(i, count)}
+                y={recoveryY(v)}
+                r={selected || isolated ? Math.max(r, 4) : r}
+                className={getRecoveryColorClass(v)}
+                selected={selected}
+                label={labeled ? fmt(v, 0, '%') : undefined}
+              />
+            );
+          })}
+        </CalendarChart>
+        {scored.length === 0 ? <ChartNote>Recovery readings appear here once a WHOOP cycle is scored.</ChartNote> : null}
       </div>
 
-      {count < 2 ? (
-        <EmptyChart
-          message="Sync at least 2 days of WHOOP cycles to chart Recovery & Strain"
-          n={count}
-        />
-      ) : (
-        <div className="flex flex-col gap-3">
-          <DayReadout selection={selection} count={count} chartName="Recovery and Strain chart">
-            <span className={getRecoveryColorClass(activeRecovery)}>
-              Recovery {fmt(activeRecovery, 0, '%')}
-            </span>
-            <span className="text-on-surface-variant">Strain {fmt(activeStrain, 1)}</span>
-          </DayReadout>
-          <InteractiveChart
-            count={count}
-            selection={selection}
-            label={`Recovery and Strain from ${formatDateShort(days[0].day_date)} to ${formatDateShort(days[count - 1].day_date)} across ${count} synced days. Average recovery ${fmt(avgRecovery.value, 0, '%')}, average strain ${fmt(avgStrain.value, 1)}.`}
+      <footer>
+        <Legend>
+          <LegendItem
+            swatch={
+              <span className="inline-flex gap-0.5" aria-hidden="true">
+                <span className="h-2 w-2 rounded-full bg-recovery-green" />
+                <span className="h-2 w-2 rounded-full bg-recovery-amber" />
+                <span className="h-2 w-2 rounded-full bg-recovery-red" />
+              </span>
+            }
           >
-            <g className="text-surface-container-high">
-              {strains.map((s, i) => {
-                if (s == null) return null;
-                const y = strainY(s);
-                return (
-                  <rect
-                    key={days[i].day_date}
-                    x={xAt(i, count) - width / 2}
-                    y={y}
-                    width={width}
-                    height={Math.max(0, PLOT_B - y)}
-                    rx={Math.min(2, width / 2)}
-                    fill="currentColor"
-                    className={i === selection.index ? 'text-surface-container-highest' : undefined}
-                  />
-                );
-              })}
-            </g>
-            <SeriesLine values={recoveries} toY={recoveryY} className="text-recovery-green" />
-            {activeRecovery != null ? (
-              <circle
-                cx={xAt(selection.index, count)}
-                cy={recoveryY(activeRecovery)}
-                r={4.5}
-                fill="currentColor"
-                className="text-recovery-green"
-              />
-            ) : null}
-          </InteractiveChart>
-        </div>
-      )}
-
-      <footer className={FOOTER}>
-        <span>{count > 0 ? formatDateShort(days[0].day_date) : '—'}</span>
-        {count > 2 ? <span>{formatDateShort(mid.day_date)}</span> : null}
-        <span>{count > 1 ? formatDateShort(days[count - 1].day_date) : '—'}</span>
+            Recovery
+          </LegendItem>
+          <LegendItem swatch={<Swatch className="bg-surface-container-high ring-1 ring-outline-subtle" />}>
+            Strain (0–21)
+          </LegendItem>
+        </Legend>
       </footer>
     </section>
   );
@@ -680,137 +889,164 @@ function RecoveryCard({ days, acwr }: { days: WhoopDailyMetric[]; acwr: ACWRMetr
 /* Card 2 — HRV & Resting HR                                           */
 /* ------------------------------------------------------------------ */
 
-function HrvCard({ days, insights }: { days: WhoopDailyMetric[]; insights: PersonalInsights }) {
-  const selection = useDaySelection(days);
+const HRV_TOP = PLOT_T;
+const HRV_BOTTOM = 92;
+const RHR_TOP = 116;
+const RHR_BOTTOM = PLOT_B;
+
+function HeaderMetric({
+  label,
+  value,
+  tone,
+  delta,
+}: {
+  label: string;
+  value: string;
+  tone: string;
+  delta: string | null;
+}) {
+  return (
+    <div className="flex flex-col items-end gap-0.5">
+      <span className={`${METRIC_LG} ${tone}`}>
+        <span className="sr-only">{label} </span>
+        {value}
+      </span>
+      {delta ? <span className={`${METRIC_SM} text-on-surface-muted`}>{delta}</span> : null}
+    </div>
+  );
+}
+
+function HrvCard({ days, selection, insights }: ChartProps & { insights: PersonalInsights }) {
+  const count = days.length;
   const { hrv: hrvBase, rhr: rhrBase } = insights.baselines;
-  const hrvs = days.map((d) => num(d.hrv_rmssd_milli));
-  const rhrs = days.map((d) => num(d.resting_heart_rate));
+  const hrvs = series(days, (m) => m.hrv_rmssd_milli);
+  const rhrs = series(days, (m) => m.resting_heart_rate);
   const hrvValues = present(hrvs);
   const rhrValues = present(rhrs);
-  const hrvLatest = resolveLatest(hrvBase, days, (d) => num(d.hrv_rmssd_milli));
-  const rhrLatest = resolveLatest(rhrBase, days, (d) => num(d.resting_heart_rate));
-  const count = days.length;
-  const charted = Math.max(hrvValues.length, rhrValues.length);
+  const latestHrv = hrvBase.latest ?? latestOf(hrvs);
+  const latestRhr = rhrBase.latest ?? latestOf(rhrs);
+  const baseline = hrvBase.baseline30d;
 
-  const [hrvLo, hrvHi] = domain(
-    hrvBase.baseline30d != null ? [...hrvValues, hrvBase.baseline30d] : hrvValues,
-    12,
-  );
-  const [rhrLo, rhrHi] = domain(rhrValues, 6);
-  const hrvY = (v: number) => scaleY(v, hrvLo, hrvHi, PLOT_T, 104);
-  const rhrY = (v: number) => scaleY(v, rhrLo, rhrHi, 118, PLOT_B - 4);
+  const [hrvLo, hrvHi] = niceDomain(baseline != null ? [...hrvValues, baseline] : hrvValues, 12, 5, [40, 120]);
+  const [rhrLo, rhrHi] = niceDomain(rhrValues, 6, 2, [40, 70]);
+  const hrvY = (v: number) => scaleY(v, hrvLo, hrvHi, HRV_TOP, HRV_BOTTOM);
+  const rhrY = (v: number) => scaleY(v, rhrLo, rhrHi, RHR_TOP, RHR_BOTTOM);
+  const r = dotRadius(count);
 
-  const activeHrv = num(selection.day?.hrv_rmssd_milli);
-  const activeRhr = num(selection.day?.resting_heart_rate);
-  const activeDelta =
-    activeHrv != null && hrvBase.baseline30d != null ? activeHrv - hrvBase.baseline30d : null;
+  const dots = (
+    values: Array<number | null>,
+    toY: (v: number) => number,
+    tone: string,
+    unit: string,
+    total: number,
+  ) =>
+    values.map((v, i) => {
+      if (v == null) return null;
+      const selected = i === selection.index;
+      const isolated = isIsolated(values, i);
+      if (!selected && !isolated && count > 30) return null;
+      return (
+        <AnchorDot
+          key={days[i].date}
+          x={xAt(i, count)}
+          y={toY(v)}
+          r={selected || isolated ? Math.max(r, 3.5) : Math.max(1.5, r - 1)}
+          className={tone}
+          selected={selected}
+          label={selected || (total <= 3 && isolated) ? fmt(v, 0, unit) : undefined}
+        />
+      );
+    });
 
   return (
     <section aria-labelledby="matrix-hrv" className={CARD}>
       <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-        <div className="flex flex-col gap-0.5">
-          <h2 id="matrix-hrv" className={CARD_TITLE}>
-            HRV &amp; Resting HR
-          </h2>
-          <SampleCount n={hrvValues.length} />
-        </div>
+        <h2 id="matrix-hrv" className={CARD_TITLE}>
+          HRV &amp; Resting HR
+        </h2>
         <div className="flex items-start gap-5">
-          <div className="flex flex-col items-end gap-0.5">
-            <span className={`${METRIC_LG} text-on-surface`}>
-              <span className="sr-only">Latest HRV </span>
-              {fmt(hrvLatest.latest, 0, ' ms')}
-            </span>
-            <span className={`${METRIC_SM} text-on-surface-muted`}>
-              {hrvLatest.delta != null ? `${signed(hrvLatest.delta, 1, ' ms')} vs 30d` : 'No 30d baseline'}
-            </span>
-          </div>
-          <div className="flex flex-col items-end gap-0.5">
-            <span className={`${METRIC_LG} text-recovery-amber`}>
-              <span className="sr-only">Latest resting heart rate </span>
-              {fmt(rhrLatest.latest, 0, ' bpm')}
-            </span>
-            <span className={`${METRIC_SM} text-on-surface-muted`}>
-              {rhrLatest.delta != null ? `${signed(rhrLatest.delta, 1, ' bpm')} vs 30d` : 'No 30d baseline'}
-            </span>
-          </div>
+          {latestHrv != null ? (
+            <HeaderMetric
+              label="Latest HRV"
+              value={fmt(latestHrv, 0, ' ms')}
+              tone="text-on-surface"
+              delta={baselineDelta(hrvBase, ' ms')}
+            />
+          ) : null}
+          {latestRhr != null ? (
+            <HeaderMetric
+              label="Latest resting heart rate"
+              value={fmt(latestRhr, 0, ' bpm')}
+              tone="text-on-surface-variant"
+              delta={baselineDelta(rhrBase, ' bpm')}
+            />
+          ) : null}
         </div>
       </header>
 
-      {charted < 2 ? (
-        <EmptyChart
-          message="Sync at least 2 days of WHOOP recovery data to chart HRV & Resting HR"
-          n={charted}
-        />
-      ) : (
-        <div className="flex flex-col gap-3">
-          <DayReadout selection={selection} count={count} chartName="HRV and Resting HR chart">
-            <span className="text-on-surface">HRV {fmt(activeHrv, 1, ' ms')}</span>
-            {activeDelta != null ? (
-              <span className="text-on-surface-muted">{signed(activeDelta, 1)} vs 30d</span>
-            ) : null}
-            <span className="text-recovery-amber">RHR {fmt(activeRhr, 0, ' bpm')}</span>
-          </DayReadout>
-          <InteractiveChart
-            count={count}
-            selection={selection}
-            label={`HRV and resting heart rate across ${charted} synced days. Latest HRV ${fmt(hrvLatest.latest, 0, ' ms')} against a 30-day baseline of ${fmt(hrvBase.baseline30d, 1, ' ms')}. Latest resting heart rate ${fmt(rhrLatest.latest, 0, ' bpm')}.`}
+      <div className="flex flex-col gap-2">
+        <CalendarChart
+          days={days}
+          selection={selection}
+          label={`HRV and resting heart rate from ${windowLabel(days)}. ${hrvValues.length} HRV ${plural(hrvValues.length, 'reading', 'readings')}${
+            latestHrv != null ? `, latest ${fmt(latestHrv, 0, ' ms')}` : ''
+          }${latestRhr != null ? `. Latest resting heart rate ${fmt(latestRhr, 0, ' bpm')}` : ''}.`}
+        >
+          <AxisTick y={HRV_TOP} label={String(hrvHi)} className="text-on-surface" />
+          <AxisTick y={HRV_BOTTOM} label={String(hrvLo)} className="text-on-surface" />
+          <AxisTick y={RHR_TOP} label={String(rhrHi)} className="text-on-surface-variant" />
+          <AxisTick y={RHR_BOTTOM} label={String(rhrLo)} className="text-on-surface-variant" />
+          {baseline != null ? (
+            <line
+              x1={PLOT_L}
+              x2={PLOT_R}
+              y1={hrvY(baseline)}
+              y2={hrvY(baseline)}
+              stroke="currentColor"
+              strokeWidth={1.25}
+              strokeDasharray="1 4"
+              strokeLinecap="round"
+              className="text-on-surface-muted"
+            />
+          ) : null}
+          <SeriesLine values={rhrs} toY={rhrY} className="text-on-surface-variant" width={1.75} dashed />
+          <SeriesLine values={hrvs} toY={hrvY} className="text-on-surface" />
+          {dots(rhrs, rhrY, 'text-on-surface-variant', ' bpm', rhrValues.length)}
+          {dots(hrvs, hrvY, 'text-on-surface', ' ms', hrvValues.length)}
+        </CalendarChart>
+        <Legend>
+          <LegendItem swatch={<span className="h-0.5 w-3 bg-on-surface" aria-hidden="true" />}>
+            HRV (ms)
+          </LegendItem>
+          <LegendItem
+            swatch={<span className="w-3 border-t-2 border-dashed border-on-surface-variant" aria-hidden="true" />}
           >
-            {hrvBase.baseline30d != null ? (
-              <line
-                x1={PLOT_L}
-                x2={PLOT_R}
-                y1={hrvY(hrvBase.baseline30d)}
-                y2={hrvY(hrvBase.baseline30d)}
-                stroke="currentColor"
-                strokeWidth={1}
-                strokeDasharray="2 5"
-                className="text-on-surface-muted/60"
-              />
-            ) : null}
-            <SeriesLine values={rhrs} toY={rhrY} className="text-recovery-amber" width={2} dashed />
-            <SeriesLine values={hrvs} toY={hrvY} className="text-on-surface" />
-            {activeHrv != null ? (
-              <circle
-                cx={xAt(selection.index, count)}
-                cy={hrvY(activeHrv)}
-                r={4.5}
-                fill="currentColor"
-                className="text-on-surface"
-              />
-            ) : null}
-            {activeRhr != null ? (
-              <circle
-                cx={xAt(selection.index, count)}
-                cy={rhrY(activeRhr)}
-                r={3.5}
-                fill="currentColor"
-                className="text-recovery-amber"
-              />
-            ) : null}
-          </InteractiveChart>
-          <ul className="flex flex-wrap gap-x-4 gap-y-1 font-body text-[11px] text-on-surface-muted">
-            <li className="inline-flex items-center gap-1.5">
-              <span className="h-0.5 w-3 bg-on-surface" aria-hidden="true" />
-              HRV
-            </li>
-            <li className="inline-flex items-center gap-1.5">
-              <span className="w-3 border-t border-dotted border-on-surface-muted" aria-hidden="true" />
+            Resting HR (bpm)
+          </LegendItem>
+          {baseline != null ? (
+            <LegendItem
+              swatch={<span className="w-3 border-t border-dotted border-on-surface-muted" aria-hidden="true" />}
+            >
               30d HRV baseline
-            </li>
-            <li className="inline-flex items-center gap-1.5">
-              <span className="w-3 border-t-2 border-dashed border-recovery-amber" aria-hidden="true" />
-              Resting HR
-            </li>
-          </ul>
-        </div>
-      )}
+            </LegendItem>
+          ) : null}
+        </Legend>
+      </div>
 
       <footer className={FOOTER}>
-        <span>Peak {fmt(insights.hrvPeak, 0, ' ms')}</span>
-        <span>
-          30d Base {fmt(hrvBase.baseline30d, 1, ' ms')} (n={hrvBase.sampleDays})
-        </span>
-        <span>Floor {fmt(insights.rhrFloor, 0, ' bpm')}</span>
+        {hrvBase.state !== 'locked' && baseline != null ? (
+          <span>
+            30d Base {fmt(baseline, 1, ' ms')}
+            {rhrBase.state !== 'locked' && rhrBase.baseline30d != null
+              ? ` · ${fmt(rhrBase.baseline30d, 1, ' bpm')}`
+              : ''}
+          </span>
+        ) : (
+          <span>Baseline unlocks after 7 prior days ({hrvBase.sampleDays}/7)</span>
+        )}
+        {hrvValues.length > 1 && insights.hrvPeak != null ? (
+          <span className="text-on-surface-muted">Peak {fmt(insights.hrvPeak, 0, ' ms')}</span>
+        ) : null}
       </footer>
     </section>
   );
@@ -820,206 +1056,303 @@ function HrvCard({ days, insights }: { days: WhoopDailyMetric[]; insights: Perso
 /* Card 3 — Sleep Architecture                                         */
 /* ------------------------------------------------------------------ */
 
-function sleepStages(d: WhoopDailyMetric) {
-  const deep = num(d.deep_min);
-  const rem = num(d.rem_min);
-  const light = num(d.light_min);
-  const total = Math.max(0, deep ?? 0) + Math.max(0, rem ?? 0) + Math.max(0, light ?? 0);
-  return { deep, rem, light, total };
+function sleepStages(m: WhoopDailyMetric) {
+  const deep = Math.max(0, num(m.deep_min) ?? 0);
+  const rem = Math.max(0, num(m.rem_min) ?? 0);
+  const light = Math.max(0, num(m.light_min) ?? 0);
+  const awake = Math.max(0, num(m.awake_min) ?? 0);
+  const asleep = deep + rem + light;
+  return { deep, rem, light, awake, asleep, total: asleep + awake };
 }
 
-function SleepCard({ days, insights }: { days: WhoopDailyMetric[]; insights: PersonalInsights }) {
-  const nights = useMemo(() => days.filter((d) => sleepStages(d).total > 0), [days]);
-  const selection = useDaySelection(nights);
-  const { sleep } = insights;
-  const count = nights.length;
-  const width = barWidth(count);
-  const stages = nights.map(sleepStages);
-  const maxTotal = Math.max(480, ...stages.map((s) => s.total));
-  const toHeight = (min: number | null) => (Math.max(0, min ?? 0) / maxTotal) * (PLOT_B - PLOT_T);
+function isNight(m: WhoopDailyMetric | null): m is WhoopDailyMetric {
+  return m != null && ((num(m.sleep_duration_min) ?? 0) > 0 || sleepStages(m).asleep > 0);
+}
 
-  const active = selection.day;
-  const activeStages = active ? sleepStages(active) : null;
-  const activeTotal = num(active?.sleep_duration_min) ?? activeStages?.total ?? null;
+function SleepCard({
+  days,
+  selection,
+  insights,
+  timezone,
+}: ChartProps & { insights: PersonalInsights; timezone: string }) {
+  const nights = useMemo(() => days.map((d) => d.metric).filter(isNight), [days]);
+  const { sleep } = insights;
+  const latest = nights[nights.length - 1] ?? null;
+  const single = nights.length === 1;
+  const duration = single ? num(latest?.sleep_duration_min) : sleep.avgDurationMin;
+  const efficiency = single ? num(latest?.sleep_efficiency) : sleep.avgEfficiency;
+  const debt = sleep.latestDebtMin;
 
   return (
     <section aria-labelledby="matrix-sleep" className={CARD}>
-      <header className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <div className="flex flex-col gap-0.5">
-          <h2 id="matrix-sleep" className={CARD_TITLE}>
-            Sleep Architecture
-          </h2>
-          <SampleCount n={sleep.sampleDays} />
-        </div>
-        <div className="flex items-baseline gap-4">
-          <span className={`${METRIC_LG} text-sleep-indigo`}>
-            <span className="sr-only">Average sleep </span>
-            {formatMinutes(sleep.avgDurationMin)}
-          </span>
-          <span className={`${METRIC_SM} text-on-surface-variant`}>
-            <span className="sr-only">Average </span>
-            {fmt(sleep.avgEfficiency, 0, '%')} Efficiency
+      <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+        <h2 id="matrix-sleep" className={CARD_TITLE}>
+          Sleep Architecture
+        </h2>
+        <div className="flex flex-col items-end gap-1">
+          {duration != null ? (
+            <span className="inline-flex items-baseline gap-2">
+              <span className={LABEL}>{single ? 'Asleep' : 'Avg asleep'}</span>
+              <span className={`${METRIC_LG} text-sleep-indigo`}>{formatMinutes(duration)}</span>
+            </span>
+          ) : null}
+          <span className={`${METRIC_SM} flex flex-wrap justify-end gap-x-3 text-on-surface-variant`}>
+            {efficiency != null ? <span>{fmt(efficiency, 0, '%')} Efficiency</span> : null}
+            {debt != null ? <span>Sleep Debt {formatMinutes(debt)}</span> : null}
           </span>
         </div>
       </header>
 
-      {count === 0 ? (
-        <EmptyChart
-          message="Sync a WHOOP sleep cycle to chart Deep, REM, and Light stages"
-          n={count}
-        />
+      {nights.length >= 1 && nights.length <= 3 ? (
+        <SleepBreakdown nights={nights} selection={selection} timezone={timezone} />
       ) : (
-        <div className="flex flex-col gap-3">
-          <DayReadout selection={selection} count={count} chartName="Sleep Architecture chart">
-            <span className="text-on-surface">Sleep {formatMinutes(activeTotal)}</span>
-            <span className="text-sleep-indigo">Deep {formatMinutes(activeStages?.deep)}</span>
-            <span className="text-water-cyan">REM {formatMinutes(activeStages?.rem)}</span>
-            <span className="text-on-surface-variant">Light {formatMinutes(activeStages?.light)}</span>
-            <span className="text-on-surface-muted">
-              Debt {formatMinutes(num(active?.sleep_debt_min))}
-            </span>
-          </DayReadout>
-          <InteractiveChart
-            count={count}
-            selection={selection}
-            label={`Stacked sleep stages across ${count} synced ${count === 1 ? 'night' : 'nights'}. Average deep ${formatMinutes(sleep.avgDeepMin)}, REM ${formatMinutes(sleep.avgRemMin)}, light ${formatMinutes(sleep.avgLightMin)}. Seven-day cumulative sleep debt ${formatMinutes(sleep.cumulativeDebt7dMin)}.`}
-          >
-            {stages.map((s, i) => {
-              const x = xAt(i, count) - width / 2;
-              const deepH = toHeight(s.deep);
-              const remH = toHeight(s.rem);
-              const lightH = toHeight(s.light);
-              const deepY = PLOT_B - deepH;
-              const remY = deepY - remH;
-              const lightY = remY - lightH;
-              return (
-                <g key={nights[i].day_date} opacity={i === selection.index ? 1 : 0.82}>
-                  <rect x={x} y={lightY} width={width} height={lightH} fill="currentColor" className="text-on-surface-muted/35" />
-                  <rect x={x} y={remY} width={width} height={remH} fill="currentColor" className="text-water-cyan" />
-                  <rect x={x} y={deepY} width={width} height={deepH} fill="currentColor" className="text-sleep-indigo" />
-                </g>
-              );
-            })}
-          </InteractiveChart>
-        </div>
+        <SleepStackChart days={days} selection={selection} insights={insights} nightCount={nights.length} />
       )}
-
-      <footer className={FOOTER}>
-        <span className="text-sleep-indigo">Deep {formatMinutes(sleep.avgDeepMin)}</span>
-        <span className="text-water-cyan">REM {formatMinutes(sleep.avgRemMin)}</span>
-        <span>Light {formatMinutes(sleep.avgLightMin)}</span>
-        <span>7d Debt {formatMinutes(sleep.cumulativeDebt7dMin)}</span>
-      </footer>
     </section>
   );
 }
 
-/* ------------------------------------------------------------------ */
-/* Card 4 — Personal Records & Baselines                               */
-/* ------------------------------------------------------------------ */
+function SleepBreakdown({
+  nights,
+  selection,
+  timezone,
+}: {
+  nights: WhoopDailyMetric[];
+  selection: DaySelection;
+  timezone: string;
+}) {
+  const night = nights.find((n) => n.day_date === selection.date) ?? nights[nights.length - 1];
+  const stages = sleepStages(night);
+  const rows = (['deep', 'rem', 'light', 'awake'] as const).map((key) => ({
+    key,
+    ...SLEEP_STAGES[key],
+    minutes: stages[key],
+    pct: stages.total > 0 ? (stages[key] / stages.total) * 100 : 0,
+  }));
 
-interface RecordTile {
-  key: string;
-  label: string;
-  value: string;
-  detail: string;
-  tone: string;
+  const stats = [
+    { label: 'Performance', value: num(night.sleep_performance), unit: '%' },
+    { label: 'Efficiency', value: num(night.sleep_efficiency), unit: '%' },
+    { label: 'Cycles', value: num(night.sleep_cycles), unit: '' },
+    { label: 'Disturbances', value: num(night.sleep_disturbances), unit: '' },
+  ].filter((s): s is { label: string; value: number; unit: string } => s.value != null);
+
+  return (
+    <div className="flex flex-1 flex-col justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {nights.length > 1 ? (
+          <div role="group" aria-label="Sleep night" className="flex flex-wrap gap-1">
+            {nights.map((n) => {
+              const active = n.day_date === night.day_date;
+              return (
+                <button
+                  key={n.day_date}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => selection.select(n.day_date)}
+                  className={`rounded-lg border px-2 py-1 font-mono text-[11px] leading-4 tabular-nums transition-colors duration-100 ${
+                    active
+                      ? 'border-outline bg-surface-container-high text-on-surface'
+                      : 'border-outline-subtle text-on-surface-muted hover:text-on-surface'
+                  }`}
+                >
+                  {formatDateShort(n.day_date)}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <span className={`${METRIC_SM} text-on-surface-variant`}>{formatDateShort(night.day_date)}</span>
+        )}
+        {night.sleep_start && night.sleep_end ? (
+          <span className={`${METRIC_SM} text-on-surface-variant`}>
+            <span className="sr-only">Bedtime to wake </span>
+            {formatTimeShort(night.sleep_start, timezone)} – {formatTimeShort(night.sleep_end, timezone)}
+          </span>
+        ) : null}
+      </div>
+
+      {stages.total > 0 ? (
+        <div className="flex flex-col gap-4">
+          <div
+            role="img"
+            aria-label={`Sleep stages for ${formatDateShort(night.day_date)}: ${rows
+              .map((s) => `${s.label} ${Math.round(s.minutes)} minutes`)
+              .join(', ')}`}
+            className="flex h-7 w-full gap-0.5 overflow-hidden rounded-lg bg-surface"
+          >
+            {rows.map((s) =>
+              s.minutes > 0 ? (
+                <span key={s.key} className={`h-full ${s.bg}`} style={{ flexGrow: s.minutes, flexBasis: 0 }} />
+              ) : null,
+            )}
+          </div>
+          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {rows.map((s) => (
+              <div key={s.key} className="flex flex-col gap-1">
+                <dt className={`${LABEL} inline-flex items-center gap-1.5`}>
+                  <Swatch className={s.bg} />
+                  {s.label}
+                </dt>
+                <dd className="font-mono text-[15px] leading-5 text-on-surface tabular-nums">
+                  {Math.round(s.minutes)}m
+                  <span className="ml-1.5 text-[12px] text-on-surface-muted">{Math.round(s.pct)}%</span>
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      ) : (
+        <ChartNote>Stage detail is not available for this night.</ChartNote>
+      )}
+
+      {stats.length > 0 ? (
+        <dl className="grid grid-cols-2 gap-3 border-t border-outline-subtle pt-3 sm:grid-cols-4">
+          {stats.map((s) => (
+            <div key={s.label} className="flex flex-col gap-0.5">
+              <dt className={LABEL}>{s.label}</dt>
+              <dd className={`${METRIC_SM} text-on-surface`}>{fmt(s.value, 0, s.unit)}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+    </div>
+  );
 }
+
+function SleepStackChart({
+  days,
+  selection,
+  insights,
+  nightCount,
+}: ChartProps & { insights: PersonalInsights; nightCount: number }) {
+  const count = days.length;
+  const width = barWidth(count);
+  const { sleep } = insights;
+  const stacks = days.map((d) => {
+    if (!isNight(d.metric)) return null;
+    const s = sleepStages(d.metric);
+    if (s.asleep > 0) return s;
+    const fallback = Math.max(0, num(d.metric.sleep_duration_min) ?? 0);
+    return { ...s, light: fallback, asleep: fallback };
+  });
+  const peak = Math.max(480, ...stacks.map((s) => s?.asleep ?? 0));
+  const maxHours = Math.ceil(peak / 120) * 2;
+  const maxMin = maxHours * 60;
+  const toY = (min: number) => scaleY(min, 0, maxMin);
+
+  return (
+    <>
+      <div className="flex flex-col gap-2">
+        <CalendarChart
+          days={days}
+          selection={selection}
+          label={`Stacked sleep stages from ${windowLabel(days)} across ${nightCount} ${plural(nightCount, 'night', 'nights')}.`}
+        >
+          {[maxHours, maxHours / 2, 0].map((h) => (
+            <AxisTick key={h} y={toY(h * 60)} label={`${h}h`} />
+          ))}
+          {stacks.map((s, i) => {
+            if (!s) return null;
+            const x = xAt(i, count) - width / 2;
+            const deepTop = toY(s.deep);
+            const remTop = toY(s.deep + s.rem);
+            const lightTop = toY(s.asleep);
+            return (
+              <g key={days[i].date} opacity={i === selection.index ? 1 : 0.8}>
+                <rect x={x} y={lightTop} width={width} height={remTop - lightTop} fill="currentColor" className={SLEEP_STAGES.light.text} />
+                <rect x={x} y={remTop} width={width} height={deepTop - remTop} fill="currentColor" className={SLEEP_STAGES.rem.text} />
+                <rect x={x} y={deepTop} width={width} height={PLOT_B - deepTop} fill="currentColor" className={SLEEP_STAGES.deep.text} />
+              </g>
+            );
+          })}
+        </CalendarChart>
+        {nightCount === 0 ? <ChartNote>Sleep stages appear here once a WHOOP sleep cycle syncs.</ChartNote> : null}
+      </div>
+
+      <footer>
+        <Legend>
+          {(
+            [
+              ['deep', sleep.avgDeepMin],
+              ['rem', sleep.avgRemMin],
+              ['light', sleep.avgLightMin],
+            ] as const
+          ).map(([key, avg]) => (
+            <LegendItem key={key} swatch={<Swatch className={SLEEP_STAGES[key].bg} />}>
+              {SLEEP_STAGES[key].label}
+              {avg != null ? <span className="font-mono text-on-surface-variant tabular-nums">{formatMinutes(avg)}</span> : null}
+            </LegendItem>
+          ))}
+        </Legend>
+      </footer>
+    </>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Card 4 — Hydration & Records                                        */
+/* ------------------------------------------------------------------ */
 
 function formatWeight(lb: number): string {
-  return `${Number.isInteger(lb) ? lb : lb.toFixed(1)} lb`;
+  return Number.isInteger(lb) ? String(lb) : lb.toFixed(1);
 }
 
-function prTile(pr: PersonalRecord): RecordTile {
+function isWeighted(pr: PersonalRecord): boolean {
+  return (num(pr.max_weight_lb) ?? 0) > 0;
+}
+
+function pickRecords(records: PersonalRecord[]): PersonalRecord[] {
+  const logged = records.filter((pr) => isWeighted(pr) || (num(pr.max_reps) ?? 0) > 0);
+  const weighted = logged
+    .filter(isWeighted)
+    .sort(
+      (a, b) =>
+        (num(b.best_est_1rm) ?? 0) - (num(a.best_est_1rm) ?? 0) ||
+        (num(b.max_weight_lb) ?? 0) - (num(a.max_weight_lb) ?? 0),
+    );
+  const bodyweight = logged
+    .filter((pr) => !isWeighted(pr))
+    .sort((a, b) => (num(b.max_reps) ?? 0) - (num(a.max_reps) ?? 0));
+
+  const topWeighted = weighted.slice(0, 2);
+  const allAround = [...bodyweight, ...weighted.slice(2)].slice(0, 2);
+  return [...topWeighted, ...allAround];
+}
+
+function recordValue(pr: PersonalRecord, ghost: ExerciseGhost | undefined): { value: string; detail: string } {
   const weight = num(pr.max_weight_lb) ?? 0;
   const reps = num(pr.max_reps) ?? 0;
   const est = num(pr.best_est_1rm) ?? 0;
-  const repUnit = /\(sec\)/i.test(pr.exercise_name) ? 'sec' : 'reps';
-  const achieved = pr.achieved_at.slice(0, 10);
+  const unit = ghost?.unit ?? (/\(sec\)/i.test(pr.exercise_name) ? 'sec' : 'reps');
+  const achieved = formatDateShort(pr.achieved_at.slice(0, 10));
 
   if (weight > 0) {
-    const parts = [
-      est > 0 ? `Est. 1RM ${formatWeight(Math.round(est * 10) / 10)}` : null,
-      reps > 0 ? `${reps} max ${repUnit}` : null,
-    ].filter(Boolean);
-    return {
-      key: pr.id,
-      label: pr.exercise_name,
-      value: formatWeight(weight),
-      detail: parts.join(' · ') || formatDateShort(achieved),
-      tone: 'text-on-surface',
-    };
+    const loadType = ghost?.loadType && ghost.loadType !== 'bodyweight' ? ghost.loadType : 'total';
+    const value =
+      loadType === 'added'
+        ? `+${formatWeight(weight)} lb`
+        : `${formatWeight(weight)} ${getLoadTypeUnitLabel(loadType)}`;
+    const detail = est > 0 ? `Est. 1RM ${formatWeight(Math.round(est))} lb` : `${reps} ${unit}`;
+    return { value, detail };
   }
-
-  return {
-    key: pr.id,
-    label: pr.exercise_name,
-    value: `${reps} ${repUnit}`,
-    detail: `Logged ${formatDateShort(achieved)}`,
-    tone: 'text-on-surface',
-  };
+  return { value: `${reps} ${unit}`, detail: `Bodyweight · ${achieved}` };
 }
 
-function RecordsCard({ data }: { data: OSPayload }) {
+function HydrationRecordsCard({ data, selection }: { data: OSPayload; selection: DaySelection }) {
   const { syncing, syncWhoop } = useOS();
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
-  const { insights, hydration, whoop } = data;
-  const { baselines, sleep } = insights;
-
-  const prs = data.personalRecords
-    .filter((pr) => (num(pr.max_weight_lb) ?? 0) > 0 || (num(pr.max_reps) ?? 0) > 0)
-    .slice(0, 3)
-    .map(prTile);
-
-  const bio: RecordTile[] = [];
-  if (insights.hrvPeak != null) {
-    bio.push({
-      key: 'hrv-peak',
-      label: 'HRV Peak',
-      value: fmt(insights.hrvPeak, 0, ' ms'),
-      detail: `30d base ${fmt(baselines.hrv.baseline30d, 1, ' ms')} · n=${baselines.hrv.sampleDays}`,
-      tone: 'text-recovery-green',
-    });
-  }
-  if (insights.rhrFloor != null) {
-    bio.push({
-      key: 'rhr-floor',
-      label: 'RHR Floor',
-      value: fmt(insights.rhrFloor, 0, ' bpm'),
-      detail: `30d base ${fmt(baselines.rhr.baseline30d, 1, ' bpm')} · n=${baselines.rhr.sampleDays}`,
-      tone: 'text-recovery-amber',
-    });
-  }
-  if (sleep.avgDurationMin != null) {
-    bio.push({
-      key: 'avg-sleep',
-      label: 'Avg Sleep',
-      value: formatMinutes(sleep.avgDurationMin),
-      detail: `30d base ${formatMinutes(baselines.sleepMin.baseline30d)} · n=${baselines.sleepMin.sampleDays}`,
-      tone: 'text-sleep-indigo',
-    });
-  }
-  if (baselines.recovery.baseline30d != null) {
-    bio.push({
-      key: 'recovery-base',
-      label: '30d Recovery Baseline',
-      value: fmt(baselines.recovery.baseline30d, 0, '%'),
-      detail: sampleLabel(baselines.recovery.sampleDays),
-      tone: getRecoveryColorClass(baselines.recovery.baseline30d),
-    });
-  }
-
-  const tiles = [...prs, ...bio].slice(0, 4);
+  const { hydration, whoop, todayDate } = data;
+  const { bottleSizeMl, goalBottles, goalMl, byDay } = hydration;
+  const week = Array.from({ length: 7 }, (_, i) => shiftDayDate(todayDate, i - 6));
+  const records = pickRecords(data.personalRecords);
 
   async function handleSync() {
     setFeedback(null);
     const result = await syncWhoop('incremental');
     setFeedback(
       result.ok
-        ? {
-            ok: true,
-            text: `${result.syncedDays ?? 0} days, ${result.syncedWorkouts ?? 0} workouts synced`,
-          }
+        ? { ok: true, text: `${result.syncedDays ?? 0} days, ${result.syncedWorkouts ?? 0} workouts synced` }
         : { ok: false, text: result.error || 'WHOOP sync failed' },
     );
   }
@@ -1027,15 +1360,9 @@ function RecordsCard({ data }: { data: OSPayload }) {
   return (
     <section aria-labelledby="matrix-records" className={CARD}>
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-col gap-0.5">
-          <h2 id="matrix-records" className={CARD_TITLE}>
-            Personal Records &amp; Baselines
-          </h2>
-          <span className={`${METRIC_SM} text-on-surface-muted`}>
-            {data.stats.totalPrs} logged {data.stats.totalPrs === 1 ? 'PR' : 'PRs'} ·{' '}
-            {sampleLabel(insights.syncedDaysInRange)}
-          </span>
-        </div>
+        <h2 id="matrix-records" className={CARD_TITLE}>
+          Hydration &amp; Records
+        </h2>
         <button
           type="button"
           onClick={() => void handleSync()}
@@ -1048,50 +1375,86 @@ function RecordsCard({ data }: { data: OSPayload }) {
         </button>
       </header>
 
-      <div className="flex flex-1 flex-col gap-3">
-        {tiles.length === 0 ? (
-          <EmptyChart
-            message="Log a workout or sync WHOOP to see personal records and baselines"
-            n={insights.syncedDaysInRange}
-          />
-        ) : (
-          <ul className="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-2">
-            {tiles.map((tile) => (
-              <li key={tile.key} className={`${INNER} flex min-w-0 flex-col justify-between gap-2 p-4`}>
-                <span className="truncate font-body text-[12px] text-on-surface-variant" title={tile.label}>
-                  {tile.label}
-                </span>
-                <span className={`font-mono text-[18px] leading-6 tabular-nums ${tile.tone}`}>
-                  {tile.value}
-                </span>
-                <span className="font-mono text-[11px] leading-4 text-on-surface-muted tabular-nums">
-                  {tile.detail}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-        {tiles.length > 0 && prs.length === 0 ? (
-          <p className="font-body text-[12px] text-on-surface-muted">
-            No strength PRs logged yet. Records appear here after your first logged workout.
-          </p>
-        ) : null}
-        <p role="status" className={feedback?.ok ? `${METRIC_SM} text-on-surface-variant` : 'sr-only'}>
-          {feedback?.ok ? feedback.text : ''}
+      {feedback ? (
+        <p role={feedback.ok ? 'status' : 'alert'} className={`${METRIC_SM} text-on-surface-variant`}>
+          {feedback.text}
         </p>
-        {feedback && !feedback.ok ? (
-          <p role="alert" className={`${METRIC_SM} text-on-surface`}>
-            {feedback.text}
-          </p>
-        ) : null}
+      ) : null}
+
+      <div className="flex flex-col gap-2">
+        <div className="flex items-baseline justify-between gap-2">
+          <h3 className={LABEL}>7-day bottle history</h3>
+          <span className={`${METRIC_SM} text-on-surface-muted`}>Goal {goalBottles}</span>
+        </div>
+        <ol className="grid grid-cols-7 gap-1.5">
+          {week.map((date) => {
+            const ml = byDay[date] ?? 0;
+            const pct = goalMl > 0 ? Math.min(100, (ml / goalMl) * 100) : 0;
+            const active = date === selection.date;
+            const isToday = date === todayDate;
+            return (
+              <li key={date} className="min-w-0">
+                <button
+                  type="button"
+                  aria-pressed={active}
+                  aria-label={`${formatDateLong(date)}: ${formatBottlesLabel(ml, goalBottles, bottleSizeMl)}`}
+                  onClick={() => selection.select(date)}
+                  onPointerEnter={(event) => {
+                    if (event.pointerType === 'mouse') selection.select(date);
+                  }}
+                  className={`flex w-full flex-col items-center gap-1.5 rounded-lg border px-0.5 py-2 transition-colors duration-100 ${
+                    active ? 'border-outline bg-surface-container' : 'border-transparent hover:bg-surface-container'
+                  }`}
+                >
+                  <span
+                    className="relative h-16 w-3 overflow-hidden rounded-full bg-surface-container-high"
+                    aria-hidden="true"
+                  >
+                    <span className="absolute inset-x-0 bottom-0 rounded-full bg-water-cyan" style={{ height: `${pct}%` }} />
+                  </span>
+                  <span
+                    className={`font-mono text-[11px] leading-4 tabular-nums ${ml > 0 ? 'text-water-cyan' : 'text-on-surface-muted'}`}
+                  >
+                    {formatBottleCount(ml, bottleSizeMl)}/{goalBottles}
+                  </span>
+                  <span className={`font-body text-[11px] leading-4 ${isToday ? 'text-on-surface' : 'text-on-surface-muted'}`}>
+                    {isToday ? 'Today' : weekdayShort(date)}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ol>
       </div>
 
-      <footer className={`${FOOTER} border-t border-outline-subtle pt-3`}>
-        <span>Water goal {formatLiters(hydration.baseGoalMl)}</span>
-        <span>
-          {whoop.lastSyncedAt ? `Synced ${formatLastSynced(whoop.lastSyncedAt)}` : 'Not synced yet'}
-        </span>
-      </footer>
+      <div className="flex flex-1 flex-col gap-2 border-t border-outline-subtle pt-3">
+        <h3 className={LABEL}>Personal records</h3>
+        {records.length === 0 ? (
+          <Link
+            href="/workout"
+            className={`${INNER} flex flex-1 items-center justify-center px-4 py-5 text-center font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface`}
+          >
+            Log your first workout to track personal records →
+          </Link>
+        ) : (
+          <ul className="grid flex-1 grid-cols-1 gap-2 sm:grid-cols-2">
+            {records.map((pr) => {
+              const { value, detail } = recordValue(pr, data.exerciseGhosts[pr.exercise_slug]);
+              return (
+                <li key={pr.id} className={`${INNER} flex min-w-0 flex-col justify-center gap-1 px-3 py-2.5`}>
+                  <span className="truncate font-body text-[12px] text-on-surface-variant" title={pr.exercise_name}>
+                    {pr.exercise_name}
+                  </span>
+                  <span className="flex flex-wrap items-baseline justify-between gap-x-2">
+                    <span className="font-mono text-[15px] leading-5 text-on-surface tabular-nums">{value}</span>
+                    <span className="font-mono text-[11px] leading-4 text-on-surface-muted tabular-nums">{detail}</span>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
     </section>
   );
 }
@@ -1100,76 +1463,115 @@ function RecordsCard({ data }: { data: OSPayload }) {
 /* Personal Intelligence                                               */
 /* ------------------------------------------------------------------ */
 
+function isUnlocked(state: InsightReadiness): boolean {
+  return state === 'provisional' || state === 'ready';
+}
+
+function ReadinessBadge({ state }: { state: InsightReadiness }) {
+  return (
+    <span
+      className={`inline-flex items-center rounded-full border px-2 py-0.5 font-body text-[11px] leading-4 ${
+        state === 'ready'
+          ? 'border-outline bg-surface-container-high text-on-surface'
+          : 'border-outline-subtle text-on-surface-variant'
+      }`}
+    >
+      {state === 'ready' ? 'Ready' : 'Provisional'}
+    </span>
+  );
+}
+
+function PersonalIntelligence({ insights }: { insights: PersonalInsights }) {
+  const { workoutTiming, sleepToStudy, hydrationImpact } = insights;
+  const showTiming = isUnlocked(workoutTiming.state);
+  const showStudy = isUnlocked(sleepToStudy.state);
+  const showHydration = isUnlocked(hydrationImpact.state);
+  const showStudyBreakdown = !showStudy && sleepToStudy.totalStudySessions > 0;
+  const anyLocked = !showTiming || !showStudy || !showHydration;
+
+  const paired: ReactNode[] = [];
+  if (showStudy) paired.push(<SleepStudyPanel key="study" study={sleepToStudy} />);
+  if (showHydration) paired.push(<HydrationPanel key="hydration" hydration={hydrationImpact} />);
+  if (showStudyBreakdown) paired.push(<StudyBreakdownPanel key="breakdown" study={sleepToStudy} />);
+  if (anyLocked) paired.push(<UnlockingPanel key="unlocking" insights={insights} />);
+
+  return (
+    <section aria-labelledby="personal-intelligence" className="mt-2 flex flex-col gap-6">
+      <div className="flex flex-col gap-1">
+        <h2 id="personal-intelligence" className="font-headline text-[24px] leading-[30px] text-on-surface">
+          Personal Intelligence
+        </h2>
+        <p className="font-body text-[14px] leading-5 text-on-surface-muted">
+          Computed from synced WHOOP history, workouts, hydration, study logs, and journal entries
+        </p>
+      </div>
+
+      {showTiming ? <WorkoutTimingPanel timing={workoutTiming} /> : null}
+
+      {paired.length > 0 ? (
+        <div className={`grid grid-cols-1 items-stretch gap-6 ${paired.length > 1 ? 'lg:grid-cols-2' : ''}`}>
+          {paired}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 function PanelHeader({
   id,
   title,
   summary,
+  state,
   meta,
 }: {
   id: string;
   title: string;
-  summary: string;
+  summary?: string;
+  state?: InsightReadiness;
   meta?: ReactNode;
 }) {
   return (
     <header className="flex flex-col gap-1.5">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <h3 id={id} className={CARD_TITLE}>
-          {title}
-        </h3>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h3 id={id} className={CARD_TITLE}>
+            {title}
+          </h3>
+          {state ? <ReadinessBadge state={state} /> : null}
+        </div>
         {meta}
       </div>
-      <p className="font-body text-[14px] leading-5 text-on-surface-variant">{summary}</p>
+      {summary ? <p className="font-body text-[14px] leading-5 text-on-surface-variant">{summary}</p> : null}
     </header>
   );
 }
 
-const TIMING_COLUMNS = [
-  'Window',
-  'Workouts',
-  'Avg Strain',
-  'Next-Day Recovery',
-  'HRV Δ vs 30d',
-  'Night Deep+REM',
-  'Sleep Eff.',
-  'Next-Day Rating',
-];
-
-function emptyBucket(bucket: TimeOfDay): WorkoutTimingBucket {
-  return {
-    bucket,
-    label: TIME_LABELS[bucket],
-    workoutCount: 0,
-    pairedDays: 0,
-    avgStrain: null,
-    avgNextDayRecovery: null,
-    avgNextDayHrvDelta: null,
-    avgNextDayRhrDelta: null,
-    avgNightDeepRemMin: null,
-    avgNightEfficiency: null,
-    avgNextDayRating: null,
-  };
-}
+const INTEL_PANEL = `${PANEL} flex flex-col gap-5 p-5 sm:p-6`;
 
 function WorkoutTimingPanel({ timing }: { timing: PersonalInsights['workoutTiming'] }) {
-  const buckets = TIME_ORDER.map(
-    (b) => timing.buckets.find((item) => item.bucket === b) ?? emptyBucket(b),
-  );
-  const pairedTotal = buckets.reduce((acc, b) => acc + b.pairedDays, 0);
+  const buckets = timing.buckets.filter((b) => b.workoutCount > 0);
+  const hasHrvDelta = buckets.some((b) => b.avgNextDayHrvDelta != null);
+  const columns = [
+    'Window',
+    'Workouts',
+    'Avg Strain',
+    'Next-Day Recovery',
+    ...(hasHrvDelta ? ['HRV Δ vs 30d'] : []),
+    'Night Deep+REM',
+    'Sleep Eff.',
+    'Next-Day Rating',
+  ];
 
   return (
-    <section
-      aria-labelledby="intel-timing"
-      className="flex min-w-0 flex-col gap-4 rounded-2xl border border-outline-subtle bg-surface-container-low p-5 sm:p-6"
-    >
+    <section aria-labelledby="intel-timing" className={INTEL_PANEL}>
       <PanelHeader
         id="intel-timing"
-        title="Workout Timing → Next-Day Recovery & Sleep"
+        title="Workout Timing"
         summary={timing.summary}
+        state={timing.state}
         meta={
           <span className={`${METRIC_SM} text-on-surface-muted`}>
-            {timing.totalWorkouts} {timing.totalWorkouts === 1 ? 'workout' : 'workouts'} ·{' '}
-            {sampleLabel(pairedTotal)} paired
+            {timing.totalWorkouts} {plural(timing.totalWorkouts, 'workout', 'workouts')}
           </span>
         }
       />
@@ -1180,13 +1582,13 @@ function WorkoutTimingPanel({ timing }: { timing: PersonalInsights['workoutTimin
         aria-labelledby="intel-timing-caption"
         tabIndex={0}
       >
-        <table className="w-full min-w-[860px] border-collapse text-left">
+        <table className="w-full min-w-[760px] border-collapse text-left">
           <caption id="intel-timing-caption" className="sr-only">
             Workout timing compared with next-day recovery and sleep
           </caption>
           <thead className="bg-surface">
             <tr className="border-b border-outline-subtle">
-              {TIMING_COLUMNS.map((col) => (
+              {columns.map((col) => (
                 <th key={col} scope="col" className={`${TH} whitespace-nowrap`}>
                   {col}
                 </th>
@@ -1196,19 +1598,15 @@ function WorkoutTimingPanel({ timing }: { timing: PersonalInsights['workoutTimin
           <tbody>
             {buckets.map((b) => {
               const best = timing.bestBucket === b.bucket;
-              const paired = b.pairedDays > 0;
-              const cell = (text: string) => (paired ? text : '—');
               return (
                 <tr
                   key={b.bucket}
-                  className={`border-b border-outline-subtle last:border-b-0 ${
-                    best ? 'bg-surface-container-high' : ''
-                  }`}
+                  className={`border-b border-outline-subtle last:border-b-0 ${best ? 'bg-surface-container-high' : ''}`}
                 >
                   <th scope="row" className="px-3 py-3 text-left font-normal">
                     <div className="flex flex-col gap-0.5">
                       <span className="inline-flex items-center gap-2 font-body text-[14px] text-on-surface">
-                        {TIME_LABELS[b.bucket]}
+                        {b.label}
                         {best ? (
                           <span className="rounded-full border border-outline px-1.5 py-px font-mono text-[10px] leading-3 text-on-surface-variant">
                             Best
@@ -1222,23 +1620,17 @@ function WorkoutTimingPanel({ timing }: { timing: PersonalInsights['workoutTimin
                   </th>
                   <td className={`${TD} text-on-surface`}>{b.workoutCount}</td>
                   <td className={`${TD} text-on-surface-variant`}>{fmt(b.avgStrain, 1)}</td>
-                  <td
-                    className={`${TD} ${paired ? getRecoveryColorClass(b.avgNextDayRecovery) : 'text-on-surface-muted'}`}
-                  >
-                    {cell(fmt(b.avgNextDayRecovery, 0, '%'))}
+                  <td className={`${TD} ${getRecoveryColorClass(b.avgNextDayRecovery)}`}>
+                    {fmt(b.avgNextDayRecovery, 0, '%')}
                   </td>
-                  <td className={`${TD} text-on-surface-variant`}>
-                    {cell(signed(b.avgNextDayHrvDelta, 1, ' ms'))}
-                  </td>
-                  <td
-                    className={`${TD} ${paired && b.avgNightDeepRemMin != null ? 'text-sleep-indigo' : 'text-on-surface-muted'}`}
-                  >
-                    {cell(formatMinutes(b.avgNightDeepRemMin))}
-                  </td>
-                  <td className={`${TD} text-on-surface-variant`}>
-                    {cell(fmt(b.avgNightEfficiency, 0, '%'))}
-                  </td>
-                  <td className={`${TD} text-on-surface-variant`}>{cell(rating(b.avgNextDayRating))}</td>
+                  {hasHrvDelta ? (
+                    <td className={`${TD} text-on-surface-variant`}>
+                      {b.avgNextDayHrvDelta != null ? signed(b.avgNextDayHrvDelta, 1, ' ms') : '—'}
+                    </td>
+                  ) : null}
+                  <td className={`${TD} text-on-surface-variant`}>{formatMinutes(b.avgNightDeepRemMin)}</td>
+                  <td className={`${TD} text-on-surface-variant`}>{fmt(b.avgNightEfficiency, 0, '%')}</td>
+                  <td className={`${TD} text-on-surface-variant`}>{rating(b.avgNextDayRating)}</td>
                 </tr>
               );
             })}
@@ -1259,13 +1651,11 @@ function ComparisonBox({
   caption,
   leftTitle,
   rightTitle,
-  leftTone = 'text-on-surface',
   rows,
 }: {
   caption: string;
   leftTitle: string;
   rightTitle: string;
-  leftTone?: string;
   rows: ComparisonRow[];
 }) {
   return (
@@ -1274,7 +1664,10 @@ function ComparisonBox({
         <caption className="sr-only">{caption}</caption>
         <thead>
           <tr className="border-b border-outline-subtle">
-            <th scope="col" className={`w-1/2 border-r border-outline-subtle px-4 py-3 align-top font-body text-[13px] font-medium ${leftTone}`}>
+            <th
+              scope="col"
+              className="w-1/2 border-r border-outline-subtle px-4 py-3 align-top font-body text-[13px] font-medium text-on-surface"
+            >
               {leftTitle}
             </th>
             <th scope="col" className="w-1/2 px-4 py-3 align-top font-body text-[13px] font-medium text-on-surface-variant">
@@ -1305,195 +1698,134 @@ function ComparisonBox({
   );
 }
 
-function SubHeading({ children }: { children: ReactNode }) {
-  return <h4 className="font-body text-[13px] font-medium text-on-surface">{children}</h4>;
+function SubjectList({ study }: { study: SleepStudyCorrelation }) {
+  const peak = Math.max(1, ...study.bySubject.map((s) => s.totalMinutes));
+  return (
+    <div className="flex flex-col gap-3">
+      <h4 className="font-body text-[13px] font-medium text-on-surface">Top subjects</h4>
+      <ol className="flex flex-col gap-3">
+        {study.bySubject.map((s) => (
+          <li key={s.subject} className="flex flex-col gap-1.5">
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="min-w-0 truncate font-body text-[13px] text-on-surface" title={s.subject}>
+                {s.subject}
+              </span>
+              <span className={`${METRIC_SM} shrink-0 text-on-surface-variant`}>
+                {formatMinutes(s.totalMinutes)}
+                <span className="text-on-surface-muted">
+                  {s.avgFocus != null ? ` · ${rating(s.avgFocus)}` : ''} · n={s.sessionCount}
+                </span>
+              </span>
+            </div>
+            <span className="h-1 overflow-hidden rounded-full bg-surface-container-high" aria-hidden="true">
+              <span
+                className="block h-full rounded-full bg-on-surface-variant"
+                style={{ width: `${(s.totalMinutes / peak) * 100}%` }}
+              />
+            </span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+function studyHours(minutes: number): string {
+  return `${(minutes / 60).toFixed(1)}h`;
 }
 
 function SleepStudyPanel({ study }: { study: SleepStudyCorrelation }) {
-  const windows = TIME_ORDER.map(
-    (b) =>
-      study.byTimeOfDay.find((w) => w.bucket === b) ?? {
-        bucket: b,
-        label: TIME_LABELS[b],
-        sessionCount: 0,
-        totalMinutes: 0,
-        avgFocus: null,
-      },
-  );
-  const hours = (study.totalStudyMinutes / 60).toFixed(1);
+  const rows: ComparisonRow[] = [
+    {
+      label: 'Avg Study Time',
+      left: formatMinutes(study.highSleepAvgStudyMin),
+      right: formatMinutes(study.lowSleepAvgStudyMin),
+    },
+  ];
+  if (study.highSleepAvgFocus != null || study.lowSleepAvgFocus != null) {
+    rows.push({ label: 'Avg Focus', left: rating(study.highSleepAvgFocus), right: rating(study.lowSleepAvgFocus) });
+  }
+  if (study.highSleepAvgDayRating != null || study.lowSleepAvgDayRating != null) {
+    rows.push({
+      label: 'Avg Day Rating',
+      left: rating(study.highSleepAvgDayRating),
+      right: rating(study.lowSleepAvgDayRating),
+    });
+  }
 
   return (
-    <section
-      aria-labelledby="intel-study"
-      className="flex min-w-0 flex-col gap-5 rounded-2xl border border-outline-subtle bg-surface-container-low p-5 sm:p-6"
-    >
+    <section aria-labelledby="intel-study" className={INTEL_PANEL}>
       <PanelHeader
         id="intel-study"
-        title="Sleep → Study & Cognitive Output"
+        title="Sleep → Study Focus"
         summary={study.summary}
+        state={study.state}
         meta={
           <span className={`${METRIC_SM} text-on-surface-muted`}>
-            {hours}h studied · n={study.totalStudySessions}{' '}
-            {study.totalStudySessions === 1 ? 'session' : 'sessions'}
+            {studyHours(study.totalStudyMinutes)} · {study.totalStudySessions}{' '}
+            {plural(study.totalStudySessions, 'session', 'sessions')}
           </span>
         }
       />
-
       <ComparisonBox
-        caption="Study output on nights with at least 7 hours 30 minutes of sleep compared with nights under 7 hours"
-        leftTitle={`≥ 7h 30m Sleep (n=${study.highSleepDays})`}
-        rightTitle={`< 7h 00m Sleep (n=${study.lowSleepDays})`}
-        leftTone="text-sleep-indigo"
-        rows={[
-          {
-            label: 'Avg Study Mins',
-            left: fmt(study.highSleepAvgStudyMin, 0, ' min'),
-            right: fmt(study.lowSleepAvgStudyMin, 0, ' min'),
-          },
-          {
-            label: 'Avg Focus',
-            left: rating(study.highSleepAvgFocus),
-            right: rating(study.lowSleepAvgFocus),
-          },
-          {
-            label: 'Avg Day Rating',
-            left: rating(study.highSleepAvgDayRating),
-            right: rating(study.lowSleepAvgDayRating),
-          },
-        ]}
+        caption="Study output after 7.5 or more hours of sleep compared with under 7 hours"
+        leftTitle={`7.5h+ sleep (n=${study.highSleepStudyDays})`}
+        rightTitle={`<7h sleep (n=${study.lowSleepStudyDays})`}
+        rows={rows}
       />
-
-      <div className="flex flex-col gap-3">
-        <SubHeading>Study Focus by Time of Day</SubHeading>
-        <ul className="flex flex-col gap-2.5">
-          {windows.map((w) => {
-            const focus = num(w.avgFocus);
-            const pct = focus != null ? Math.min(100, Math.max(0, (focus / 5) * 100)) : 0;
-            const best = study.bestStudyWindow === w.bucket;
-            return (
-              <li
-                key={w.bucket}
-                className="grid grid-cols-[5.5rem_minmax(0,1fr)_auto] items-center gap-3"
-              >
-                <span className={`font-body text-[12px] ${best ? 'text-on-surface' : 'text-on-surface-variant'}`}>
-                  {TIME_LABELS[w.bucket]}
-                </span>
-                <span
-                  className="h-1.5 overflow-hidden rounded-full bg-surface-container-high"
-                  aria-hidden="true"
-                >
-                  <span
-                    className={`block h-full rounded-full ${best ? 'bg-on-surface' : 'bg-on-surface-muted'}`}
-                    style={{ width: `${pct}%` }}
-                  />
-                </span>
-                <span className={`${METRIC_SM} text-right text-on-surface-variant`}>
-                  {rating(focus)}
-                  <span className="text-on-surface-muted"> · n={w.sessionCount}</span>
-                </span>
-              </li>
-            );
-          })}
-        </ul>
-      </div>
-
-      <div className="flex flex-col gap-3 border-t border-outline-subtle pt-4">
-        <SubHeading>Top Subjects</SubHeading>
-        {study.bySubject.length === 0 ? (
-          <p className="font-body text-[13px] text-on-surface-muted">
-            No study sessions logged in this window.
-          </p>
-        ) : (
-          <ol className="flex flex-col divide-y divide-outline-subtle">
-            {study.bySubject.map((s) => (
-              <li key={s.subject} className="flex items-baseline justify-between gap-3 py-2 first:pt-0 last:pb-0">
-                <span className="min-w-0 truncate font-body text-[13px] text-on-surface" title={s.subject}>
-                  {s.subject}
-                </span>
-                <span className={`${METRIC_SM} shrink-0 text-on-surface-variant`}>
-                  {formatMinutes(s.totalMinutes)}
-                  <span className="text-on-surface-muted">
-                    {' '}
-                    · {rating(s.avgFocus)} · n={s.sessionCount}
-                  </span>
-                </span>
-              </li>
-            ))}
-          </ol>
-        )}
-      </div>
+      <SubjectList study={study} />
     </section>
   );
 }
 
-function HydrationPanel({
-  hydration,
-  baselines,
-}: {
-  hydration: HydrationCorrelation;
-  baselines: PersonalBaselines;
-}) {
-  const recoveryCell = (v: number | null) => (
-    <span className={getRecoveryColorClass(v)}>{fmt(v, 0, '%')}</span>
+function StudyBreakdownPanel({ study }: { study: SleepStudyCorrelation }) {
+  const best = study.byTimeOfDay.find((w) => w.bucket === study.bestStudyWindow);
+  return (
+    <section aria-labelledby="intel-study-breakdown" className={INTEL_PANEL}>
+      <PanelHeader id="intel-study-breakdown" title="Study Breakdown" />
+      <dl className="flex flex-wrap gap-x-8 gap-y-3">
+        <div className="flex flex-col gap-1">
+          <dt className={LABEL}>Total hours</dt>
+          <dd className={`${METRIC_LG} text-on-surface`}>{studyHours(study.totalStudyMinutes)}</dd>
+        </div>
+        {study.avgStudyFocus != null ? (
+          <div className="flex flex-col gap-1">
+            <dt className={LABEL}>Average focus</dt>
+            <dd className={`${METRIC_LG} text-on-surface`}>{rating(study.avgStudyFocus)}</dd>
+          </div>
+        ) : null}
+        <div className="flex flex-col gap-1">
+          <dt className={LABEL}>Sessions</dt>
+          <dd className={`${METRIC_LG} text-on-surface`}>{study.totalStudySessions}</dd>
+        </div>
+        {best ? (
+          <div className="flex flex-col gap-1">
+            <dt className={LABEL}>Best focus window</dt>
+            <dd className={`${METRIC_LG} text-on-surface`}>{best.label}</dd>
+          </div>
+        ) : null}
+      </dl>
+      <SubjectList study={study} />
+    </section>
   );
-  const rhrCell = (v: number | null) => (
-    <span className={v != null ? 'text-recovery-amber' : 'text-on-surface-muted'}>
-      {fmt(v, 1, ' bpm')}
-    </span>
-  );
+}
 
-  const baselineRows = [
-    {
-      label: 'HRV',
-      metric: baselines.hrv,
-      base: fmt(baselines.hrv.baseline30d, 1, ' ms'),
-      latest: fmt(baselines.hrv.latest, 1, ' ms'),
-      delta: signed(baselines.hrv.delta, 1),
-      tone: 'text-on-surface',
-    },
-    {
-      label: 'RHR',
-      metric: baselines.rhr,
-      base: fmt(baselines.rhr.baseline30d, 1, ' bpm'),
-      latest: fmt(baselines.rhr.latest, 1, ' bpm'),
-      delta: signed(baselines.rhr.delta, 1),
-      tone: 'text-recovery-amber',
-    },
-    {
-      label: 'Sleep',
-      metric: baselines.sleepMin,
-      base: formatMinutes(baselines.sleepMin.baseline30d),
-      latest: formatMinutes(baselines.sleepMin.latest),
-      delta: signedMinutes(baselines.sleepMin.delta),
-      tone: 'text-sleep-indigo',
-    },
-    {
-      label: 'Respiratory Rate',
-      metric: baselines.respiratoryRate,
-      base: fmt(baselines.respiratoryRate.baseline30d, 1, ' rpm'),
-      latest: fmt(baselines.respiratoryRate.latest, 1, ' rpm'),
-      delta: signed(baselines.respiratoryRate.delta, 1),
-      tone: 'text-on-surface',
-    },
-  ];
+function HydrationPanel({ hydration }: { hydration: HydrationCorrelation }) {
+  const recoveryCell = (v: number | null) => <span className={getRecoveryColorClass(v)}>{fmt(v, 0, '%')}</span>;
+  const rhrCell = (v: number | null) => <span className="text-on-surface-variant">{fmt(v, 1, ' bpm')}</span>;
 
   return (
-    <section
-      aria-labelledby="intel-hydration"
-      className="flex min-w-0 flex-col gap-5 rounded-2xl border border-outline-subtle bg-surface-container-low p-5 sm:p-6"
-    >
+    <section aria-labelledby="intel-hydration" className={INTEL_PANEL}>
       <PanelHeader
         id="intel-hydration"
-        title="Hydration → Next-Day Recovery & RHR"
+        title="Hydration → Recovery"
         summary={hydration.summary}
-        meta={<SampleCount n={hydration.highHydrationDays + hydration.lowHydrationDays} />}
+        state={hydration.state}
       />
-
       <ComparisonBox
-        caption="Next-day recovery and resting heart rate after days at or above 90 percent of the water goal compared with lower-intake days"
-        leftTitle={`≥ 90% Water Goal (n=${hydration.highHydrationDays})`}
-        rightTitle={`< 90% Logged (n=${hydration.lowHydrationDays})`}
-        leftTone="text-water-cyan"
+        caption="Next-day recovery and resting heart rate after goal-met hydration days compared with lower-intake days"
+        leftTitle={`Goal-met days (n=${hydration.highHydrationDays})`}
+        rightTitle={`Lower-intake days (n=${hydration.lowHydrationDays})`}
         rows={[
           {
             label: 'Next-Day Recovery',
@@ -1507,42 +1839,87 @@ function HydrationPanel({
           },
         ]}
       />
+    </section>
+  );
+}
 
-      <div className="flex flex-col gap-3">
-        <h4 id="intel-baselines" className="font-body text-[13px] font-medium text-on-surface">
-          30-Day Rolling Baselines
-        </h4>
-        <div className="overflow-x-auto rounded-lg border border-outline-subtle">
-          <table aria-labelledby="intel-baselines" className="w-full min-w-[420px] border-collapse text-left">
-            <thead className="bg-surface">
-              <tr className="border-b border-outline-subtle">
-                {['Metric', '30d Baseline', 'Latest', 'Δ', 'Sample'].map((col) => (
-                  <th key={col} scope="col" className={`${TH} whitespace-nowrap`}>
-                    {col}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {baselineRows.map((row) => (
-                <tr key={row.label} className="border-b border-outline-subtle last:border-b-0">
-                  <th scope="row" className="px-3 py-2.5 text-left font-body text-[13px] font-normal text-on-surface">
-                    {row.label}
-                  </th>
-                  <td className={`${TD} whitespace-nowrap ${row.metric.baseline30d != null ? row.tone : 'text-on-surface-muted'}`}>
-                    {row.base}
-                  </td>
-                  <td className={`${TD} whitespace-nowrap text-on-surface-variant`}>{row.latest}</td>
-                  <td className={`${TD} whitespace-nowrap text-on-surface-variant`}>{row.delta}</td>
-                  <td className={`${TD} whitespace-nowrap text-on-surface-muted`}>
-                    {sampleLabel(row.metric.sampleDays)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+interface UnlockItem {
+  key: string;
+  title: string;
+  progress: string;
+  ratio: number;
+  href: string;
+  cta: string;
+}
+
+function share(value: number, target: number): number {
+  return target > 0 ? Math.min(1, value / target) : 0;
+}
+
+function UnlockingPanel({ insights }: { insights: PersonalInsights }) {
+  const { workoutTiming: timing, sleepToStudy: study, hydrationImpact: water } = insights;
+  const items: UnlockItem[] = [];
+
+  if (timing.state === 'locked') {
+    const topTwo = timing.buckets
+      .map((b) => (b.avgNextDayRecovery != null ? share(b.pairedDays, timing.minBucketSamples) : 0))
+      .sort((a, b) => b - a)
+      .slice(0, 2);
+    items.push({
+      key: 'timing',
+      title: 'Workout Timing → Next-Day Recovery',
+      progress: `${timing.qualifyingBuckets}/2 time windows ready (need ${timing.minBucketSamples}+ paired days per window)`,
+      ratio: topTwo.reduce((a, b) => a + b, 0) / 2,
+      href: '/workout',
+      cta: 'Open Workout →',
+    });
+  }
+  if (study.state === 'locked') {
+    const n = study.minGroupSamples;
+    items.push({
+      key: 'study',
+      title: 'Sleep → Study Focus',
+      progress: `${study.highSleepStudyDays}/${n} after 7.5h+ sleep · ${study.lowSleepStudyDays}/${n} after <7h sleep`,
+      ratio: (share(study.highSleepStudyDays, n) + share(study.lowSleepStudyDays, n)) / 2,
+      href: '/journal',
+      cta: 'Log Study →',
+    });
+  }
+  if (water.state === 'locked') {
+    const n = water.minGroupSamples;
+    items.push({
+      key: 'water',
+      title: 'Hydration → Next-Day Recovery',
+      progress: `${water.highHydrationDays}/${n} goal-met days · ${water.lowHydrationDays}/${n} lower-intake days`,
+      ratio: (share(water.highHydrationDays, n) + share(water.lowHydrationDays, n)) / 2,
+      href: '/',
+      cta: 'Track Water →',
+    });
+  }
+
+  return (
+    <section aria-labelledby="intel-unlocking" className={INTEL_PANEL}>
+      <PanelHeader
+        id="intel-unlocking"
+        title="Insights Unlocking"
+        summary="Each comparison opens once both sides have enough paired days in this window."
+      />
+      <ul className="flex flex-col divide-y divide-outline-subtle">
+        {items.map((item) => (
+          <li key={item.key} className="flex flex-col gap-2 py-4 first:pt-0 last:pb-0">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+              <h4 className="font-body text-[14px] font-medium text-on-surface">{item.title}</h4>
+              <Link href={item.href} className={TEXT_LINK}>
+                {item.cta}
+              </Link>
+            </div>
+            <p className={`${METRIC_SM} text-on-surface-variant`}>{item.progress}</p>
+            <span className="h-1 overflow-hidden rounded-full bg-surface-container-high" aria-hidden="true">
+              <span className="block h-full rounded-full bg-on-surface" style={{ width: `${item.ratio * 100}%` }} />
+            </span>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }

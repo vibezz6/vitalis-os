@@ -1,23 +1,69 @@
-import type { TimeOfDay } from '@/types/os';
+import type { LoadType, TimeOfDay } from '@/types/os';
 
-export function getClientTodayDate(): string {
+export function getClientTimeZone(): string {
   try {
-    return new Intl.DateTimeFormat('en-CA', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date());
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/New_York';
   } catch {
-    return new Date().toISOString().slice(0, 10);
+    return 'America/New_York';
   }
 }
 
-export function getTimeOfDayNow(): TimeOfDay {
-  const h = new Date().getHours();
-  if (h < 12) return 'morning';
-  if (h < 17) return 'afternoon';
-  if (h < 20) return 'evening';
+export function isValidTimeZone(tz: string | null | undefined): tz is string {
+  if (!tz || tz.length > 64) return false;
+  try {
+    Intl.DateTimeFormat('en-US', { timeZone: tz }).format(new Date());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function formatDateInTimeZone(date: Date | string, timeZone: string): string {
+  const dt = typeof date === 'string' ? new Date(date) : date;
+  if (Number.isNaN(dt.getTime())) return new Date().toISOString().slice(0, 10);
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: isValidTimeZone(timeZone) ? timeZone : 'UTC',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(dt);
+  } catch {
+    return dt.toISOString().slice(0, 10);
+  }
+}
+
+export function getHourInTimeZone(date: Date | string, timeZone: string): number {
+  const dt = typeof date === 'string' ? new Date(date) : date;
+  if (Number.isNaN(dt.getTime())) return 12;
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: isValidTimeZone(timeZone) ? timeZone : 'UTC',
+      hour: '2-digit',
+      hour12: false,
+    }).formatToParts(dt);
+    const raw = Number(parts.find((p) => p.type === 'hour')?.value ?? '12');
+    return raw === 24 ? 0 : raw;
+  } catch {
+    return dt.getUTCHours();
+  }
+}
+
+export function getClientTodayDate(timeZone?: string | null): string {
+  return formatDateInTimeZone(new Date(), timeZone || getClientTimeZone());
+}
+
+/** Morning 05:00-11:59, Afternoon 12:00-16:59, Evening 17:00-19:59, Night 20:00-04:59 */
+export function getTimeOfDayFromHour(hour: number): TimeOfDay {
+  const h = ((hour % 24) + 24) % 24;
+  if (h >= 5 && h < 12) return 'morning';
+  if (h >= 12 && h < 17) return 'afternoon';
+  if (h >= 17 && h < 20) return 'evening';
   return 'night';
+}
+
+export function getTimeOfDayNow(timeZone?: string | null): TimeOfDay {
+  return getTimeOfDayFromHour(getHourInTimeZone(new Date(), timeZone || getClientTimeZone()));
 }
 
 export function formatMinutes(min: number | null | undefined): string {
@@ -31,8 +77,45 @@ export function formatMinutes(min: number | null | undefined): string {
 }
 
 export function formatLiters(ml: number | null | undefined): string {
-  if (ml == null || !Number.isFinite(ml)) return '0.0L';
-  return `${(ml / 1000).toFixed(1)}L`;
+  if (ml == null || !Number.isFinite(ml) || ml <= 0) return '0 L';
+  const liters = ml / 1000;
+  const rounded = Math.round(liters * 100) / 100;
+  return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(rounded * 10 === Math.round(rounded * 10) ? 1 : 2)} L`;
+}
+
+export function formatBottleCount(ml: number, bottleSizeMl = 500): string {
+  const safeBottle = bottleSizeMl > 0 ? bottleSizeMl : 500;
+  const raw = Math.max(0, ml) / safeBottle;
+  const snappedHalf = Math.round(raw * 2) / 2;
+  const whole = Math.floor(snappedHalf);
+  const hasHalf = snappedHalf - whole >= 0.49;
+  if (whole === 0 && hasHalf) return '½';
+  if (hasHalf) return `${whole}½`;
+  return String(whole);
+}
+
+export function formatBottlesLabel(ml: number, goalBottles: number, bottleSizeMl = 500): string {
+  const countStr = formatBottleCount(ml, bottleSizeMl);
+  return `${countStr} / ${goalBottles} ${goalBottles === 1 ? 'bottle' : 'bottles'}`;
+}
+
+export function formatBottleAmount(ml: number, bottleSizeMl = 500): string {
+  const safeBottle = bottleSizeMl > 0 ? bottleSizeMl : 500;
+  const ratio = ml / safeBottle;
+  if (Math.abs(ratio - 1) < 0.05) return '1 bottle';
+  if (Math.abs(ratio - 0.5) < 0.05) return '½ bottle';
+  if (ratio > 1 && Math.abs(ratio - Math.round(ratio)) < 0.05) {
+    return `${Math.round(ratio)} bottles`;
+  }
+  return `${ml} ml`;
+}
+
+export function formatHeightFeetInches(inches: number | null | undefined): string {
+  if (inches == null || !Number.isFinite(inches)) return '—';
+  const rounded = Math.round(inches);
+  const feet = Math.floor(rounded / 12);
+  const rem = rounded % 12;
+  return `${feet}' ${rem}"`;
 }
 
 export function formatDateShort(dayDate: string): string {
@@ -61,21 +144,26 @@ export function formatDateRelative(dayDate: string, todayDate: string): string {
   const diffMs = Date.parse(`${todayDate}T12:00:00Z`) - Date.parse(`${dayDate}T12:00:00Z`);
   const diffDays = Math.round(diffMs / 86_400_000);
   if (diffDays === 1) return 'Yesterday';
+  if (diffDays === -1) return 'Tomorrow';
   return formatDateShort(dayDate);
 }
 
-export function formatTimeClock(iso: string | null | undefined): string {
+export function formatTimeShort(iso: string | null | undefined, timeZone?: string | null): string {
   if (!iso) return '—';
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return '—';
   return new Intl.DateTimeFormat('en-US', {
-    hour: '2-digit',
+    hour: 'numeric',
     minute: '2-digit',
     hour12: true,
-  }).format(dt);
+    timeZone: isValidTimeZone(timeZone) ? timeZone : undefined,
+  })
+    .format(dt)
+    .replace(' AM', 'a')
+    .replace(' PM', 'p');
 }
 
-export function formatTime24(iso: string | null | undefined): string {
+export function formatTime24(iso: string | null | undefined, timeZone?: string | null): string {
   if (!iso) return '—';
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return '—';
@@ -83,21 +171,30 @@ export function formatTime24(iso: string | null | undefined): string {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
+    timeZone: isValidTimeZone(timeZone) ? timeZone : undefined,
   }).format(dt);
 }
 
-export function formatLastSynced(iso: string | null | undefined): string {
+export function formatLastSyncedCompact(iso: string | null | undefined): string {
+  if (!iso) return 'Not synced';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return 'Not synced';
+  const diffMin = Math.max(0, Math.round((Date.now() - dt.getTime()) / 60_000));
+  if (diffMin < 1) return 'Just now';
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHrs = Math.floor(diffMin / 60);
+  if (diffHrs < 24) return `${diffHrs}h ago`;
+  const diffDays = Math.floor(diffHrs / 24);
+  return `${diffDays}d ago`;
+}
+
+export function formatLastSynced(iso: string | null | undefined, timeZone?: string | null): string {
   if (!iso) return 'Not synced yet';
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return 'Not synced yet';
-  const diffMin = Math.max(0, Math.round((Date.now() - dt.getTime()) / 60_000));
-  const clock = formatTimeClock(iso);
-  if (diffMin < 1) return `Just now · ${clock}`;
-  if (diffMin < 60) return `${clock} · ${diffMin}m ago`;
-  const diffHrs = Math.floor(diffMin / 60);
-  if (diffHrs < 24) return `${clock} · ${diffHrs}h ago`;
-  const dayLabel = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(dt);
-  return `${dayLabel}, ${clock}`;
+  const compact = formatLastSyncedCompact(iso);
+  const clock = formatTimeShort(iso, timeZone);
+  return `${clock} · ${compact}`;
 }
 
 export function getRecoveryColorClass(score: number | null | undefined): string {
@@ -115,17 +212,17 @@ export function getRecoveryBgClass(score: number | null | undefined): string {
 }
 
 export function getRecoveryStatusLabel(score: number | null | undefined): string {
-  if (score == null || !Number.isFinite(score)) return 'Awaiting sync';
+  if (score == null || !Number.isFinite(score)) return 'No score yet';
   if (score >= 67) return 'Green · Primed';
   if (score >= 34) return 'Amber · Steady';
   return 'Red · Recover';
 }
 
-export function getStrainTarget(recoveryScore: number | null | undefined): string {
-  if (recoveryScore == null || !Number.isFinite(recoveryScore)) return 'Target —';
-  if (recoveryScore >= 67) return 'Target 13.0–16.5';
-  if (recoveryScore >= 34) return 'Target 9.5–13.0';
-  return 'Target 4.0–8.5';
+export function getLoadTypeUnitLabel(loadType: LoadType): string {
+  if (loadType === 'added') return '+ lb';
+  if (loadType === 'per_hand') return 'lb / hand';
+  if (loadType === 'total') return 'lb';
+  return 'BW';
 }
 
 export function extractZoneMinutes(zoneDurations: unknown): {

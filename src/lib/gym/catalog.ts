@@ -2,8 +2,10 @@ import type {
   CustomExerciseRow,
   EquipmentType,
   ExerciseGhost,
+  ExerciseUnit,
+  LoadType,
   MuscleGroup,
-  MuscleReadiness,
+  MuscleRecency,
   RecoveryZone,
   WorkoutSession,
   WorkoutSet,
@@ -17,6 +19,8 @@ export interface ExerciseDefinition {
   equipmentLabel: string;
   primaryMuscle: MuscleGroup;
   secondaryMuscles: MuscleGroup[];
+  loadType: LoadType;
+  unit: ExerciseUnit;
   defaultSets: number;
   defaultReps: string;
   weighted: boolean;
@@ -49,18 +53,22 @@ export const EXERCISE_CATALOG: ExerciseDefinition[] = [
     equipmentLabel: 'Pull-Up Bar',
     primaryMuscle: 'back',
     secondaryMuscles: ['arms', 'core'],
+    loadType: 'added',
+    unit: 'reps',
     defaultSets: 4,
-    defaultReps: '8-15',
+    defaultReps: '8-12',
     weighted: true,
     cue: 'Full dead hang at bottom, drive elbows down toward ribs.',
   },
   {
     slug: 'chin-ups',
-    name: 'Weighted Chin-Ups',
+    name: 'Chin-Ups',
     equipment: 'pullup-station',
     equipmentLabel: 'Pull-Up Bar',
     primaryMuscle: 'arms',
     secondaryMuscles: ['back'],
+    loadType: 'added',
+    unit: 'reps',
     defaultSets: 3,
     defaultReps: '8-12',
     weighted: true,
@@ -73,7 +81,9 @@ export const EXERCISE_CATALOG: ExerciseDefinition[] = [
     equipmentLabel: 'Pull-Up Bar',
     primaryMuscle: 'core',
     secondaryMuscles: ['arms'],
-    defaultSets: 4,
+    loadType: 'added',
+    unit: 'reps',
+    defaultSets: 3,
     defaultReps: '10-15',
     weighted: false,
     cue: 'Curl pelvis up at the top, control the descent with zero swing.',
@@ -85,6 +95,8 @@ export const EXERCISE_CATALOG: ExerciseDefinition[] = [
     equipmentLabel: 'Pull-Up Bar',
     primaryMuscle: 'core',
     secondaryMuscles: [],
+    loadType: 'bodyweight',
+    unit: 'reps',
     defaultSets: 3,
     defaultReps: '12-16',
     weighted: false,
@@ -92,11 +104,13 @@ export const EXERCISE_CATALOG: ExerciseDefinition[] = [
   },
   {
     slug: 'chest-dips',
-    name: 'Weighted Chest Dips',
+    name: 'Chest Dips',
     equipment: 'dip-station',
     equipmentLabel: 'Dip Station',
     primaryMuscle: 'chest',
     secondaryMuscles: ['arms', 'shoulders'],
+    loadType: 'added',
+    unit: 'reps',
     defaultSets: 4,
     defaultReps: '8-12',
     weighted: true,
@@ -109,6 +123,8 @@ export const EXERCISE_CATALOG: ExerciseDefinition[] = [
     equipmentLabel: 'Dip Station',
     primaryMuscle: 'arms',
     secondaryMuscles: ['chest'],
+    loadType: 'added',
+    unit: 'reps',
     defaultSets: 3,
     defaultReps: '10-15',
     weighted: true,
@@ -116,11 +132,13 @@ export const EXERCISE_CATALOG: ExerciseDefinition[] = [
   },
   {
     slug: 'dip-bar-l-sit',
-    name: 'Dip Bar L-Sit Hold (sec)',
+    name: 'Dip Bar L-Sit Hold',
     equipment: 'dip-station',
     equipmentLabel: 'Dip Station',
     primaryMuscle: 'core',
     secondaryMuscles: ['shoulders'],
+    loadType: 'bodyweight',
+    unit: 'sec',
     defaultSets: 3,
     defaultReps: '20-35',
     weighted: false,
@@ -133,6 +151,8 @@ export const EXERCISE_CATALOG: ExerciseDefinition[] = [
     equipmentLabel: 'Squat Rack',
     primaryMuscle: 'legs',
     secondaryMuscles: ['core'],
+    loadType: 'total',
+    unit: 'reps',
     defaultSets: 4,
     defaultReps: '8-12',
     weighted: true,
@@ -140,13 +160,15 @@ export const EXERCISE_CATALOG: ExerciseDefinition[] = [
   },
   {
     slug: 'bulgarian-split-squat',
-    name: 'DB Bulgarian Split Squats',
-    equipment: 'weighted-squat',
-    equipmentLabel: 'Squat Rack',
+    name: 'DB Bulgarian Split Squats (per leg)',
+    equipment: 'dumbbells',
+    equipmentLabel: 'Dumbbells',
     primaryMuscle: 'legs',
     secondaryMuscles: ['core'],
+    loadType: 'per_hand',
+    unit: 'reps',
     defaultSets: 3,
-    defaultReps: '10',
+    defaultReps: '8-10',
     weighted: true,
     cue: 'Control the eccentric and drive through front glute.',
   },
@@ -157,8 +179,10 @@ export const EXERCISE_CATALOG: ExerciseDefinition[] = [
     equipmentLabel: 'Dumbbells',
     primaryMuscle: 'chest',
     secondaryMuscles: ['arms', 'shoulders'],
+    loadType: 'per_hand',
+    unit: 'reps',
     defaultSets: 4,
-    defaultReps: '10-12',
+    defaultReps: '8-12',
     weighted: true,
     cue: '45-degree elbow path, steady eccentric control.',
   },
@@ -169,7 +193,9 @@ export const EXERCISE_CATALOG: ExerciseDefinition[] = [
     equipmentLabel: 'Dumbbells',
     primaryMuscle: 'shoulders',
     secondaryMuscles: ['arms', 'core'],
-    defaultSets: 4,
+    loadType: 'per_hand',
+    unit: 'reps',
+    defaultSets: 3,
     defaultReps: '8-12',
     weighted: true,
     cue: 'Ribs down, glutes braced, press straight overhead.',
@@ -181,6 +207,8 @@ export const EXERCISE_CATALOG: ExerciseDefinition[] = [
     equipmentLabel: 'Dumbbells',
     primaryMuscle: 'shoulders',
     secondaryMuscles: [],
+    loadType: 'per_hand',
+    unit: 'reps',
     defaultSets: 3,
     defaultReps: '12-16',
     weighted: true,
@@ -188,12 +216,14 @@ export const EXERCISE_CATALOG: ExerciseDefinition[] = [
   },
   {
     slug: 'db-single-arm-row',
-    name: 'Single-Arm Dumbbell Row',
+    name: 'Single-Arm Dumbbell Row (per side)',
     equipment: 'dumbbells',
     equipmentLabel: 'Dumbbells',
     primaryMuscle: 'back',
     secondaryMuscles: ['arms'],
-    defaultSets: 4,
+    loadType: 'total',
+    unit: 'reps',
+    defaultSets: 3,
     defaultReps: '10-12',
     weighted: true,
     cue: 'Pull dumbbell toward hip pocket for full lat engagement.',
@@ -205,6 +235,8 @@ export const EXERCISE_CATALOG: ExerciseDefinition[] = [
     equipmentLabel: 'Dumbbells',
     primaryMuscle: 'legs',
     secondaryMuscles: ['back', 'core'],
+    loadType: 'per_hand',
+    unit: 'reps',
     defaultSets: 3,
     defaultReps: '10-12',
     weighted: true,
@@ -217,10 +249,40 @@ export const EXERCISE_CATALOG: ExerciseDefinition[] = [
     equipmentLabel: 'Dumbbells',
     primaryMuscle: 'arms',
     secondaryMuscles: [],
+    loadType: 'per_hand',
+    unit: 'reps',
     defaultSets: 3,
     defaultReps: '10-14',
     weighted: true,
     cue: 'Elbows pinned to sides, zero torso momentum.',
+  },
+  {
+    slug: 'push-ups',
+    name: 'Push-Ups',
+    equipment: 'bodyweight',
+    equipmentLabel: 'Bodyweight',
+    primaryMuscle: 'chest',
+    secondaryMuscles: ['arms', 'shoulders', 'core'],
+    loadType: 'added',
+    unit: 'reps',
+    defaultSets: 3,
+    defaultReps: '12-20',
+    weighted: false,
+    cue: 'Straight torso line, chest touches near floor, full lockout.',
+  },
+  {
+    slug: 'plank-hold',
+    name: 'Forearm Plank',
+    equipment: 'bodyweight',
+    equipmentLabel: 'Bodyweight',
+    primaryMuscle: 'core',
+    secondaryMuscles: ['shoulders'],
+    loadType: 'bodyweight',
+    unit: 'sec',
+    defaultSets: 3,
+    defaultReps: '45-60',
+    weighted: false,
+    cue: 'Ribs tucked, glutes squeezed, steady nasal breathing.',
   },
 ];
 
@@ -232,10 +294,10 @@ export const BUILTIN_TEMPLATES: WorkoutTemplate[] = [
     focus: 'Back · Chest · Core',
     isBuiltIn: true,
     exercises: [
-      { slug: 'pull-ups', name: 'Strict Pull-Ups', equipment: 'pullup-station', muscle_group: 'back', target_sets: 4, target_reps: 12, target_weight_lb: 0, rest_seconds: 90 },
-      { slug: 'chest-dips', name: 'Weighted Chest Dips', equipment: 'dip-station', muscle_group: 'chest', target_sets: 4, target_reps: 12, target_weight_lb: 0, rest_seconds: 90 },
-      { slug: 'hanging-leg-raises', name: 'Hanging Leg Raises', equipment: 'pullup-station', muscle_group: 'core', target_sets: 4, target_reps: 12, target_weight_lb: 0, rest_seconds: 60 },
-      { slug: 'db-hammer-curls', name: 'Dumbbell Hammer Curls', equipment: 'dumbbells', muscle_group: 'arms', target_sets: 3, target_reps: 12, target_weight_lb: 30, rest_seconds: 60 },
+      { slug: 'pull-ups', name: 'Strict Pull-Ups', equipment: 'pullup-station', muscle_group: 'back', load_type: 'added', unit: 'reps', target_sets: 3, target_reps: 10, target_weight_lb: 0, rest_seconds: 90 },
+      { slug: 'chest-dips', name: 'Chest Dips', equipment: 'dip-station', muscle_group: 'chest', load_type: 'added', unit: 'reps', target_sets: 3, target_reps: 10, target_weight_lb: 0, rest_seconds: 90 },
+      { slug: 'hanging-leg-raises', name: 'Hanging Leg Raises', equipment: 'pullup-station', muscle_group: 'core', load_type: 'added', unit: 'reps', target_sets: 3, target_reps: 12, target_weight_lb: 0, rest_seconds: 60 },
+      { slug: 'db-hammer-curls', name: 'Dumbbell Hammer Curls', equipment: 'dumbbells', muscle_group: 'arms', load_type: 'per_hand', unit: 'reps', target_sets: 3, target_reps: 12, target_weight_lb: 0, rest_seconds: 60 },
     ],
   },
   {
@@ -245,10 +307,10 @@ export const BUILTIN_TEMPLATES: WorkoutTemplate[] = [
     focus: 'Legs · Glutes · Core',
     isBuiltIn: true,
     exercises: [
-      { slug: 'weighted-squats', name: 'Weighted Squats', equipment: 'weighted-squat', muscle_group: 'legs', target_sets: 4, target_reps: 10, target_weight_lb: 95, rest_seconds: 120 },
-      { slug: 'db-rdl', name: 'Dumbbell Romanian Deadlift', equipment: 'dumbbells', muscle_group: 'legs', target_sets: 3, target_reps: 12, target_weight_lb: 45, rest_seconds: 90 },
-      { slug: 'bulgarian-split-squat', name: 'DB Bulgarian Split Squats', equipment: 'weighted-squat', muscle_group: 'legs', target_sets: 3, target_reps: 10, target_weight_lb: 30, rest_seconds: 90 },
-      { slug: 'hanging-knee-twists', name: 'Hanging Oblique Knee Raises', equipment: 'pullup-station', muscle_group: 'core', target_sets: 3, target_reps: 14, target_weight_lb: 0, rest_seconds: 60 },
+      { slug: 'weighted-squats', name: 'Weighted Squats', equipment: 'weighted-squat', muscle_group: 'legs', load_type: 'total', unit: 'reps', target_sets: 4, target_reps: 8, target_weight_lb: 0, rest_seconds: 120 },
+      { slug: 'db-rdl', name: 'Dumbbell Romanian Deadlift', equipment: 'dumbbells', muscle_group: 'legs', load_type: 'per_hand', unit: 'reps', target_sets: 3, target_reps: 10, target_weight_lb: 0, rest_seconds: 90 },
+      { slug: 'bulgarian-split-squat', name: 'DB Bulgarian Split Squats (per leg)', equipment: 'dumbbells', muscle_group: 'legs', load_type: 'per_hand', unit: 'reps', target_sets: 3, target_reps: 10, target_weight_lb: 0, rest_seconds: 90 },
+      { slug: 'hanging-knee-twists', name: 'Hanging Oblique Knee Raises', equipment: 'pullup-station', muscle_group: 'core', load_type: 'bodyweight', unit: 'reps', target_sets: 3, target_reps: 12, target_weight_lb: 0, rest_seconds: 60 },
     ],
   },
   {
@@ -258,11 +320,11 @@ export const BUILTIN_TEMPLATES: WorkoutTemplate[] = [
     focus: 'Chest · Back · Shoulders · Arms',
     isBuiltIn: true,
     exercises: [
-      { slug: 'pull-ups', name: 'Strict Pull-Ups', equipment: 'pullup-station', muscle_group: 'back', target_sets: 4, target_reps: 12, target_weight_lb: 0, rest_seconds: 90 },
-      { slug: 'db-overhead-press', name: 'Dumbbell Overhead Press', equipment: 'dumbbells', muscle_group: 'shoulders', target_sets: 4, target_reps: 10, target_weight_lb: 35, rest_seconds: 90 },
-      { slug: 'tricep-dips', name: 'Upright Tricep Dips', equipment: 'dip-station', muscle_group: 'arms', target_sets: 3, target_reps: 12, target_weight_lb: 0, rest_seconds: 75 },
-      { slug: 'db-single-arm-row', name: 'Single-Arm Dumbbell Row', equipment: 'dumbbells', muscle_group: 'back', target_sets: 3, target_reps: 12, target_weight_lb: 50, rest_seconds: 75 },
-      { slug: 'db-lateral-raises', name: 'Dumbbell Lateral Raises', equipment: 'dumbbells', muscle_group: 'shoulders', target_sets: 3, target_reps: 15, target_weight_lb: 15, rest_seconds: 45 },
+      { slug: 'pull-ups', name: 'Strict Pull-Ups', equipment: 'pullup-station', muscle_group: 'back', load_type: 'added', unit: 'reps', target_sets: 3, target_reps: 10, target_weight_lb: 0, rest_seconds: 90 },
+      { slug: 'db-overhead-press', name: 'Dumbbell Overhead Press', equipment: 'dumbbells', muscle_group: 'shoulders', load_type: 'per_hand', unit: 'reps', target_sets: 3, target_reps: 10, target_weight_lb: 0, rest_seconds: 90 },
+      { slug: 'tricep-dips', name: 'Upright Tricep Dips', equipment: 'dip-station', muscle_group: 'arms', load_type: 'added', unit: 'reps', target_sets: 3, target_reps: 12, target_weight_lb: 0, rest_seconds: 75 },
+      { slug: 'db-single-arm-row', name: 'Single-Arm Dumbbell Row (per side)', equipment: 'dumbbells', muscle_group: 'back', load_type: 'total', unit: 'reps', target_sets: 3, target_reps: 12, target_weight_lb: 0, rest_seconds: 75 },
+      { slug: 'db-lateral-raises', name: 'Dumbbell Lateral Raises', equipment: 'dumbbells', muscle_group: 'shoulders', load_type: 'per_hand', unit: 'reps', target_sets: 3, target_reps: 15, target_weight_lb: 0, rest_seconds: 45 },
     ],
   },
 ];
@@ -279,6 +341,14 @@ export function mergeExerciseCatalog(customRows: CustomExerciseRow[]): ExerciseD
     )
       ? row.primary_muscle
       : 'core') as MuscleGroup;
+    const loadType: LoadType = !row.weighted
+      ? 'bodyweight'
+      : eq === 'dumbbells'
+        ? 'per_hand'
+        : eq === 'pullup-station' || eq === 'dip-station'
+          ? 'added'
+          : 'total';
+    const unit: ExerciseUnit = /\(sec\)|\bhold\b|\bplank\b/i.test(row.name) ? 'sec' : 'reps';
     return {
       slug: row.slug,
       name: row.name,
@@ -286,6 +356,8 @@ export function mergeExerciseCatalog(customRows: CustomExerciseRow[]): ExerciseD
       equipmentLabel: EQUIPMENT_LABELS[eq],
       primaryMuscle: muscle,
       secondaryMuscles: [],
+      loadType,
+      unit,
       defaultSets: row.default_sets,
       defaultReps: row.default_reps,
       weighted: row.weighted,
@@ -294,6 +366,19 @@ export function mergeExerciseCatalog(customRows: CustomExerciseRow[]): ExerciseD
     };
   });
   return [...customDefs, ...EXERCISE_CATALOG];
+}
+
+export function computeSetVolumeLb(params: {
+  reps: number;
+  weightLb: number;
+  loadType: LoadType;
+  unit: ExerciseUnit;
+}): number {
+  if (params.unit === 'sec' || params.loadType === 'bodyweight' || params.weightLb <= 0) {
+    return 0;
+  }
+  const effectiveWeight = params.loadType === 'per_hand' ? params.weightLb * 2 : params.weightLb;
+  return Math.round(params.reps * effectiveWeight * 10) / 10;
 }
 
 export function estimate1RM(weightLb: number, reps: number): number {
@@ -309,50 +394,51 @@ export function getRecoveryZone(score: number | null | undefined): RecoveryZone 
   return 'red';
 }
 
-export function computeMuscleReadiness(
+export function computeMuscleRecency(
   sessions: Array<WorkoutSession & { sets: WorkoutSet[] }>,
+  todayDate: string,
   nowMs = Date.now(),
-): Record<MuscleGroup, MuscleReadiness> {
+): Record<MuscleGroup, MuscleRecency> {
   const groups: MuscleGroup[] = ['chest', 'back', 'shoulders', 'arms', 'core', 'legs'];
-  const result = {} as Record<MuscleGroup, MuscleReadiness>;
+  const result = {} as Record<MuscleGroup, MuscleRecency>;
+  const todayMs = Date.parse(`${todayDate}T12:00:00Z`);
 
   for (const group of groups) {
     let latestMs: number | null = null;
-    let fatigue = 0;
-    let recentSets = 0;
+    let latestDate: string | null = null;
+    let recentSets7d = 0;
 
     for (const session of sessions) {
-      const sessionMs = new Date(session.started_at).getTime();
-      const hoursAgo = Math.max(0, (nowMs - sessionMs) / 3_600_000);
-      if (hoursAgo > 72) continue;
-
-      const decay = Math.max(0, 1 - hoursAgo / 72);
+      const sessionMs = Date.parse(session.started_at);
       const matchingSets = session.sets.filter((s) => s.muscle_group === group);
       const secondaryMatch = session.muscles_worked.includes(group) && matchingSets.length === 0;
 
       if (matchingSets.length > 0 || secondaryMatch) {
         if (latestMs === null || sessionMs > latestMs) {
           latestMs = sessionMs;
+          latestDate = session.day_date;
         }
-        const setCount = matchingSets.length || 3;
-        recentSets += setCount;
-        fatigue += Math.min(75, setCount * 13) * decay;
+        const hoursAgo = Math.max(0, (nowMs - sessionMs) / 3_600_000);
+        if (hoursAgo <= 168) {
+          recentSets7d += matchingSets.length || 2;
+        }
       }
     }
 
-    const readiness = Math.max(18, Math.min(100, Math.round(100 - fatigue)));
     const hoursSinceTrained =
       latestMs !== null ? Math.round(((nowMs - latestMs) / 3_600_000) * 10) / 10 : null;
-    const status: MuscleReadiness['status'] =
-      readiness >= 75 ? 'fresh' : readiness >= 48 ? 'recovering' : 'fatigued';
+    const daysSinceTrained =
+      latestDate !== null
+        ? Math.max(0, Math.round((todayMs - Date.parse(`${latestDate}T12:00:00Z`)) / 86_400_000))
+        : null;
 
     result[group] = {
       group,
       label: MUSCLE_LABELS[group],
-      readiness,
+      daysSinceTrained,
       hoursSinceTrained,
-      status,
-      recentSets,
+      lastTrainedDate: latestDate,
+      recentSets7d,
     };
   }
 
@@ -376,30 +462,44 @@ export function computeExerciseGhosts(
       const ordered = [...sets].sort((a, b) => a.set_number - b.set_number);
       const bestWeight = Math.max(...ordered.map((s) => Number(s.weight_lb || 0)));
       const bestReps = Math.max(...ordered.map((s) => s.reps));
+      const unit: ExerciseUnit = ordered[0]?.unit === 'sec' ? 'sec' : 'reps';
+      const loadType: LoadType =
+        ordered[0]?.load_type === 'bodyweight' ||
+        ordered[0]?.load_type === 'added' ||
+        ordered[0]?.load_type === 'per_hand' ||
+        ordered[0]?.load_type === 'total'
+          ? ordered[0].load_type
+          : bestWeight > 0
+            ? 'total'
+            : 'bodyweight';
 
+      const allSameWeight = ordered.every(
+        (s) => Number(s.weight_lb || 0) === Number(ordered[0].weight_lb || 0),
+      );
+      const unitSuffix = unit === 'sec' ? 's' : ' reps';
       const summary =
-        bestWeight > 0
+        bestWeight > 0 && allSameWeight
           ? `${ordered.map((s) => s.reps).join(' · ')} @ ${bestWeight} lb`
-          : `${ordered.map((s) => s.reps).join(' · ')} reps`;
+          : bestWeight > 0
+            ? ordered
+                .map((s) => `${Number(s.weight_lb || 0)}×${s.reps}`)
+                .join(' · ') + ' lb'
+            : `${ordered.map((s) => s.reps).join(' · ')}${unitSuffix}`;
 
       ghosts[slug] = {
         exerciseSlug: slug,
-        lastDate: session.started_at,
+        lastDate: session.day_date,
         setsSummary: summary,
         bestReps,
         bestWeightLb: bestWeight,
+        unit,
+        loadType,
+        lastSets: ordered.map((s) => ({
+          reps: s.reps,
+          weightLb: Number(s.weight_lb || 0),
+        })),
       };
     }
   }
   return ghosts;
-}
-
-export function computeEffectiveWaterGoal(baseGoalMl: number, strain: number | null | undefined) {
-  const safeStrain = typeof strain === 'number' && Number.isFinite(strain) ? strain : 0;
-  const bonus = safeStrain > 8 ? Math.min(1500, Math.round(((safeStrain - 8) * 100) / 50) * 50) : 0;
-  return {
-    baseGoalMl,
-    strainBonusMl: bonus,
-    effectiveGoalMl: baseGoalMl + bonus,
-  };
 }

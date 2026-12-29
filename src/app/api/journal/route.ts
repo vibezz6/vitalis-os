@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
 import { normalizeDailyEntry, normalizeQuickNotes } from '@/lib/analytics/insights';
+import { formatTime24, isValidTimeZone } from '@/lib/format';
 import type { Json } from '@/types/database';
 import type { QuickNoteItem } from '@/types/os';
 
@@ -19,6 +20,7 @@ const AppendBulletSchema = z.object({
   action: z.literal('append_bullet'),
   day_date: DateString,
   text: z.string().trim().min(1).max(600),
+  bullet_id: z.string().uuid().optional(),
 });
 
 const UpsertDayEntrySchema = z.object({
@@ -40,6 +42,12 @@ const PatchJournalSchema = z.discriminatedUnion('action', [
     day_date: DateString,
     bullet_id: z.string().min(1),
     remove_after: z.boolean().optional().default(true),
+  }),
+  z.object({
+    action: z.literal('restore_bullet'),
+    day_date: DateString,
+    bullet: QuickNoteSchema,
+    journal_markdown: z.string().max(40000),
   }),
   z.object({
     action: z.literal('update_bullet'),
@@ -95,7 +103,7 @@ export async function GET(request: Request) {
     .select('*')
     .eq('user_id', user.id)
     .order('day_date', { ascending: false })
-    .limit(180);
+    .limit(200);
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   return NextResponse.json({ entries: (data ?? []).map(normalizeDailyEntry) });
@@ -108,7 +116,6 @@ export async function POST(request: Request) {
   const body = await request.json().catch(() => null);
   const nowIso = new Date().toISOString();
 
-  // Instant quick-bullet capture
   const bulletParsed = AppendBulletSchema.safeParse(body);
   if (bulletParsed.success) {
     const cleanText = stripBulletPrefix(bulletParsed.data.text);
@@ -124,12 +131,22 @@ export async function POST(request: Request) {
       .maybeSingle();
 
     const prevBullets = normalizeQuickNotes(existing?.quick_notes);
+    const desiredId = bulletParsed.data.bullet_id || crypto.randomUUID();
+    const alreadyExists = prevBullets.find((b) => b.id === desiredId);
+    if (alreadyExists && existing) {
+      return NextResponse.json(
+        { entry: normalizeDailyEntry(existing), bullet: alreadyExists },
+        { status: 200 },
+      );
+    }
+
     const newItem: QuickNoteItem = {
-      id: crypto.randomUUID(),
+      id: desiredId,
       text: cleanText,
       created_at: nowIso,
     };
     const nextBullets = [...prevBullets, newItem];
+    const nextRevision = (existing?.revision ?? 0) + 1;
 
     const { data, error } = await supabase
       .from('daily_entries')
@@ -138,6 +155,7 @@ export async function POST(request: Request) {
           user_id: user.id,
           day_date: bulletParsed.data.day_date,
           quick_notes: nextBullets as unknown as NonNullable<Json>,
+          revision: nextRevision,
           updated_at: nowIso,
         },
         { onConflict: 'user_id,day_date' },
@@ -151,10 +169,12 @@ export async function POST(request: Request) {
     }
 
     metric('journal.bullet_added', 1, { outcome: 'success' });
-    return NextResponse.json({ entry: normalizeDailyEntry(data), bullet: newItem }, { status: 201 });
+    return NextResponse.json(
+      { entry: normalizeDailyEntry(data), bullet: newItem },
+      { status: 201 },
+    );
   }
 
-  // Full day entry upsert
   const dayParsed = UpsertDayEntrySchema.safeParse(body);
   if (!dayParsed.success) {
     return NextResponse.json({ error: 'Invalid journal payload' }, { status: 400 });
@@ -163,9 +183,17 @@ export async function POST(request: Request) {
   const { action: _action, quick_notes, ...fields } = dayParsed.data;
   void _action;
 
+  const { data: existing } = await supabase
+    .from('daily_entries')
+    .select('revision')
+    .eq('user_id', user.id)
+    .eq('day_date', fields.day_date)
+    .maybeSingle();
+
   const upsertPayload: Record<string, unknown> = {
     user_id: user.id,
     ...fields,
+    revision: (existing?.revision ?? 0) + 1,
     updated_at: nowIso,
   };
   if (quick_notes !== undefined) {
@@ -203,9 +231,17 @@ export async function PATCH(request: Request) {
   if (payload.action === 'update_day') {
     const { action: _a, quick_notes, ...rest } = payload;
     void _a;
+    const { data: existing } = await supabase
+      .from('daily_entries')
+      .select('revision')
+      .eq('user_id', user.id)
+      .eq('day_date', rest.day_date)
+      .maybeSingle();
+
     const upsertRow: Record<string, unknown> = {
       user_id: user.id,
       ...rest,
+      revision: (existing?.revision ?? 0) + 1,
       updated_at: nowIso,
     };
     if (quick_notes !== undefined) {
@@ -234,12 +270,37 @@ export async function PATCH(request: Request) {
   }
 
   const bullets = normalizeQuickNotes(existing.quick_notes);
+  const nextRevision = (existing.revision ?? 1) + 1;
+
+  if (payload.action === 'restore_bullet') {
+    const existsAlready = bullets.some((b) => b.id === payload.bullet.id);
+    const nextBullets = existsAlready ? bullets : [...bullets, payload.bullet];
+    const { data, error } = await supabase
+      .from('daily_entries')
+      .update({
+        quick_notes: nextBullets as unknown as NonNullable<Json>,
+        journal_markdown: payload.journal_markdown,
+        revision: nextRevision,
+        updated_at: nowIso,
+      })
+      .eq('id', existing.id)
+      .eq('user_id', user.id)
+      .select('*')
+      .single();
+
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ entry: normalizeDailyEntry(data) });
+  }
 
   if (payload.action === 'delete_bullet') {
     const nextBullets = bullets.filter((b) => b.id !== payload.bullet_id);
     const { data, error } = await supabase
       .from('daily_entries')
-      .update({ quick_notes: nextBullets as unknown as NonNullable<Json>, updated_at: nowIso })
+      .update({
+        quick_notes: nextBullets as unknown as NonNullable<Json>,
+        revision: nextRevision,
+        updated_at: nowIso,
+      })
       .eq('id', existing.id)
       .eq('user_id', user.id)
       .select('*')
@@ -256,7 +317,11 @@ export async function PATCH(request: Request) {
     );
     const { data, error } = await supabase
       .from('daily_entries')
-      .update({ quick_notes: nextBullets as unknown as NonNullable<Json>, updated_at: nowIso })
+      .update({
+        quick_notes: nextBullets as unknown as NonNullable<Json>,
+        revision: nextRevision,
+        updated_at: nowIso,
+      })
       .eq('id', existing.id)
       .eq('user_id', user.id)
       .select('*')
@@ -266,14 +331,24 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ entry: normalizeDailyEntry(data) });
   }
 
-  // promote_bullet -> expand quick bullet into rich journal_markdown prose block
+  // promote_bullet -> expand quick bullet into a timestamped prose heading + fresh line
   const target = bullets.find((b) => b.id === payload.bullet_id);
   if (!target) {
     return NextResponse.json({ error: 'Quick note not found' }, { status: 404 });
   }
 
-  const existingMd = existing.journal_markdown.trim();
-  const nextMd = existingMd ? `${existingMd}\n\n${target.text}` : target.text;
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('timezone')
+    .eq('id', user.id)
+    .maybeSingle();
+  const tz = isValidTimeZone(profile?.timezone) ? profile.timezone : 'America/New_York';
+  const stamp = formatTime24(target.created_at, tz);
+  const block = `### ${stamp}\n${target.text}\n`;
+
+  const previousMarkdown = existing.journal_markdown;
+  const existingMd = previousMarkdown.trimEnd();
+  const nextMd = existingMd ? `${existingMd}\n\n${block}` : block;
   const nextBullets = payload.remove_after
     ? bullets.filter((b) => b.id !== payload.bullet_id)
     : bullets;
@@ -283,6 +358,7 @@ export async function PATCH(request: Request) {
     .update({
       journal_markdown: nextMd,
       quick_notes: nextBullets as unknown as NonNullable<Json>,
+      revision: nextRevision,
       updated_at: nowIso,
     })
     .eq('id', existing.id)
@@ -291,7 +367,11 @@ export async function PATCH(request: Request) {
     .single();
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ entry: normalizeDailyEntry(data) });
+  return NextResponse.json({
+    entry: normalizeDailyEntry(data),
+    promotedBullet: target,
+    previousMarkdown,
+  });
 }
 
 export async function DELETE(request: Request) {
@@ -319,7 +399,11 @@ export async function DELETE(request: Request) {
     const nextBullets = normalizeQuickNotes(existing.quick_notes).filter((b) => b.id !== bulletId);
     const { data, error } = await supabase
       .from('daily_entries')
-      .update({ quick_notes: nextBullets as unknown as NonNullable<Json>, updated_at: new Date().toISOString() })
+      .update({
+        quick_notes: nextBullets as unknown as NonNullable<Json>,
+        revision: (existing.revision ?? 1) + 1,
+        updated_at: new Date().toISOString(),
+      })
       .eq('id', existing.id)
       .eq('user_id', user.id)
       .select('*')

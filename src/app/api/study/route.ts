@@ -4,6 +4,7 @@ import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
 
 const CreateStudySchema = z.object({
+  id: z.string().uuid().optional(),
   day_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   subject: z.string().trim().min(1).max(80),
   topic: z.string().trim().max(160).nullable().optional(),
@@ -14,7 +15,7 @@ const CreateStudySchema = z.object({
   notes: z.string().trim().max(1000).nullable().optional(),
 });
 
-const PatchStudySchema = CreateStudySchema.partial().extend({
+const PatchStudySchema = CreateStudySchema.omit({ id: true }).partial().extend({
   id: z.string().uuid(),
 });
 
@@ -50,9 +51,22 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Invalid study session fields' }, { status: 400 });
   }
 
+  if (parsed.data.id) {
+    const { data: existing } = await supabase
+      .from('study_sessions')
+      .select('*')
+      .eq('id', parsed.data.id)
+      .eq('user_id', user.id)
+      .maybeSingle();
+    if (existing) {
+      return NextResponse.json({ session: existing }, { status: 200 });
+    }
+  }
+
   const { data, error } = await supabase
     .from('study_sessions')
     .insert({
+      ...(parsed.data.id ? { id: parsed.data.id } : {}),
       user_id: user.id,
       day_date: parsed.data.day_date,
       subject: parsed.data.subject,

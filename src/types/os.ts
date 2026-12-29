@@ -9,11 +9,24 @@ export type EquipmentType =
   | 'weighted-squat'
   | 'bodyweight';
 
+export type LoadType = 'bodyweight' | 'added' | 'per_hand' | 'total';
+export type ExerciseUnit = 'reps' | 'sec';
+
 export type RecoveryZone = 'green' | 'amber' | 'red' | 'unknown';
 
 export type TimeOfDay = 'morning' | 'afternoon' | 'evening' | 'night';
 
 export type OSRange = 14 | 30 | 90;
+
+export type InsightReadiness = 'locked' | 'provisional' | 'ready';
+
+export type WhoopErrorCode =
+  | 'reconnect_required'
+  | 'rate_limited'
+  | 'upstream_unavailable'
+  | 'save_failed'
+  | 'sync_in_progress'
+  | 'unknown';
 
 export type Profile = Tables<'profiles'>;
 export type WhoopDailyMetric = Tables<'whoop_daily_metrics'>;
@@ -31,6 +44,7 @@ export interface QuickNoteItem {
   id: string;
   text: string;
   created_at: string;
+  pending?: boolean;
 }
 
 export interface DailyEntry extends Omit<DailyEntryRow, 'quick_notes'> {
@@ -42,6 +56,8 @@ export interface TemplateExerciseItem {
   name: string;
   equipment: EquipmentType;
   muscle_group: MuscleGroup;
+  load_type?: LoadType;
+  unit?: ExerciseUnit;
   target_sets: number;
   target_reps: number;
   target_weight_lb: number;
@@ -57,13 +73,13 @@ export interface WorkoutTemplate {
   exercises: TemplateExerciseItem[];
 }
 
-export interface MuscleReadiness {
+export interface MuscleRecency {
   group: MuscleGroup;
   label: string;
-  readiness: number;
+  daysSinceTrained: number | null;
   hoursSinceTrained: number | null;
-  status: 'fresh' | 'recovering' | 'fatigued';
-  recentSets: number;
+  lastTrainedDate: string | null;
+  recentSets7d: number;
 }
 
 export interface ExerciseGhost {
@@ -72,6 +88,9 @@ export interface ExerciseGhost {
   setsSummary: string;
   bestReps: number;
   bestWeightLb: number;
+  unit: ExerciseUnit;
+  loadType: LoadType;
+  lastSets: Array<{ reps: number; weightLb: number }>;
 }
 
 export interface BaselineMetric {
@@ -79,6 +98,7 @@ export interface BaselineMetric {
   baseline30d: number | null;
   delta: number | null;
   sampleDays: number;
+  state: InsightReadiness;
 }
 
 export interface PersonalBaselines {
@@ -90,14 +110,24 @@ export interface PersonalBaselines {
   strain: BaselineMetric;
 }
 
-export interface ACWRMetrics {
-  acute7d: number | null;
-  chronic28d: number | null;
-  ratio: number | null;
-  acuteDays: number;
-  chronicDays: number;
-  status: 'undertraining' | 'optimal' | 'caution' | 'overreaching' | 'insufficient';
+export interface StrainLoadSummary {
+  avg7d: number | null;
+  avg28d: number | null;
+  days7d: number;
+  days28d: number;
+  state: InsightReadiness;
   label: string;
+}
+
+export interface CalibrationProgress {
+  scoredRecoveryDays: number;
+  scoredSleepDays: number;
+  scoredStrainDays: number;
+  isCalibrating: boolean;
+  priorBaselineDays: number;
+  baselineTargetDays: number; // 14 prior days
+  provisionalTargetDays: number; // 7 prior days
+  isBaselineReady: boolean;
 }
 
 export interface SleepArchitectureSummary {
@@ -108,9 +138,7 @@ export interface SleepArchitectureSummary {
   avgAwakeMin: number | null;
   avgEfficiency: number | null;
   avgConsistency: number | null;
-  avgDebtMin: number | null;
   latestDebtMin: number | null;
-  cumulativeDebt7dMin: number | null;
   avgCycles: number | null;
   avgDisturbances: number | null;
   sampleDays: number;
@@ -146,8 +174,12 @@ export interface StudySubjectStat {
 }
 
 export interface SleepStudyCorrelation {
+  state: InsightReadiness;
+  minGroupSamples: number;
   highSleepDays: number;
   lowSleepDays: number;
+  highSleepStudyDays: number;
+  lowSleepStudyDays: number;
   highSleepAvgStudyMin: number | null;
   lowSleepAvgStudyMin: number | null;
   highSleepAvgFocus: number | null;
@@ -164,6 +196,9 @@ export interface SleepStudyCorrelation {
 }
 
 export interface HydrationCorrelation {
+  state: InsightReadiness;
+  minGroupSamples: number;
+  loggedDays: number;
   highHydrationDays: number;
   lowHydrationDays: number;
   highHydrationNextRecovery: number | null;
@@ -176,10 +211,14 @@ export interface HydrationCorrelation {
 export interface PersonalInsights {
   range: OSRange;
   syncedDaysInRange: number;
+  calibration: CalibrationProgress;
   baselines: PersonalBaselines;
-  acwr: ACWRMetrics;
+  strainLoad: StrainLoadSummary;
   sleep: SleepArchitectureSummary;
   workoutTiming: {
+    state: InsightReadiness;
+    minBucketSamples: number;
+    qualifyingBuckets: number;
     buckets: WorkoutTimingBucket[];
     totalWorkouts: number;
     bestBucket: TimeOfDay | null;
@@ -189,6 +228,13 @@ export interface PersonalInsights {
   hydrationImpact: HydrationCorrelation;
   hrvPeak: number | null;
   rhrFloor: number | null;
+}
+
+export interface CurrentVitals {
+  primary: WhoopDailyMetric | null;
+  pendingCycle: WhoopDailyMetric | null;
+  isHistorical: boolean;
+  isOpenCycle: boolean;
 }
 
 export interface DaySummary {
@@ -208,36 +254,37 @@ export interface OSPayload {
     email: string;
   };
   todayDate: string;
-  range: OSRange;
+  timezone: string;
   profile: Profile;
   whoop: {
     connected: boolean;
     lastSyncedAt: string | null;
+    lastSyncAttemptAt: string | null;
     whoopUserId: string | null;
-    autoSynced: boolean;
-    syncError: string | null;
+    isStale: boolean;
+    lastSyncError: string | null;
+    lastSyncErrorCode: WhoopErrorCode | null;
   };
-  latestMetrics: WhoopDailyMetric | null;
-  historyMetrics: WhoopDailyMetric[];
+  currentVitals: CurrentVitals;
+  allHistoryMetrics: WhoopDailyMetric[];
   whoopWorkouts: WhoopWorkout[];
   workoutSessions: Array<WorkoutSession & { sets: WorkoutSet[] }>;
   workoutTemplates: WorkoutTemplate[];
   customExercises: CustomExerciseRow[];
   personalRecords: PersonalRecord[];
   exerciseGhosts: Record<string, ExerciseGhost>;
-  muscleReadiness: Record<MuscleGroup, MuscleReadiness>;
+  muscleRecency: Record<MuscleGroup, MuscleRecency>;
   hydration: {
+    bottleSizeMl: number;
+    goalBottles: number;
+    goalMl: number;
     todayMl: number;
-    baseGoalMl: number;
-    strainBonusMl: number;
-    effectiveGoalMl: number;
-    todayLogs: HydrationLog[];
+    logs: HydrationLog[];
     byDay: Record<string, number>;
   };
   dailyEntries: DailyEntry[];
   studySessions: StudySession[];
   dayArchive: DaySummary[];
-  insights: PersonalInsights;
   stats: {
     workoutStreakDays: number;
     weeklyVolumeLb: number;
