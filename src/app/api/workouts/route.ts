@@ -13,18 +13,14 @@ const SetInputSchema = z.object({
   reps: z.number().int().min(1).max(500),
   weight_lb: z.number().min(0).max(2000),
   rpe: z.number().min(1).max(10).optional().nullable(),
-  peak_hr: z.number().int().min(40).max(240).optional().nullable(),
-  recovery_hr: z.number().int().min(40).max(240).optional().nullable(),
-  rest_seconds: z.number().int().min(0).max(1800).optional().nullable(),
 });
 
 const CreateWorkoutSchema = z.object({
   title: z.string().trim().min(1).max(120),
   focus: z.string().trim().max(120).optional().nullable(),
+  started_at: z.string().optional(),
   duration_min: z.number().int().min(1).max(360).optional().nullable(),
   recovery_at_start: z.number().optional().nullable(),
-  avg_live_hr: z.number().int().min(40).max(230).optional().nullable(),
-  max_live_hr: z.number().int().min(40).max(230).optional().nullable(),
   notes: z.string().trim().max(2000).optional().nullable(),
   sets: z.array(SetInputSchema).min(1).max(150),
 });
@@ -45,7 +41,6 @@ export async function POST(request: Request) {
   const { sets, ...meta } = parsed.data;
   const slugs = Array.from(new Set(sets.map((s) => s.exercise_slug)));
 
-  // Fetch existing PRs for exercises in this workout to flag new PRs automatically
   const { data: existingPrRows } = await supabase
     .from('personal_records')
     .select('*')
@@ -120,7 +115,7 @@ export async function POST(request: Request) {
     sets.reduce((acc, s) => acc + s.reps * (s.weight_lb > 0 ? s.weight_lb : 1), 0),
   );
 
-  const nowIso = new Date().toISOString();
+  const nowIso = meta.started_at || new Date().toISOString();
   const { data: session, error: sessionErr } = await supabase
     .from('workout_sessions')
     .insert({
@@ -131,8 +126,6 @@ export async function POST(request: Request) {
       ended_at: nowIso,
       duration_min: meta.duration_min ?? null,
       recovery_at_start: meta.recovery_at_start ?? null,
-      avg_live_hr: meta.avg_live_hr ?? null,
-      max_live_hr: meta.max_live_hr ?? null,
       total_volume_lb: totalVolumeLb,
       muscles_worked: musclesWorked,
       notes: meta.notes ?? null,
@@ -164,7 +157,6 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: setsErr.message }, { status: 500 });
   }
 
-  // Upsert newly broken Personal Records
   const newPrs: Array<{ exerciseSlug: string; exerciseName: string; reason: string }> = [];
   const prUpserts = [];
   for (const [slug, rec] of prMap.entries()) {

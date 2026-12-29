@@ -13,14 +13,14 @@ export async function GET(request: Request) {
 
   if (errorParam || !code || !state) {
     metric('whoop.oauth.completed', 1, { outcome: 'denied' });
-    return NextResponse.redirect(new URL('/?whoop=denied', request.url));
+    return NextResponse.redirect(new URL('/settings?whoop=denied', request.url));
   }
 
   const cookieStore = await cookies();
   const savedState = cookieStore.get('whoop_oauth_state')?.value;
   if (!savedState || savedState !== state) {
     metric('whoop.oauth.completed', 1, { outcome: 'invalid_state' });
-    return NextResponse.redirect(new URL('/?whoop=invalid_state', request.url));
+    return NextResponse.redirect(new URL('/settings?whoop=invalid_state', request.url));
   }
 
   const { supabase, user } = await getAuthenticatedOwner();
@@ -48,16 +48,22 @@ export async function GET(request: Request) {
       throw new Error(upsertErr.message);
     }
 
-    await syncWhoopDataForUser(supabase, user.id);
+    // Attempt full 90-day backfill on initial connect; fall back gracefully to incremental
+    try {
+      await syncWhoopDataForUser(supabase, user.id, 'backfill');
+    } catch {
+      await syncWhoopDataForUser(supabase, user.id, 'incremental');
+    }
+
     metric('whoop.oauth.completed', 1, { outcome: 'success' });
 
-    const response = NextResponse.redirect(new URL('/?whoop=connected', request.url));
+    const response = NextResponse.redirect(new URL('/settings?whoop=connected', request.url));
     response.cookies.delete('whoop_oauth_state');
     return response;
   } catch (err) {
     console.error('WHOOP OAuth callback error:', err);
     metric('whoop.oauth.completed', 1, { outcome: 'error' });
-    return NextResponse.redirect(new URL('/?whoop=error', request.url));
+    return NextResponse.redirect(new URL('/settings?whoop=error', request.url));
   } finally {
     metric('whoop.oauth.duration_ms', performance.now() - startedAt);
   }

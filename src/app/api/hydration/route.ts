@@ -6,6 +6,7 @@ import { getAuthenticatedOwner } from '@/lib/supabase/auth';
 const CreateHydrationSchema = z.object({
   amount_ml: z.number().int().min(50).max(5000),
   drink_type: z.enum(['water', 'electrolytes', 'protein', 'tea']).default('water'),
+  day_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 });
 
 export async function POST(request: Request) {
@@ -18,12 +19,12 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Invalid hydration amount' }, { status: 400 });
   }
 
-  const todayDate = new Date().toISOString().slice(0, 10);
+  const dayDate = parsed.data.day_date || new Date().toISOString().slice(0, 10);
   const { data, error } = await supabase
     .from('hydration_logs')
     .insert({
       user_id: user.id,
-      day_date: todayDate,
+      day_date: dayDate,
       amount_ml: parsed.data.amount_ml,
       drink_type: parsed.data.drink_type,
     })
@@ -43,15 +44,16 @@ export async function DELETE(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-  const id = new URL(request.url).searchParams.get('id');
+  const url = new URL(request.url);
+  const id = url.searchParams.get('id');
+  const dayDate = url.searchParams.get('day_date') || new Date().toISOString().slice(0, 10);
+
   if (!id) {
-    // Delete most recent log today
-    const todayDate = new Date().toISOString().slice(0, 10);
     const { data: latest } = await supabase
       .from('hydration_logs')
       .select('id')
       .eq('user_id', user.id)
-      .eq('day_date', todayDate)
+      .eq('day_date', dayDate)
       .order('logged_at', { ascending: false })
       .limit(1)
       .maybeSingle();

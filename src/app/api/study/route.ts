@@ -1,0 +1,116 @@
+import { NextResponse } from 'next/server';
+import { z } from 'zod';
+import { metric } from '@vercel/functions';
+import { getAuthenticatedOwner } from '@/lib/supabase/auth';
+
+const CreateStudySchema = z.object({
+  day_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  subject: z.string().trim().min(1).max(80),
+  topic: z.string().trim().max(160).nullable().optional(),
+  duration_min: z.number().int().min(1).max(720),
+  started_at: z.string().optional(),
+  time_of_day: z.enum(['morning', 'afternoon', 'evening', 'night']).nullable().optional(),
+  focus_rating: z.number().int().min(1).max(5).nullable().optional(),
+  notes: z.string().trim().max(1000).nullable().optional(),
+});
+
+const PatchStudySchema = CreateStudySchema.partial().extend({
+  id: z.string().uuid(),
+});
+
+export async function GET(request: Request) {
+  const { supabase, user } = await getAuthenticatedOwner();
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+  const dayDate = new URL(request.url).searchParams.get('day_date');
+  let query = supabase
+    .from('study_sessions')
+    .select('*')
+    .eq('user_id', user.id)
+    .order('started_at', { ascending: false });
+
+  if (dayDate && /^\d{4}-\d{2}-\d{2}$/.test(dayDate)) {
+    query = query.eq('day_date', dayDate);
+  } else {
+    query = query.limit(200);
+  }
+
+  const { data, error } = await query;
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  return NextResponse.json({ sessions: data ?? [] });
+}
+
+export async function POST(request: Request) {
+  const { supabase, user } = await getAuthenticatedOwner();
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+  const body = await request.json().catch(() => null);
+  const parsed = CreateStudySchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: 'Invalid study session fields' }, { status: 400 });
+  }
+
+  const { data, error } = await supabase
+    .from('study_sessions')
+    .insert({
+      user_id: user.id,
+      day_date: parsed.data.day_date,
+      subject: parsed.data.subject,
+      topic: parsed.data.topic ?? null,
+      duration_min: parsed.data.duration_min,
+      started_at: parsed.data.started_at || new Date().toISOString(),
+      time_of_day: parsed.data.time_of_day ?? null,
+      focus_rating: parsed.data.focus_rating ?? null,
+      notes: parsed.data.notes ?? null,
+    })
+    .select('*')
+    .single();
+
+  if (error) {
+    metric('study.logged', 1, { outcome: 'error' });
+    return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+
+  metric('study.logged', 1, { outcome: 'success' });
+  return NextResponse.json({ session: data }, { status: 201 });
+}
+
+export async function PATCH(request: Request) {
+  const { supabase, user } = await getAuthenticatedOwner();
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+  const body = await request.json().catch(() => null);
+  const parsed = PatchStudySchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: 'Invalid study session update' }, { status: 400 });
+  }
+
+  const { id, ...patch } = parsed.data;
+  const { data, error } = await supabase
+    .from('study_sessions')
+    .update(patch)
+    .eq('id', id)
+    .eq('user_id', user.id)
+    .select('*')
+    .single();
+
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  return NextResponse.json({ session: data });
+}
+
+export async function DELETE(request: Request) {
+  const { supabase, user } = await getAuthenticatedOwner();
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+  const id = new URL(request.url).searchParams.get('id');
+  if (!id) return NextResponse.json({ error: 'Missing id' }, { status: 400 });
+
+  const { error } = await supabase
+    .from('study_sessions')
+    .delete()
+    .eq('id', id)
+    .eq('user_id', user.id);
+
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  return NextResponse.json({ deleted: true, id });
+}

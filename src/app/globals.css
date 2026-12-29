@@ -2,44 +2,79 @@
 
 :root {
   color-scheme: dark;
-  --background: #05080f;
-  --foreground: #e2e8f0;
-  --vitalis-emerald: #10b981;
-  --vitalis-cyan: #22d3ee;
-  --vitalis-amber: #f59e0b;
-  --vitalis-crimson: #ef4444;
-  --vitalis-obsidian: #070b14;
+  --background: #0e0e0e;
+  --surface: #141313;
+  --surface-container-lowest: #0e0e0e;
+  --surface-container-low: #1c1b1c;
+  --surface-container: #201f20;
+  --surface-container-high: #2b2a2a;
+  --surface-container-highest: #353435;
+  --on-surface: #e5e2e1;
+  --on-surface-variant: #c8c5cb;
+  --on-surface-muted: #9a9695;
+  --outline: #47464b;
+  --outline-subtle: #2a292d;
+  --primary: #e5e2e1;
+  --on-primary: #0e0e0e;
+  --recovery-green: #1fd66c;
+  --recovery-amber: #f59e0b;
+  --recovery-red: #ef4444;
+  --sleep-indigo: #818cf8;
+  --water-cyan: #22d3ee;
+  accent-color: #e5e2e1;
 }
 
 @theme inline {
   --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-space-grotesk);
-  --font-mono: var(--font-jetbrains-mono);
+  --color-on-background: var(--on-surface);
+  --color-surface: var(--surface);
+  --color-surface-container-lowest: var(--surface-container-lowest);
+  --color-surface-container-low: var(--surface-container-low);
+  --color-surface-container: var(--surface-container);
+  --color-surface-container-high: var(--surface-container-high);
+  --color-surface-container-highest: var(--surface-container-highest);
+  --color-on-surface: var(--on-surface);
+  --color-on-surface-variant: var(--on-surface-variant);
+  --color-on-surface-muted: var(--on-surface-muted);
+  --color-outline: var(--outline);
+  --color-outline-subtle: var(--outline-subtle);
+  --color-primary: var(--primary);
+  --color-on-primary: var(--on-primary);
+  --color-recovery-green: var(--recovery-green);
+  --color-recovery-amber: var(--recovery-amber);
+  --color-recovery-red: var(--recovery-red);
+  --color-sleep-indigo: var(--sleep-indigo);
+  --color-water-cyan: var(--water-cyan);
+
+  --font-display: var(--font-alata), ui-sans-serif, system-ui, sans-serif;
+  --font-headline: var(--font-alata), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-instrument-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-body: var(--font-instrument-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-source-code-pro), ui-monospace, SFMono-Regular, monospace;
 }
 
 html,
 body {
   min-height: 100%;
+  background-color: var(--background);
+  color: var(--on-surface);
 }
 
 body {
-  background-color: #05080f;
-  background-image:
-    radial-gradient(ellipse 90% 55% at 50% -8%, rgba(16, 185, 129, 0.18), transparent 58%),
-    radial-gradient(ellipse 55% 40% at 88% 12%, rgba(34, 211, 238, 0.12), transparent 52%),
-    radial-gradient(ellipse 48% 38% at 8% 88%, rgba(16, 185, 129, 0.1), transparent 50%),
-    linear-gradient(rgba(34, 211, 238, 0.045) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(16, 185, 129, 0.035) 1px, transparent 1px);
-  background-size: auto, auto, auto, 44px 44px, 44px 44px;
-  background-attachment: fixed;
-  color: var(--foreground);
-  font-family: var(--font-space-grotesk), ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--font-instrument-sans), ui-sans-serif, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Monochrome Obsidian quiet scrollbars with legacy WebKit fallback */
+:root {
+  --scrollbar-thumb: #353435;
+  --scrollbar-track: #0e0e0e;
 }
 
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgb(34 211 238 / 0.48) rgb(5 8 15 / 0.72);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
 @supports not (scrollbar-color: auto) {
@@ -50,81 +85,85 @@ body {
     width: 8px;
     height: 8px;
   }
-
   *::-webkit-scrollbar-track {
-    background: rgb(5 8 15 / 0.72);
+    background: var(--scrollbar-track);
   }
-
   *::-webkit-scrollbar-thumb {
-    background: rgb(34 211 238 / 0.42);
-    border-radius: 999px;
-    border: 2px solid rgb(5 8 15 / 0.72);
-  }
-
-  *::-webkit-scrollbar-thumb:hover {
-    background: rgb(16 185 129 / 0.7);
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
   }
 }
 
-@keyframes vitalis-pulse {
-  0%,
-  100% {
-    opacity: 0.45;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.08);
-  }
+/* Subtle biological Recovery Auras — color strictly reserved for physiology */
+.recovery-aura-green {
+  background: radial-gradient(
+    circle at 50% 48%,
+    rgba(31, 214, 108, 0.14) 0%,
+    rgba(31, 214, 108, 0.04) 38%,
+    rgba(14, 14, 14, 0) 70%
+  );
 }
 
-@keyframes vitalis-scanline {
-  0% {
-    transform: translateY(-120%);
-    opacity: 0;
-  }
-  12% {
-    opacity: 0.55;
-  }
-  88% {
-    opacity: 0.55;
-  }
-  100% {
-    transform: translateY(220%);
-    opacity: 0;
-  }
+.recovery-aura-amber {
+  background: radial-gradient(
+    circle at 50% 48%,
+    rgba(245, 158, 11, 0.14) 0%,
+    rgba(245, 158, 11, 0.04) 38%,
+    rgba(14, 14, 14, 0) 70%
+  );
 }
 
-@keyframes vitalis-status-dot {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 rgb(16 185 129 / 0.55);
-    opacity: 1;
-  }
-  70% {
-    box-shadow: 0 0 0 8px rgb(16 185 129 / 0);
-    opacity: 0.7;
-  }
+.recovery-aura-red {
+  background: radial-gradient(
+    circle at 50% 48%,
+    rgba(239, 68, 68, 0.14) 0%,
+    rgba(239, 68, 68, 0.04) 38%,
+    rgba(14, 14, 14, 0) 70%
+  );
 }
 
-.vitalis-pulse {
-  animation: vitalis-pulse 1.8s ease-in-out infinite;
+.recovery-aura-neutral {
+  background: radial-gradient(
+    circle at 50% 48%,
+    rgba(229, 226, 225, 0.06) 0%,
+    rgba(229, 226, 225, 0.02) 38%,
+    rgba(14, 14, 14, 0) 70%
+  );
 }
 
-.vitalis-scanline {
-  animation: vitalis-scanline 4.8s linear infinite;
+.vault-aura {
+  background: radial-gradient(
+    circle at 50% 48%,
+    rgba(31, 214, 108, 0.055) 0%,
+    rgba(14, 14, 14, 0) 62%
+  );
 }
 
-.vitalis-status-dot {
-  animation: vitalis-status-dot 1.8s ease-out infinite;
+/* Native dialog backdrop */
+dialog::backdrop {
+  background: rgba(14, 14, 14, 0.78);
+  backdrop-filter: blur(6px);
+}
+
+/* Skip link utility */
+.skip-link:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
 }
 
 :focus-visible {
-  outline: 2px solid #22d3ee;
-  outline-offset: 3px;
+  outline: 2px solid var(--on-surface);
+  outline-offset: 2px;
 }
 
 ::selection {
-  background: rgb(16 185 129 / 0.35);
-  color: #f8fafc;
+  background: var(--surface-container-highest);
+  color: var(--on-surface);
 }

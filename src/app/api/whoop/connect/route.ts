@@ -12,7 +12,7 @@ export async function GET(request: Request) {
   const origin = new URL(request.url).origin;
   const config = getWhoopConfig(origin);
   if (!config.configured) {
-    return NextResponse.redirect(new URL('/?whoop=missing_config', request.url));
+    return NextResponse.redirect(new URL('/settings?whoop=error', request.url));
   }
 
   const state = crypto.randomBytes(24).toString('hex');

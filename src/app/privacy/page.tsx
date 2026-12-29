@@ -1,73 +1,140 @@
+import type { Metadata } from 'next';
 import Link from 'next/link';
+import type { ReactNode } from 'react';
+
+export const metadata: Metadata = {
+  title: 'Privacy',
+  description: 'How MalexOS stores and handles personal biometric and daily data.',
+};
+
+const WHOOP_SCOPES: ReadonlyArray<{ scope: string; purpose: string }> = [
+  { scope: 'read:recovery', purpose: 'Recovery score, heart rate variability, and resting heart rate.' },
+  { scope: 'read:cycles', purpose: 'Daily physiological cycles, strain, and energy expenditure.' },
+  { scope: 'read:sleep', purpose: 'Sleep duration, stages, performance, and efficiency.' },
+  { scope: 'read:workout', purpose: 'Recorded workouts, their strain, and heart rate zones.' },
+  { scope: 'read:profile', purpose: 'Basic WHOOP profile details used to identify the connected account.' },
+  { scope: 'read:body_measurement', purpose: 'Height, weight, and maximum heart rate.' },
+  { scope: 'offline', purpose: 'A refresh token so syncing can continue without signing in to WHOOP each time.' },
+];
+
+const LINK_CLASS =
+  'inline-flex min-h-11 items-center rounded-full border border-outline-subtle bg-surface px-4 font-body text-[14px] text-on-surface transition-colors duration-100 hover:border-outline hover:bg-surface-container-low';
+
+function Section({ index, title, children }: { index: string; title: string; children: ReactNode }) {
+  return (
+    <section className="grid gap-3 border-t border-outline-subtle pt-8 sm:grid-cols-[48px_1fr] sm:gap-6">
+      <span className="font-mono text-[12px] leading-7 text-on-surface-muted tabular-nums" aria-hidden="true">
+        {index}
+      </span>
+      <div className="flex min-w-0 flex-col gap-3">
+        <h2 className="font-headline text-[20px] leading-7 text-on-surface">{title}</h2>
+        <div className="flex flex-col gap-3 font-body text-[16px] leading-7 text-on-surface-variant text-pretty">
+          {children}
+        </div>
+      </div>
+    </section>
+  );
+}
 
 export default function PrivacyPage() {
   return (
-    <main className="mx-auto flex min-h-full w-full max-w-3xl flex-1 flex-col px-4 py-10">
-      <p className="font-mono text-[11px] tracking-[0.32em] text-cyan-200">MALEX // OS</p>
-      <h1 className="mt-2 text-3xl font-semibold text-white">Privacy Policy</h1>
-      <p className="mt-3 text-sm leading-6 text-slate-400">
-        MalexOS is an open-source, self-hosted personal biometric operating system. This page explains how
-        WHOOP and related biometric data are handled on a private instance.
-      </p>
-
-      <section className="mt-8 space-y-6 text-sm leading-7 text-slate-300">
-        <div>
-          <h2 className="text-lg font-medium text-white">Who this dashboard serves</h2>
-          <p className="mt-2">
-            Each MalexOS deployment is intended for a single owner. The application is not a
-            multi-tenant consumer service, and it does not operate a shared analytics platform.
-          </p>
-        </div>
-
-        <div>
-          <h2 className="text-lg font-medium text-white">WHOOP data storage</h2>
-          <p className="mt-2">
-            When the owner connects WHOOP, recovery, sleep, strain, workout, and related telemetry are
-            stored strictly in the owner&apos;s private Supabase database. Every table is protected by
-            per-user Row Level Security so only the authenticated owner can read or write those rows.
-          </p>
-        </div>
-
-        <div>
-          <h2 className="text-lg font-medium text-white">No sale or third-party sharing</h2>
-          <p className="mt-2">
-            Biometric data is never sold, rented, or shared with third parties for advertising,
-            profiling, or resale. WHOOP is contacted only to authorize access and sync the owner&apos;s
-            own metrics into this private Bio-OS.
-          </p>
-        </div>
-
-        <div>
-          <h2 className="text-lg font-medium text-white">Live heart rate</h2>
-          <p className="mt-2">
-            Optional Web Bluetooth heart-rate streaming stays in the browser session on the owner&apos;s
-            device. Live BPM values are used to drive MalexOS and are not published to a public feed.
-          </p>
-        </div>
-
-        <div>
-          <h2 className="text-lg font-medium text-white">Disconnect and deletion</h2>
-          <p className="mt-2">
-            The owner can disconnect WHOOP at any time, sign out, and delete stored telemetry, workouts,
-            hydration logs, and notes from the private database. Because the app is self-hosted, the
-            owner controls retention on their own Supabase project.
-          </p>
-        </div>
-
-        <div>
-          <h2 className="text-lg font-medium text-white">Contact</h2>
-          <p className="mt-2">
-            Privacy questions for a given deployment should be directed to the owner who hosts that
-            MalexOS instance.
-          </p>
-        </div>
-      </section>
-
-      <p className="mt-10">
-        <Link href="/" className="text-cyan-300 underline-offset-4 hover:underline">
-          Back to MalexOS
+    <main className="max-w-[760px] mx-auto px-6 py-16 w-full flex-1 bg-background text-on-surface">
+      <nav aria-label="Back" className="mb-12 flex flex-wrap items-center gap-2">
+        <Link href="/" className={LINK_CLASS}>
+          Back to home
         </Link>
-      </p>
+        <Link href="/login" className={LINK_CLASS}>
+          Sign in
+        </Link>
+      </nav>
+
+      <header className="mb-12 flex flex-col gap-4">
+        <p className="font-mono text-[12px] text-on-surface-muted tabular-nums">Privacy policy</p>
+        <h1 className="font-display text-[40px] leading-[46px] text-on-surface sm:text-[48px] sm:leading-[54px]">
+          Your data stays yours
+        </h1>
+        <p className="font-body text-[16px] leading-7 text-on-surface-variant text-pretty">
+          MalexOS is a self-hosted personal operating system built for a single owner. This page explains what
+          it reads from WHOOP, where your information is stored, and how you stay in control of it.
+        </p>
+      </header>
+
+      <div className="flex flex-col gap-10">
+        <Section index="01" title="Self-hosted and single-owner">
+          <p>
+            Each MalexOS deployment is run by its owner and locked to one owner account. It is not a
+            multi-tenant service, and there is no central MalexOS server collecting data from the people who
+            run it.
+          </p>
+        </Section>
+
+        <Section index="02" title="WHOOP API v2 access">
+          <p>
+            Connecting WHOOP is optional. MalexOS requests only the read-only scopes below, plus offline
+            access for background syncing. It cannot change anything in your WHOOP account.
+          </p>
+          <dl className="mt-1 divide-y divide-outline-subtle rounded-2xl border border-outline-subtle bg-surface">
+            {WHOOP_SCOPES.map(({ scope, purpose }) => (
+              <div key={scope} className="flex flex-col gap-1 px-5 py-3.5 sm:flex-row sm:items-baseline sm:gap-4">
+                <dt className="shrink-0 sm:w-48">
+                  <code className="font-mono text-[12px] text-on-surface tabular-nums">{scope}</code>
+                </dt>
+                <dd className="font-body text-[14px] leading-6 text-on-surface-muted">{purpose}</dd>
+              </div>
+            ))}
+          </dl>
+        </Section>
+
+        <Section index="03" title="Storage in Supabase Postgres">
+          <p>
+            Synced WHOOP metrics, workouts, study sessions, hydration logs, and journal entries are stored in
+            the Supabase Postgres database configured for this deployment.
+          </p>
+          <p>
+            Every table enforces strict per-user Row Level Security. Each row is tied to its owner, and the
+            database only allows that authenticated owner to read or write it.
+          </p>
+        </Section>
+
+        <Section index="04" title="No third-party tracking">
+          <p>
+            MalexOS includes no advertising trackers and does not sell, rent, or share your personal data with
+            third-party analytics or advertising services. Insights and correlations are computed from your
+            own records inside your deployment.
+          </p>
+        </Section>
+
+        <Section index="05" title="Export and disconnect">
+          <p>
+            From{' '}
+            <Link
+              href="/settings"
+              className="rounded text-on-surface underline decoration-outline underline-offset-4 transition-colors duration-100 hover:decoration-on-surface"
+            >
+              Settings
+            </Link>
+            , you can export your data as JSON or CSV. Exports leave out WHOOP access tokens. You can revoke WHOOP
+            access anytime from your WHOOP account settings to stop further syncing.
+          </p>
+          <p>
+            Because the deployment is self-hosted, retention and deletion of stored records remain under the
+            owner&apos;s control in their own Supabase project.
+          </p>
+        </Section>
+
+        <Section index="06" title="Contact">
+          <p>Questions about a particular deployment should go to the owner who hosts that instance.</p>
+        </Section>
+      </div>
+
+      <footer className="mt-16 flex flex-wrap items-center gap-2 border-t border-outline-subtle pt-8">
+        <Link href="/" className={LINK_CLASS}>
+          Back to home
+        </Link>
+        <Link href="/login" className={LINK_CLASS}>
+          Sign in
+        </Link>
+      </footer>
     </main>
   );
 }

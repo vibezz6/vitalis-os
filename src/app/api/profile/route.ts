@@ -8,10 +8,6 @@ const ProfilePatchSchema = z.object({
   weight_lb: z.number().min(50).max(600).nullable().optional(),
   height_in: z.number().min(36).max(96).nullable().optional(),
   max_hr: z.number().int().min(120).max(230).optional(),
-  demo_mode: z.boolean().optional(),
-  rest_target_pct: z.number().int().min(50).max(85).optional(),
-  voice_coach_enabled: z.boolean().optional(),
-  audio_chime_enabled: z.boolean().optional(),
   manifesto: z.string().trim().max(280).optional(),
 });
 

@@ -1,36 +1,48 @@
 import type { Metadata, Viewport } from 'next';
-import { JetBrains_Mono, Space_Grotesk } from 'next/font/google';
-import { VitalisProvider } from '@/components/VitalisProvider';
+import { Alata, Instrument_Sans, Source_Code_Pro } from 'next/font/google';
+import { OSProvider } from '@/components/OSProvider';
 import './globals.css';
 
-const spaceGrotesk = Space_Grotesk({
-  variable: '--font-space-grotesk',
+const alata = Alata({
+  weight: '400',
+  variable: '--font-alata',
   subsets: ['latin'],
 });
 
-const jetbrainsMono = JetBrains_Mono({
-  variable: '--font-jetbrains-mono',
+const instrumentSans = Instrument_Sans({
+  weight: ['400', '500', '600'],
+  variable: '--font-instrument-sans',
+  subsets: ['latin'],
+});
+
+const sourceCodePro = Source_Code_Pro({
+  weight: ['400', '500', '600'],
+  variable: '--font-source-code-pro',
   subsets: ['latin'],
 });
 
 export const metadata: Metadata = {
-  title: 'MalexOS // Personal Bio-OS',
+  title: {
+    default: 'MalexOS',
+    template: '%s · MalexOS',
+  },
   description:
-    'Open-source self-hosted personal biometric OS with WHOOP telemetry, live heart rate, and an interactive 3D body hologram.',
+    'Private Monochrome Obsidian personal operating system unifying real WHOOP physiology, workouts, study sessions, hydration, and daily journaling.',
 };
 
 export const viewport: Viewport = {
   colorScheme: 'dark',
+  themeColor: '#0E0E0E',
 };
 
 export default function RootLayout({ children }: LayoutProps<'/'>) {
   return (
     <html
       lang="en"
-      className={`dark ${spaceGrotesk.variable} ${jetbrainsMono.variable} h-full antialiased`}
+      className={`dark ${alata.variable} ${instrumentSans.variable} ${sourceCodePro.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col">
-        <VitalisProvider>{children}</VitalisProvider>
+      <body className="min-h-full flex flex-col bg-background text-on-surface">
+        <OSProvider>{children}</OSProvider>
       </body>
     </html>
   );
