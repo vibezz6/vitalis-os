@@ -97,7 +97,7 @@ interface OSContextValue {
 }
 
 const OSContext = createContext<OSContextValue | null>(null);
-const PUBLIC_ROUTES = ['/login', '/reset-password', '/privacy'];
+const PUBLIC_ROUTES = ['/login', '/privacy'];
 
 function createClientId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
