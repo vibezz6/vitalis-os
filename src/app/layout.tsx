@@ -1,6 +1,8 @@
+import { Suspense } from 'react';
 import type { Metadata, Viewport } from 'next';
 import { Alata, Instrument_Sans, Source_Code_Pro } from 'next/font/google';
 import { OSProvider } from '@/components/OSProvider';
+import { OSServerBootstrap } from '@/components/OSServerBootstrap';
 import './globals.css';
 
 const alata = Alata({
@@ -28,6 +30,11 @@ export const metadata: Metadata = {
   },
   description:
     'Private Monochrome Obsidian personal operating system unifying real WHOOP physiology, workouts, study sessions, hydration, and daily journaling.',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'black-translucent',
+    title: 'MalexOS',
+  },
 };
 
 export const viewport: Viewport = {
@@ -43,7 +50,12 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
       className={`dark ${alata.variable} ${instrumentSans.variable} ${sourceCodePro.variable} h-full antialiased`}
     >
       <body className="min-h-dvh flex flex-col bg-background text-on-surface">
-        <OSProvider>{children}</OSProvider>
+        <OSProvider>
+          <Suspense fallback={null}>
+            <OSServerBootstrap />
+          </Suspense>
+          {children}
+        </OSProvider>
       </body>
     </html>
   );

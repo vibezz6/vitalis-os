@@ -271,3 +271,47 @@ export function extractZoneMinutes(zoneDurations: unknown): {
   const z5 = toMin('zone_five_milli');
   return { z1, z2, z3, z4, z5, total: z1 + z2 + z3 + z4 + z5 };
 }
+
+const INLINE_TAG_RE = /(?:^|\s)#([a-zA-Z][a-zA-Z0-9_-]{0,31})\b/g;
+
+/** Extracts deduplicated lowercase inline #tags from quick bullets or journal notes. */
+export function extractInlineTags(text: string | null | undefined): string[] {
+  if (!text) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const match of text.matchAll(INLINE_TAG_RE)) {
+    const raw = match[1];
+    if (!raw) continue;
+    const key = raw.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+  }
+  return out;
+}
+
+export type InlineTagSegment =
+  | { kind: 'text'; value: string }
+  | { kind: 'tag'; value: string; tag: string };
+
+/** Splits a short note into plain text and inline #tag tokens for clean UI rendering. */
+export function splitInlineTags(text: string): InlineTagSegment[] {
+  const segments: InlineTagSegment[] = [];
+  const pattern = /(^|\s)(#[a-zA-Z][a-zA-Z0-9_-]{0,31})\b/g;
+  let last = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    const prefix = match[1] ?? '';
+    const token = match[2] ?? '';
+    const tagStart = match.index + prefix.length;
+    if (tagStart > last) {
+      segments.push({ kind: 'text', value: text.slice(last, tagStart) });
+    }
+    segments.push({ kind: 'tag', value: token, tag: token.slice(1).toLowerCase() });
+    last = tagStart + token.length;
+  }
+  if (last < text.length) {
+    segments.push({ kind: 'text', value: text.slice(last) });
+  }
+  return segments;
+}

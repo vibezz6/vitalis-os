@@ -91,6 +91,7 @@ interface WorkoutDraft {
   edited: boolean;
   saveAsTemplate: boolean;
   templateName: string;
+  lastSetDoneAt?: number | null;
   exercises: DraftExercise[];
 }
 
@@ -292,6 +293,49 @@ function workoutTimeOfDay(w: WhoopWorkout, timeZone: string): TimeOfDay {
   if (isTimeOfDay(w.time_of_day)) return w.time_of_day;
   const parts = localParts(w.start_time, w.timezone_offset, timeZone);
   return getTimeOfDayFromHour(parts?.hour ?? 12);
+}
+
+const PAIR_WINDOW_MS = 5_400_000;
+
+function buildWorkoutPairings(
+  whoopWorkouts: WhoopWorkout[],
+  sessions: SessionWithSets[],
+  timeZone: string,
+): { sessionToWhoop: Map<string, WhoopWorkout>; whoopToSession: Map<string, SessionWithSets> } {
+  const sessionToWhoop = new Map<string, WhoopWorkout>();
+  const whoopToSession = new Map<string, SessionWithSets>();
+
+  type Candidate = { session: SessionWithSets; workout: WhoopWorkout; delta: number };
+  const candidates: Candidate[] = [];
+
+  for (const session of sessions) {
+    const sessionMs = Date.parse(session.started_at);
+    if (!Number.isFinite(sessionMs)) continue;
+    for (const workout of whoopWorkouts) {
+      const whoopMs = Date.parse(workout.start_time);
+      if (!Number.isFinite(whoopMs)) continue;
+      const whoopDay = localParts(workout.start_time, workout.timezone_offset, timeZone)?.dayDate;
+      if (!whoopDay || whoopDay !== session.day_date) continue;
+      const delta = Math.abs(sessionMs - whoopMs);
+      if (delta > PAIR_WINDOW_MS) continue;
+      candidates.push({ session, workout, delta });
+    }
+  }
+
+  candidates.sort(
+    (a, b) =>
+      a.delta - b.delta ||
+      a.session.id.localeCompare(b.session.id) ||
+      a.workout.id.localeCompare(b.workout.id),
+  );
+
+  for (const candidate of candidates) {
+    if (sessionToWhoop.has(candidate.session.id) || whoopToSession.has(candidate.workout.id)) continue;
+    sessionToWhoop.set(candidate.session.id, candidate.workout);
+    whoopToSession.set(candidate.workout.id, candidate.session);
+  }
+
+  return { sessionToWhoop, whoopToSession };
 }
 
 function strainStrokeClass(strain: number | null): string {
@@ -557,6 +601,10 @@ function readDraft(userId: string, sessions: SessionWithSets[]): WorkoutDraft | 
       edited: parsed.edited === true,
       saveAsTemplate: parsed.saveAsTemplate === true,
       templateName: typeof parsed.templateName === 'string' ? parsed.templateName : '',
+      lastSetDoneAt:
+        typeof parsed.lastSetDoneAt === 'number' && Number.isFinite(parsed.lastSetDoneAt)
+          ? parsed.lastSetDoneAt
+          : null,
       exercises,
     };
   } catch {
@@ -643,6 +691,10 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
   const logRef = useRef<HTMLDivElement>(null);
 
   const catalog = useMemo(() => mergeExerciseCatalog(data.customExercises), [data.customExercises]);
+  const pairings = useMemo(
+    () => buildWorkoutPairings(data.whoopWorkouts, data.workoutSessions, data.timezone),
+    [data.whoopWorkouts, data.workoutSessions, data.timezone],
+  );
   const [draft, setDraftState] = useState<WorkoutDraft | null>(() =>
     readDraft(userId, data.workoutSessions),
   );
@@ -669,6 +721,7 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
       edited: false,
       saveAsTemplate: false,
       templateName: '',
+      lastSetDoneAt: null,
       exercises,
     });
   }
@@ -754,7 +807,7 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
 
       <div className="mt-6 grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
         <div className={`min-w-0 ${noWhoopWorkouts ? 'order-2 lg:order-1' : ''}`}>
-          <WhoopFeed data={data} />
+          <WhoopFeed data={data} whoopToSession={pairings.whoopToSession} />
         </div>
         <div
           ref={logRef}
@@ -779,7 +832,7 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
             }}
             onDismissSummary={() => setSummary(null)}
           />
-          <RecentSessions data={data} onRepeat={requestRepeat} />
+          <RecentSessions data={data} sessionToWhoop={pairings.sessionToWhoop} onRepeat={requestRepeat} />
         </div>
       </div>
     </>
@@ -845,7 +898,13 @@ function ReadinessStrip({ data }: { data: OSPayload }) {
   );
 }
 
-function WhoopFeed({ data }: { data: OSPayload }) {
+function WhoopFeed({
+  data,
+  whoopToSession,
+}: {
+  data: OSPayload;
+  whoopToSession: Map<string, SessionWithSets>;
+}) {
   const { syncWhoop, syncing } = useOS();
   const [filter, setFilter] = useState<FeedFilter>('all');
   const [visibleCount, setVisibleCount] = useState(FEED_PAGE_SIZE);
@@ -945,6 +1004,7 @@ function WhoopFeed({ data }: { data: OSPayload }) {
               workout={w}
               todayDate={data.todayDate}
               timeZone={data.timezone}
+              pairedSession={whoopToSession.get(w.id)}
             />
           ))}
           {workouts.length > visible.length ? (
@@ -971,10 +1031,12 @@ function WhoopWorkoutCard({
   workout: w,
   todayDate,
   timeZone,
+  pairedSession,
 }: {
   workout: WhoopWorkout;
   todayDate: string;
   timeZone: string;
+  pairedSession?: SessionWithSets;
 }) {
   const strain = toNumber(w.strain);
   const progress = strain == null ? 0 : Math.min(1, Math.max(0, strain / 21));
@@ -1054,6 +1116,11 @@ function WhoopWorkoutCard({
               <span className="rounded-full border border-outline-subtle bg-surface-container px-2 py-0.5 font-body text-[11px] text-on-surface-muted">
                 {TIME_OF_DAY_LABELS[workoutTimeOfDay(w, timeZone)]}
               </span>
+              {pairedSession ? (
+                <span className="rounded-full border border-outline-subtle bg-surface px-2 py-0.5 font-body text-[11px] text-on-surface-variant">
+                  Paired · {pairedSession.title} · {pairedSession.sets.length} sets
+                </span>
+              ) : null}
             </div>
             <span className="font-mono text-[12px] tabular-nums text-on-surface-variant">
               {meta.join(' · ')}
@@ -1176,6 +1243,43 @@ function ElapsedTime({ startedAt }: { startedAt: string }) {
   );
 }
 
+const REST_CAP_MS = 30 * 60 * 1000;
+
+function RestTimer({ lastSetDoneAt, onReset }: { lastSetDoneAt: number; onReset: () => void }) {
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const t = Date.now();
+      setNow(t);
+      if (t - lastSetDoneAt >= REST_CAP_MS) window.clearInterval(id);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [lastSetDoneAt]);
+
+  const elapsedMs = Math.max(0, now - lastSetDoneAt);
+  if (elapsedMs >= REST_CAP_MS) return null;
+
+  const elapsedSec = Math.floor(elapsedMs / 1000);
+  const clock = `${pad2(Math.floor(elapsedSec / 60))}:${pad2(elapsedSec % 60)}`;
+
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <span className="font-mono text-[12px] tabular-nums text-on-surface" aria-label={`Rest ${clock}`}>
+        Rest {clock}
+      </span>
+      <button
+        type="button"
+        onClick={onReset}
+        aria-label="Reset rest timer"
+        className="inline-flex h-6 w-6 items-center justify-center rounded-full font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface"
+      >
+        <span aria-hidden="true">×</span>
+      </button>
+    </span>
+  );
+}
+
 function TrainingLog({
   data,
   catalog,
@@ -1286,7 +1390,24 @@ function TrainingLog({
       document.getElementById(`${uid}-${set.key}-${resolved.field}`)?.focus();
       return;
     }
-    updateSet(ex.key, set.key, { weight: resolved.weight, reps: resolved.reps, done: true });
+    setError(null);
+    patchDraft((prev) => ({
+      ...prev,
+      edited: true,
+      lastSetDoneAt: Date.now(),
+      exercises: prev.exercises.map((item) =>
+        item.key === ex.key
+          ? {
+              ...item,
+              sets: item.sets.map((row) =>
+                row.key === set.key
+                  ? { ...row, weight: resolved.weight, reps: resolved.reps, done: true }
+                  : row,
+              ),
+            }
+          : item,
+      ),
+    }));
   }
 
   function addExercise(def: ExerciseDefinition) {
@@ -1563,9 +1684,21 @@ function TrainingLog({
               Choose a template or build a session as you go.
             </p>
           </div>
-          <button type="button" className={primaryButtonClass} onClick={beginBlank}>
-            Start blank session
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {data.workoutSessions.length > 0 && data.workoutSessions[0].sets.length > 0 ? (
+              <button
+                type="button"
+                className={quietButtonClass}
+                title={`Repeat ${data.workoutSessions[0].title}`}
+                onClick={() => onRepeat(data.workoutSessions[0])}
+              >
+                Repeat last
+              </button>
+            ) : null}
+            <button type="button" className={primaryButtonClass} onClick={beginBlank}>
+              Start blank session
+            </button>
+          </div>
         </header>
         <TemplateGrid data={data} onPick={pickTemplate} />
       </section>
@@ -1944,9 +2077,17 @@ function TrainingLog({
           </p>
         ) : null}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <p aria-live="polite" className="font-mono text-[12px] tabular-nums text-on-surface-variant">
-            {doneSets} sets · {weightedVolumeLb.toLocaleString()} lb weighted vol
-          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <p aria-live="polite" className="font-mono text-[12px] tabular-nums text-on-surface-variant">
+              {doneSets} sets · {weightedVolumeLb.toLocaleString()} lb weighted vol
+            </p>
+            {draft.lastSetDoneAt != null ? (
+              <RestTimer
+                lastSetDoneAt={draft.lastSetDoneAt}
+                onReset={() => patchDraft((prev) => ({ ...prev, lastSetDoneAt: null }))}
+              />
+            ) : null}
+          </div>
           <button
             type="button"
             className={`${primaryButtonClass} ml-auto`}
@@ -2245,9 +2386,11 @@ function SummaryCard({
 
 function RecentSessions({
   data,
+  sessionToWhoop,
   onRepeat,
 }: {
   data: OSPayload;
+  sessionToWhoop: Map<string, WhoopWorkout>;
   onRepeat: (session: SessionWithSets) => void;
 }) {
   const { refresh } = useOS();
@@ -2312,6 +2455,9 @@ function RecentSessions({
             const confirming = confirmId === session.id;
             const expanded = expandedId === session.id;
             const breakdownId = `${uid}-${session.id}`;
+            const pairedWhoop = sessionToWhoop.get(session.id);
+            const pairedStrain = pairedWhoop ? toNumber(pairedWhoop.strain) : null;
+            const pairedAvgHr = pairedWhoop ? toNumber(pairedWhoop.avg_hr) : null;
             return (
               <li
                 key={session.id}
@@ -2323,6 +2469,15 @@ function RecentSessions({
                     {hasPr ? (
                       <span className="rounded-full border border-outline bg-primary/10 px-2 py-0.5 font-mono text-[11px] text-on-surface">
                         PR
+                      </span>
+                    ) : null}
+                    {pairedWhoop ? (
+                      <span className="rounded-full border border-outline-subtle bg-surface px-2 py-0.5 font-body text-[11px] text-on-surface-variant">
+                        WHOOP ·{' '}
+                        {pairedStrain != null
+                          ? `${pairedStrain.toFixed(1)} Strain`
+                          : pairedWhoop.sport_name || 'Workout'}
+                        {pairedAvgHr != null ? ` · Avg ${Math.round(pairedAvgHr)} bpm` : ''}
                       </span>
                     ) : null}
                   </div>

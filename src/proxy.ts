@@ -2,12 +2,17 @@ import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 
 const PUBLIC_PATHS = ['/login', '/privacy', '/auth/callback', '/api/whoop/webhook', '/api/auth/setup'];
+const METADATA_PATHS = new Set(['/manifest.webmanifest', '/icon', '/apple-icon', '/robots.txt', '/sitemap.xml']);
 
 function isPublicPath(pathname: string): boolean {
   return PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
 
 export async function proxy(request: NextRequest) {
+  if (METADATA_PATHS.has(request.nextUrl.pathname)) {
+    return NextResponse.next();
+  }
+
   let supabaseResponse = NextResponse.next({ request });
 
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;

@@ -9,11 +9,13 @@ import {
   BookOpen,
   Dumbbell,
   Home,
+  Plus,
   RefreshCw,
   Settings,
   X,
 } from 'lucide-react';
 import { useOS } from '@/components/OSProvider';
+import { QuickCapturePalette } from '@/components/QuickCapturePalette';
 import { formatLastSyncedCompact } from '@/lib/format';
 
 const NAV_ITEMS = [
@@ -35,6 +37,7 @@ export function AppShell({
   const { data, loading, syncing, syncWhoop } = useOS();
   const [errorOpen, setErrorOpen] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [tick, setTick] = useState(0);
 
   // Keep relative "12m ago" label fresh every minute
@@ -43,9 +46,23 @@ export function AppShell({
     return () => window.clearInterval(id);
   }, []);
 
+  // Global ⌘K / Ctrl+K toggles Quick Capture, even from inputs
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat) return;
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   // Safe global navigation shortcuts (1-4), strictly ignored inside inputs
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (paletteOpen) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
       if (
@@ -65,7 +82,7 @@ export function AppShell({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pathname, router]);
+  }, [paletteOpen, pathname, router]);
 
   void tick;
   const whoopConnected = Boolean(data?.whoop.connected);
@@ -134,8 +151,33 @@ export function AppShell({
             </div>
           </nav>
 
-          {/* Right Sync Status + Settings Gear */}
+          {/* Right Quick Capture + Sync Status + Settings Gear */}
           <div className="relative flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setErrorOpen(false);
+                setPaletteOpen(true);
+              }}
+              aria-label="Quick capture"
+              aria-expanded={paletteOpen}
+              className="inline-flex h-[38px] w-[38px] items-center justify-center rounded-full border border-outline-subtle bg-surface text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface sm:hidden"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setErrorOpen(false);
+                setPaletteOpen(true);
+              }}
+              aria-label="Quick capture"
+              aria-expanded={paletteOpen}
+              className="hidden min-h-[38px] items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface sm:inline-flex"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <kbd className="font-mono text-[11px] text-on-surface-muted">⌘K</kbd>
+            </button>
             {loading && !data ? (
               <div
                 aria-hidden="true"
@@ -278,6 +320,8 @@ export function AppShell({
           })}
         </div>
       </nav>
+
+      <QuickCapturePalette open={paletteOpen} onOpenChange={setPaletteOpen} />
     </div>
   );
 }

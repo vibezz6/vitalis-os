@@ -791,6 +791,96 @@ export type Database = {
           isSetofReturn: false
         }
       }
+      delete_quick_note: {
+        Args: { p_bullet_id: string; p_day_date: string }
+        Returns: {
+          created_at: string
+          day_date: string
+          day_rating: number | null
+          energy_level: number | null
+          focus_level: number | null
+          id: string
+          journal_markdown: string
+          mood: string | null
+          pinned: boolean
+          quick_notes: NonNullable<Json>
+          revision: number
+          tags: string[]
+          updated_at: string
+          user_id: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "daily_entries"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      promote_quick_note: {
+        Args: {
+          p_bullet_id: string
+          p_day_date: string
+          p_remove_after?: boolean
+          p_stamp: string
+        }
+        Returns: Json
+      }
+      restore_quick_note: {
+        Args: {
+          p_bullet_id: string
+          p_created_at: string
+          p_day_date: string
+          p_journal_markdown: string
+          p_text: string
+        }
+        Returns: {
+          created_at: string
+          day_date: string
+          day_rating: number | null
+          energy_level: number | null
+          focus_level: number | null
+          id: string
+          journal_markdown: string
+          mood: string | null
+          pinned: boolean
+          quick_notes: NonNullable<Json>
+          revision: number
+          tags: string[]
+          updated_at: string
+          user_id: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "daily_entries"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      update_quick_note: {
+        Args: { p_bullet_id: string; p_day_date: string; p_text: string }
+        Returns: {
+          created_at: string
+          day_date: string
+          day_rating: number | null
+          energy_level: number | null
+          focus_level: number | null
+          id: string
+          journal_markdown: string
+          mood: string | null
+          pinned: boolean
+          quick_notes: NonNullable<Json>
+          revision: number
+          tags: string[]
+          updated_at: string
+          user_id: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "daily_entries"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
     }
     Enums: {
       [_ in never]: never

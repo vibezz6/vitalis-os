@@ -21,15 +21,19 @@ import { useOS } from '@/components/OSProvider';
 import { StudyQuickLogger } from '@/components/StudyQuickLogger';
 import { WaterBottleCard } from '@/components/WaterBottleCard';
 import {
+  extractInlineTags,
+  formatBottleAmount,
   formatBottleCount,
   formatDateLong,
   formatDateRelative,
   formatDateShort,
   formatMinutes,
   formatTime24,
+  formatTimeShort,
   getHourInTimeZone,
   getRecoveryColorClass,
   getTimeOfDayFromHour,
+  splitInlineTags,
 } from '@/lib/format';
 import type {
   DailyEntry,
@@ -54,6 +58,7 @@ interface DraftBackup extends DayDraft {
 }
 
 type EditorMode = 'write' | 'read';
+type DayView = 'workspace' | 'timeline';
 
 type UndoBanner =
   | { kind: 'delete'; bullet: QuickNoteItem }
@@ -99,6 +104,10 @@ const archivePillClass =
   'rounded-full bg-surface-container-high px-2 py-0.5 font-mono text-[11px] tabular-nums';
 const editorSurfaceClass =
   'block w-full max-w-none min-h-[200px] rounded-xl border border-outline-subtle bg-surface-container-lowest/60 px-4 py-3 font-body text-[16px] sm:text-[14px] leading-[26px] text-on-surface';
+const inlineTagPillClass =
+  'inline-block rounded-full border border-outline-subtle bg-surface-container-low px-1.5 py-px font-mono text-[11px] text-on-surface-variant';
+const viewToggleWrapClass =
+  'inline-flex rounded-full border border-outline-subtle bg-surface-container-low p-0.5';
 
 function chipClass(active: boolean): string {
   return `inline-flex min-h-8 items-center rounded-full border px-3 py-1 font-body text-xs transition-colors duration-100 disabled:opacity-40 ${
@@ -333,6 +342,22 @@ function dayPreview(entry: DailyEntry | null): string {
   return line || 'Quiet day — click to add notes';
 }
 
+function collectDayTags(day: DaySummary): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  const add = (raw: string) => {
+    const tag = raw.trim().replace(/^#+/, '').trim().toLowerCase();
+    if (!tag || seen.has(tag)) return;
+    seen.add(tag);
+    result.push(tag);
+  };
+  for (const tag of day.entry?.tags ?? []) add(tag);
+  for (const bullet of day.entry?.quick_notes ?? []) {
+    for (const tag of extractInlineTags(bullet.text)) add(tag);
+  }
+  return result;
+}
+
 function matchesQuery(day: DaySummary, query: string, todayDate: string): boolean {
   const entry = day.entry;
   const haystack = [
@@ -342,10 +367,64 @@ function matchesQuery(day: DaySummary, query: string, todayDate: string): boolea
     entry?.journal_markdown ?? '',
     entry?.mood ?? '',
     ...(entry?.quick_notes.map((b) => b.text) ?? []),
+    ...(entry?.quick_notes.flatMap((b) => extractInlineTags(b.text)) ?? []),
     ...(entry?.tags ?? []),
+    ...collectDayTags(day),
     ...day.studySessions.flatMap((s) => [s.subject, s.topic ?? '', s.notes ?? '']),
   ];
   return haystack.some((value) => value.toLowerCase().includes(query));
+}
+
+function journalSnippet(markdown: string): string {
+  const line = markdown
+    .split('\n')
+    .map((l) => l.replace(/^\s*(#{1,6}\s+|[-*•]\s+|\d+\.\s+)/, '').trim())
+    .find((l) => l.length > 0);
+  return line || markdown.trim();
+}
+
+function InlineNoteText({
+  text,
+  onSelectTag,
+}: {
+  text: string;
+  onSelectTag?: (tag: string) => void;
+}) {
+  const segments = splitInlineTags(text);
+  if (segments.length === 0) return text;
+  return (
+    <>
+      {segments.map((segment, index) => {
+        if (segment.kind !== 'tag') {
+          return <Fragment key={index}>{segment.value}</Fragment>;
+        }
+        if (!onSelectTag) {
+          return (
+            <span key={`${segment.tag}-${index}`} className={inlineTagPillClass}>
+              {segment.value}
+            </span>
+          );
+        }
+        return (
+          <button
+            key={`${segment.tag}-${index}`}
+            type="button"
+            aria-label={`Filter days by #${segment.tag}`}
+            onClick={() => onSelectTag(segment.tag)}
+            className={`${inlineTagPillClass} align-baseline transition-colors duration-100 hover:border-outline hover:text-on-surface`}
+          >
+            {segment.value}
+          </button>
+        );
+      })}
+    </>
+  );
+}
+
+function viewToggleButtonClass(active: boolean): string {
+  return `min-h-8 rounded-full px-3.5 font-body text-xs transition-colors duration-100 ${
+    active ? 'bg-surface-container-high text-on-surface' : 'text-on-surface-muted hover:text-on-surface'
+  }`;
 }
 
 function appendBlock(base: string, block: string): string {
@@ -493,6 +572,7 @@ function JournalArchive({
   const todayDate = data.todayDate;
   const dayArchive = data.dayArchive;
   const [query, setQuery] = useState('');
+  const [activeTag, setActiveTag] = useState<string | null>(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [loadedDays, setLoadedDays] = useState<Record<string, true>>({});
   const [remoteError, setRemoteError] = useState<{ day: string; message: string } | null>(null);
@@ -529,10 +609,28 @@ function JournalArchive({
   }, [needsRemote, selectedDate, remoteAttempt, applyEntryUpdate]);
 
   const activeQuery = showSearch ? query.trim().toLowerCase() : '';
+  const allTags = useMemo(() => {
+    const frequency = new Map<string, number>();
+    for (const item of dayArchive) {
+      for (const tag of collectDayTags(item)) {
+        frequency.set(tag, (frequency.get(tag) ?? 0) + 1);
+      }
+    }
+    return [...frequency.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 12)
+      .map(([tag]) => tag);
+  }, [dayArchive]);
+  const filterTags =
+    activeTag && !allTags.includes(activeTag) ? [activeTag, ...allTags].slice(0, 12) : allTags;
   const filteredDays = useMemo(
     () =>
-      activeQuery ? dayArchive.filter((day) => matchesQuery(day, activeQuery, todayDate)) : dayArchive,
-    [dayArchive, activeQuery, todayDate],
+      dayArchive.filter((day) => {
+        if (activeQuery && !matchesQuery(day, activeQuery, todayDate)) return false;
+        if (activeTag && !collectDayTags(day).includes(activeTag)) return false;
+        return true;
+      }),
+    [dayArchive, activeQuery, activeTag, todayDate],
   );
 
   const fallbackStudy = archivedDay
@@ -550,7 +648,7 @@ function JournalArchive({
   };
 
   const visibleDays =
-    !archivedDay && !activeQuery
+    !archivedDay && !activeQuery && !activeTag
       ? [...filteredDays, day].sort((a, b) => (a.dayDate < b.dayDate ? 1 : -1))
       : filteredDays;
 
@@ -559,6 +657,11 @@ function JournalArchive({
   function pickFromArchive(next: string) {
     setArchiveOpen(false);
     onSelectDate(next);
+  }
+
+  function selectTag(tag: string) {
+    setActiveTag((current) => (current === tag ? null : tag));
+    setArchiveOpen(true);
   }
 
   return (
@@ -656,13 +759,45 @@ function JournalArchive({
             </search>
           ) : null}
 
+          {filterTags.length > 0 ? (
+            <div role="group" aria-label="Filter by tag" className="flex flex-wrap items-center gap-1.5">
+              {filterTags.map((tag) => {
+                const active = activeTag === tag;
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setActiveTag((current) => (current === tag ? null : tag))}
+                    className={`inline-flex min-h-8 items-center rounded-full border px-2.5 py-0.5 font-mono text-[11px] transition-colors duration-100 ${
+                      active
+                        ? 'border-outline bg-surface-container-high text-on-surface'
+                        : 'border-outline-subtle bg-surface-container-low text-on-surface-muted hover:border-outline hover:text-on-surface'
+                    }`}
+                  >
+                    #{tag}
+                  </button>
+                );
+              })}
+              {activeTag ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveTag(null)}
+                  className="inline-flex min-h-8 items-center rounded-full px-2 font-body text-xs text-on-surface-muted transition-colors duration-100 hover:text-on-surface"
+                >
+                  Clear
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
           <p role="status" className="sr-only">
-            {activeQuery ? `${filteredDays.length} matching days` : ''}
+            {activeQuery || activeTag ? `${filteredDays.length} matching days` : ''}
           </p>
 
           {visibleDays.length === 0 ? (
             <p className="rounded-xl border border-outline-subtle bg-surface p-4 font-body text-[13px] text-on-surface-muted">
-              No days match that search.
+              No days match that filter.
             </p>
           ) : (
             <ul className="flex max-h-[50vh] flex-col gap-2 overflow-y-auto p-0.5 lg:max-h-[calc(100vh-17rem)]">
@@ -713,6 +848,7 @@ function JournalArchive({
               day={day}
               selectedDate={selectedDate}
               onSelectDate={onSelectDate}
+              onSelectTag={selectTag}
             />
           )}
         </div>
@@ -832,11 +968,13 @@ function DayWorkspace({
   day,
   selectedDate,
   onSelectDate,
+  onSelectTag,
 }: {
   data: OSPayload;
   day: DaySummary;
   selectedDate: string;
   onSelectDate: (day: string) => void;
+  onSelectTag?: (tag: string) => void;
 }) {
   const uid = useId();
   const { applyEntryUpdate, appendQuickBullet, enqueueJournalDay } = useOS();
@@ -873,6 +1011,7 @@ function DayWorkspace({
       ? 'read'
       : 'write',
   );
+  const [dayView, setDayView] = useState<DayView>('workspace');
   const [caret, setCaret] = useState<{ index: number; token: number } | null>(null);
   const appliedCaretRef = useRef(0);
   const [busy, setBusy] = useState<string | null>(null);
@@ -1082,7 +1221,7 @@ function DayWorkspace({
 
   useLayoutEffect(() => {
     const el = editorRef.current;
-    if (!el || mode !== 'write') return;
+    if (!el || mode !== 'write' || dayView !== 'workspace') return;
     resizeEditor(el);
     if (caret && caret.token !== appliedCaretRef.current) {
       appliedCaretRef.current = caret.token;
@@ -1090,10 +1229,10 @@ function DayWorkspace({
       el.focus();
       el.setSelectionRange(index, index);
     }
-  }, [draft.markdown, mode, caret]);
+  }, [draft.markdown, mode, caret, dayView]);
 
   useEffect(() => {
-    if (mode !== 'write') return;
+    if (mode !== 'write' || dayView !== 'workspace') return;
     const el = editorRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     let width = el.clientWidth;
@@ -1104,7 +1243,7 @@ function DayWorkspace({
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [mode]);
+  }, [mode, dayView]);
 
   function focusEditorAt(index: number) {
     setMode('write');
@@ -1391,7 +1530,20 @@ function DayWorkspace({
             <ChevronRight className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <div role="group" aria-label="Day view" className={viewToggleWrapClass}>
+            {(['workspace', 'timeline'] as const).map((view) => (
+              <button
+                key={view}
+                type="button"
+                aria-pressed={dayView === view}
+                onClick={() => setDayView(view)}
+                className={viewToggleButtonClass(dayView === view)}
+              >
+                {view === 'workspace' ? 'Workspace' : 'Timeline'}
+              </button>
+            ))}
+          </div>
           <span role="status" aria-live="polite" className="font-mono text-[11px] text-on-surface-muted">
             {saveStatus}
           </span>
@@ -1417,6 +1569,18 @@ function DayWorkspace({
         </p>
       ) : null}
 
+      {dayView === 'timeline' ? (
+        <DayTimeline
+          data={data}
+          day={day}
+          selectedDate={selectedDate}
+          bullets={bullets}
+          journalMarkdown={draft.markdown}
+          onOpenWorkspace={() => setDayView('workspace')}
+          onSelectTag={onSelectTag}
+        />
+      ) : (
+        <>
       <section aria-label="Biometrics and hydration" className="flex flex-col gap-3">
         <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-5">
           <Metric label="Recovery" tone={getRecoveryColorClass(recovery)}>
@@ -1547,13 +1711,13 @@ function DayWorkspace({
                     </form>
                   ) : (
                     <>
-                      <p
+                      <div
                         className={`min-w-0 flex-1 basis-40 break-words font-body text-sm leading-6 ${
                           b.pending ? 'text-on-surface-variant' : 'text-on-surface'
                         }`}
                       >
-                        {b.text}
-                      </p>
+                        <InlineNoteText text={b.text} onSelectTag={onSelectTag} />
+                      </div>
                       <div className="ml-auto flex items-center gap-1">
                         <time
                           dateTime={b.created_at}
@@ -1780,6 +1944,245 @@ function DayWorkspace({
       <section aria-label="Study sessions for this day" className="border-t border-outline-subtle pt-6">
         <StudyQuickLogger dayDate={selectedDate} sessions={day.studySessions} variant="embedded" />
       </section>
+        </>
+      )}
+    </section>
+  );
+}
+
+type TimelineEvent = {
+  id: string;
+  timestamp: string;
+  sortMs: number;
+  dotClass: string;
+  title: ReactNode;
+  detail?: ReactNode;
+};
+
+function pushTimelineEvent(
+  events: TimelineEvent[],
+  event: Omit<TimelineEvent, 'sortMs'> & { timestamp: string },
+) {
+  const sortMs = Date.parse(event.timestamp);
+  if (!Number.isFinite(sortMs)) return;
+  events.push({ ...event, sortMs });
+}
+
+function collectTimelineEvents(
+  data: OSPayload,
+  day: DaySummary,
+  selectedDate: string,
+  bullets: QuickNoteItem[],
+  onSelectTag?: (tag: string) => void,
+): TimelineEvent[] {
+  const events: TimelineEvent[] = [];
+  const whoop = day.whoop;
+
+  if (whoop?.sleep_start) {
+    pushTimelineEvent(events, {
+      id: `sleep-start-${whoop.id}`,
+      timestamp: whoop.sleep_start,
+      dotClass: 'bg-sleep-indigo',
+      title: 'Sleep started',
+    });
+  }
+
+  if (whoop?.sleep_end) {
+    const duration = toNumber(whoop.sleep_duration_min);
+    const recovery = toNumber(whoop.recovery_score);
+    const hrv = toNumber(whoop.hrv_rmssd_milli);
+    const rhr = toNumber(whoop.resting_heart_rate);
+    const summary: ReactNode[] = [];
+    if (duration != null) summary.push(formatMinutes(duration));
+    if (recovery != null) {
+      summary.push(
+        <span key="recovery" className={getRecoveryColorClass(recovery)}>
+          {Math.round(recovery)}%
+        </span>,
+      );
+    }
+    if (hrv != null) summary.push(`HRV ${Math.round(hrv)} ms`);
+    if (rhr != null) summary.push(`RHR ${Math.round(rhr)} bpm`);
+
+    pushTimelineEvent(events, {
+      id: `wake-${whoop.id}`,
+      timestamp: whoop.sleep_end,
+      dotClass: 'bg-sleep-indigo',
+      title: 'Woke up',
+      detail:
+        summary.length > 0 ? (
+          <p className="font-mono text-[12px] tabular-nums text-on-surface-variant">
+            {summary.map((part, index) => (
+              <Fragment key={index}>
+                {index > 0 ? ' · ' : null}
+                {part}
+              </Fragment>
+            ))}
+          </p>
+        ) : undefined,
+    });
+  }
+
+  for (const log of data.hydration.logs) {
+    if (log.day_date !== selectedDate) continue;
+    const drink = log.drink_type?.trim() ?? '';
+    pushTimelineEvent(events, {
+      id: `hydration-${log.id}`,
+      timestamp: log.logged_at,
+      dotClass: 'bg-water-cyan',
+      title: (
+        <span className="font-mono text-[13px] tabular-nums text-water-cyan">
+          +{formatBottleAmount(log.amount_ml, data.hydration.bottleSizeMl)}
+          {drink && drink !== 'water' ? ` · ${drink}` : ''}
+        </span>
+      ),
+    });
+  }
+
+  for (const bullet of bullets) {
+    pushTimelineEvent(events, {
+      id: `note-${bullet.id}`,
+      timestamp: bullet.created_at,
+      dotClass: 'bg-on-surface-muted',
+      title: (
+        <span className="break-words font-body text-sm leading-6 text-on-surface">
+          <InlineNoteText text={bullet.text} onSelectTag={onSelectTag} />
+        </span>
+      ),
+    });
+  }
+
+  for (const workout of day.whoopWorkouts) {
+    const strain = toNumber(workout.strain);
+    const duration = toNumber(workout.duration_min);
+    const avgHr = toNumber(workout.avg_hr);
+    const parts = [
+      strain != null ? `${strain.toFixed(1)} strain` : null,
+      duration != null ? formatMinutes(duration) : null,
+      avgHr != null ? `Avg ${Math.round(avgHr)} bpm` : null,
+    ].filter((part): part is string => part != null);
+    pushTimelineEvent(events, {
+      id: `whoop-workout-${workout.id}`,
+      timestamp: workout.start_time,
+      dotClass: 'bg-on-surface-muted',
+      title: workout.sport_name || 'Workout',
+      detail:
+        parts.length > 0 ? (
+          <p className="font-mono text-[12px] tabular-nums text-on-surface-variant">{parts.join(' · ')}</p>
+        ) : undefined,
+    });
+  }
+
+  for (const session of day.workoutSessions) {
+    const volume = Math.round(toNumber(session.total_volume_lb) ?? 0);
+    const setCount = session.sets.length;
+    const parts = [
+      `${setCount} set${setCount === 1 ? '' : 's'}`,
+      volume > 0 ? `${volume.toLocaleString('en-US')} lb` : null,
+    ].filter((part): part is string => part != null);
+    pushTimelineEvent(events, {
+      id: `strength-${session.id}`,
+      timestamp: session.started_at,
+      dotClass: 'bg-on-surface-muted',
+      title: session.title,
+      detail: (
+        <p className="font-mono text-[12px] tabular-nums text-on-surface-variant">{parts.join(' · ')}</p>
+      ),
+    });
+  }
+
+  for (const session of day.studySessions) {
+    const focus = toNumber(session.focus_rating);
+    const parts = [
+      session.topic?.trim() ? session.topic.trim() : null,
+      formatMinutes(session.duration_min),
+      focus != null ? `Focus ${Math.round(focus)}/5` : null,
+    ].filter((part): part is string => part != null);
+    pushTimelineEvent(events, {
+      id: `study-${session.id}`,
+      timestamp: session.created_at,
+      dotClass: 'bg-on-surface-muted',
+      title: session.subject,
+      detail: (
+        <p className="font-mono text-[12px] tabular-nums text-on-surface-variant">{parts.join(' · ')}</p>
+      ),
+    });
+  }
+
+  return events.sort((a, b) => a.sortMs - b.sortMs || a.id.localeCompare(b.id));
+}
+
+function DayTimeline({
+  data,
+  day,
+  selectedDate,
+  bullets,
+  journalMarkdown,
+  onOpenWorkspace,
+  onSelectTag,
+}: {
+  data: OSPayload;
+  day: DaySummary;
+  selectedDate: string;
+  bullets: QuickNoteItem[];
+  journalMarkdown: string;
+  onOpenWorkspace: () => void;
+  onSelectTag?: (tag: string) => void;
+}) {
+  const events = useMemo(
+    () => collectTimelineEvents(data, day, selectedDate, bullets, onSelectTag),
+    [data, day, selectedDate, bullets, onSelectTag],
+  );
+  const reflection = journalMarkdown.trim();
+  const snippet = reflection ? journalSnippet(reflection) : '';
+
+  return (
+    <section aria-label="Day timeline" className="flex flex-col gap-5">
+      {events.length === 0 ? (
+        <div className="flex flex-col items-start gap-3 rounded-xl border border-outline-subtle bg-surface-container-low/60 px-4 py-5">
+          <p className="font-body text-[14px] leading-6 text-on-surface-muted text-pretty">
+            No timestamped events recorded for {formatDateShort(selectedDate)} yet.
+          </p>
+          <button type="button" className={quietButtonClass} onClick={onOpenWorkspace}>
+            Back to Workspace
+          </button>
+        </div>
+      ) : (
+        <ol className="relative ml-1.5 flex flex-col border-l border-outline-subtle">
+          {events.map((event) => (
+            <li key={event.id} className="relative pb-5 pl-6 last:pb-0">
+              <span
+                aria-hidden="true"
+                className={`absolute top-1.5 left-0 h-2 w-2 -translate-x-1/2 rounded-full ${event.dotClass}`}
+              />
+              <time
+                dateTime={event.timestamp}
+                className="font-mono text-[11px] tabular-nums text-on-surface-muted"
+              >
+                {formatTimeShort(event.timestamp, data.timezone)}
+              </time>
+              <div className="mt-0.5 font-body text-[14px] leading-6 text-on-surface">{event.title}</div>
+              {event.detail ? <div className="mt-0.5">{event.detail}</div> : null}
+            </li>
+          ))}
+        </ol>
+      )}
+
+      {reflection ? (
+        <div className="flex flex-col gap-2 rounded-xl border border-outline-subtle bg-surface-container-low/60 px-4 py-4">
+          <p className="font-body text-xs font-medium text-on-surface-muted">Journal entry</p>
+          <p className="line-clamp-3 font-body text-[14px] leading-6 text-on-surface-variant text-pretty">
+            {snippet}
+          </p>
+          <button
+            type="button"
+            className={`${quietButtonClass} self-start`}
+            onClick={onOpenWorkspace}
+          >
+            Open in Workspace →
+          </button>
+        </div>
+      ) : null}
     </section>
   );
 }

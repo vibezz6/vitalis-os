@@ -80,9 +80,18 @@ interface OSContextValue {
     drinkType?: 'water' | 'electrolytes' | 'protein' | 'tea',
   ) => Promise<{ ok: boolean; log?: HydrationLog; error?: string }>;
   undoWater: (dayDate?: string) => Promise<{ ok: boolean; removed?: HydrationLog; error?: string }>;
+  hydrateInitialData: (payload: OSPayload | null) => void;
   appendQuickBullet: (
     dayDate: string,
     text: string,
+  ) => Promise<{ ok: boolean; entry?: DailyEntry; bullet?: QuickNoteItem; error?: string }>;
+  deleteQuickBullet: (
+    dayDate: string,
+    bulletId: string,
+  ) => Promise<{ ok: boolean; entry?: DailyEntry; removed?: QuickNoteItem; error?: string }>;
+  restoreQuickBullet: (
+    dayDate: string,
+    bullet: QuickNoteItem,
   ) => Promise<{ ok: boolean; entry?: DailyEntry; error?: string }>;
   applyEntryUpdate: (entry: DailyEntry) => void;
   enqueueJournalDay: <T>(dayDate: string, task: () => Promise<T>) => Promise<T>;
@@ -173,10 +182,13 @@ export function OSProvider({ children }: { children: ReactNode }) {
   const [pendingBullets, setPendingBullets] = useState<
     Array<{ dayDate: string; bullet: QuickNoteItem }>
   >([]);
+  const [pendingBulletDeletes, setPendingBulletDeletes] = useState<Set<string>>(new Set());
   const [pendingStudyAdds, setPendingStudyAdds] = useState<StudySession[]>([]);
   const [pendingStudyDeletes, setPendingStudyDeletes] = useState<Set<string>>(new Set());
 
   const fetchSeqRef = useRef(0);
+  const hydratedFromServerRef = useRef(false);
+  const serverBootstrapSettledRef = useRef(false);
   const autoSyncTriggeredRef = useRef(false);
   const lastFetchedAtRef = useRef(0);
   const rangeTouchedRef = useRef(false);
@@ -201,9 +213,20 @@ export function OSProvider({ children }: { children: ReactNode }) {
     ].filter((s) => !pendingStudyDeletes.has(s.id));
 
     let mergedEntries = serverData.dailyEntries;
-    if (pendingBullets.length > 0) {
-      const byDate = new Map(mergedEntries.map((e) => [e.day_date, e]));
+    if (pendingBullets.length > 0 || pendingBulletDeletes.size > 0) {
+      const byDate = new Map(
+        mergedEntries.map((e) => [
+          e.day_date,
+          pendingBulletDeletes.size > 0
+            ? {
+                ...e,
+                quick_notes: e.quick_notes.filter((q) => !pendingBulletDeletes.has(q.id)),
+              }
+            : e,
+        ]),
+      );
       for (const item of pendingBullets) {
+        if (pendingBulletDeletes.has(item.bullet.id)) continue;
         const existing = byDate.get(item.dayDate);
         if (existing) {
           if (!existing.quick_notes.some((q) => q.id === item.bullet.id)) {
@@ -250,6 +273,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
     pendingWaterAdds,
     pendingWaterDeletes,
     pendingBullets,
+    pendingBulletDeletes,
     pendingStudyAdds,
     pendingStudyDeletes,
   ]);
@@ -310,6 +334,32 @@ export function OSProvider({ children }: { children: ReactNode }) {
     }
   }, [isPublicRoute, router]);
 
+  const hydrateInitialData = useCallback(
+    (payload: OSPayload | null) => {
+      serverBootstrapSettledRef.current = true;
+      if (!payload) {
+        if (!isPublicRoute && !hydratedFromServerRef.current && fetchSeqRef.current === 0) {
+          void fetchOS();
+        }
+        return;
+      }
+      if (hydratedFromServerRef.current) return;
+      hydratedFromServerRef.current = true;
+      lastFetchedAtRef.current = Date.now();
+      if (!rangeTouchedRef.current) {
+        const substantiveCount = payload.allHistoryMetrics.filter(isSubstantiveWhoopDay).length;
+        setRangeState(substantiveCount >= 15 ? 30 : 14);
+      }
+      setServerData((prev) => prev ?? payload);
+      setLoading(false);
+      setError(null);
+      if (!payload.profile.timezone && getClientTimeZone() !== payload.timezone) {
+        void fetchOS();
+      }
+    },
+    [fetchOS, isPublicRoute],
+  );
+
   const syncWhoop = useCallback(
     async (mode: 'incremental' | 'backfill' = 'incremental'): Promise<SyncResult> => {
       setSyncing(true);
@@ -356,12 +406,20 @@ export function OSProvider({ children }: { children: ReactNode }) {
     [fetchOS],
   );
 
-  // Initial load on protected routes (including right after signing in from /login!)
+  // Initial load on protected routes (waits for streamed SSR bootstrap on first paint; fetches immediately on client nav)
   useEffect(() => {
     if (isPublicRoute) return;
-    const timer = window.setTimeout(() => {
+    if (hydratedFromServerRef.current && Date.now() - lastFetchedAtRef.current < 15_000) {
+      return;
+    }
+    if (serverBootstrapSettledRef.current) {
       void fetchOS();
-    }, 0);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (hydratedFromServerRef.current) return;
+      void fetchOS();
+    }, 1500);
     return () => window.clearTimeout(timer);
   }, [fetchOS, isPublicRoute]);
 
@@ -644,7 +702,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           }
           applyEntryUpdate(json.entry);
           setPendingBullets((prev) => prev.filter((p) => p.bullet.id !== bulletId));
-          return { ok: true, entry: json.entry };
+          return { ok: true, entry: json.entry, bullet: { id: bulletId, text: cleaned, created_at: optimisticBullet.created_at } };
         } catch {
           setPendingBullets((prev) => prev.filter((p) => p.bullet.id !== bulletId));
           return { ok: false, error: 'Network error saving quick note.' };
@@ -654,7 +712,109 @@ export function OSProvider({ children }: { children: ReactNode }) {
     [applyEntryUpdate, enqueueJournalDay],
   );
 
-  // 0ms-optimistic study logging
+  // 0ms-optimistic quick bullet delete (routed through shared per-day queue)
+  const deleteQuickBullet = useCallback(
+    async (dayDate: string, bulletId: string) => {
+      const existingEntry = data?.dailyEntries.find((e) => e.day_date === dayDate);
+      const removed = existingEntry?.quick_notes.find((b) => b.id === bulletId);
+
+      setPendingBulletDeletes((prev) => {
+        const next = new Set(prev);
+        next.add(bulletId);
+        return next;
+      });
+
+      return enqueueJournalDay(dayDate, async () => {
+        try {
+          const res = await fetch('/api/journal', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'delete_bullet',
+              day_date: dayDate,
+              bullet_id: bulletId,
+            }),
+          });
+          const json = (await res.json().catch(() => ({}))) as {
+            entry?: DailyEntry;
+            error?: string;
+          };
+          if (!res.ok || !json.entry) {
+            setPendingBulletDeletes((prev) => {
+              const next = new Set(prev);
+              next.delete(bulletId);
+              return next;
+            });
+            return { ok: false, error: json.error || 'Could not delete quick note.' };
+          }
+          applyEntryUpdate(json.entry);
+          setPendingBullets((prev) => prev.filter((p) => p.bullet.id !== bulletId));
+          setPendingBulletDeletes((prev) => {
+            const next = new Set(prev);
+            next.delete(bulletId);
+            return next;
+          });
+          return { ok: true, entry: json.entry, removed };
+        } catch {
+          setPendingBulletDeletes((prev) => {
+            const next = new Set(prev);
+            next.delete(bulletId);
+            return next;
+          });
+          return { ok: false, error: 'Network error deleting quick note.' };
+        }
+      });
+    },
+    [applyEntryUpdate, data?.dailyEntries, enqueueJournalDay],
+  );
+
+  // 0ms-optimistic quick bullet restore (for Undo right after deleting on Home)
+  const restoreQuickBullet = useCallback(
+    async (dayDate: string, bullet: QuickNoteItem) => {
+      const cleanBullet: QuickNoteItem = {
+        id: bullet.id,
+        text: bullet.text,
+        created_at: bullet.created_at,
+      };
+      setPendingBulletDeletes((prev) => {
+        const next = new Set(prev);
+        next.delete(cleanBullet.id);
+        return next;
+      });
+      setPendingBullets((prev) => [...prev, { dayDate, bullet: { ...cleanBullet, pending: true } }]);
+
+      return enqueueJournalDay(dayDate, async () => {
+        try {
+          const res = await fetch('/api/journal', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'restore_bullet',
+              day_date: dayDate,
+              bullet: cleanBullet,
+            }),
+          });
+          const json = (await res.json().catch(() => ({}))) as {
+            entry?: DailyEntry;
+            error?: string;
+          };
+          if (!res.ok || !json.entry) {
+            setPendingBullets((prev) => prev.filter((p) => p.bullet.id !== cleanBullet.id));
+            return { ok: false, error: json.error || 'Could not restore quick note.' };
+          }
+          applyEntryUpdate(json.entry);
+          setPendingBullets((prev) => prev.filter((p) => p.bullet.id !== cleanBullet.id));
+          return { ok: true, entry: json.entry };
+        } catch {
+          setPendingBullets((prev) => prev.filter((p) => p.bullet.id !== cleanBullet.id));
+          return { ok: false, error: 'Network error restoring quick note.' };
+        }
+      });
+    },
+    [applyEntryUpdate, enqueueJournalDay],
+  );
+
+    // 0ms-optimistic study logging
   const logStudySession = useCallback(
     async (input: StudySessionInput) => {
       const clientId = createClientId();
@@ -798,6 +958,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
     await supabase.auth.signOut().catch(() => null);
     autoSyncTriggeredRef.current = false;
     rangeTouchedRef.current = false;
+    hydratedFromServerRef.current = false;
     setServerData(null);
     router.push('/login');
     router.refresh();
@@ -820,7 +981,10 @@ export function OSProvider({ children }: { children: ReactNode }) {
       disconnectWhoop,
       logWater,
       undoWater,
+      hydrateInitialData,
       appendQuickBullet,
+      deleteQuickBullet,
+      restoreQuickBullet,
       applyEntryUpdate,
       enqueueJournalDay,
       logStudySession,
@@ -842,7 +1006,10 @@ export function OSProvider({ children }: { children: ReactNode }) {
       disconnectWhoop,
       logWater,
       undoWater,
+      hydrateInitialData,
       appendQuickBullet,
+      deleteQuickBullet,
+      restoreQuickBullet,
       applyEntryUpdate,
       enqueueJournalDay,
       logStudySession,

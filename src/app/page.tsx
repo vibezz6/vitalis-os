@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useId, useMemo, useState, type KeyboardEvent, type SubmitEvent } from 'react';
+import { useEffect, useId, useMemo, useState, type KeyboardEvent, type SubmitEvent } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { HologramMount } from '@/components/HologramMount';
@@ -17,8 +17,9 @@ import {
   getRecoveryBgClass,
   getRecoveryColorClass,
   getRecoveryStatusLabel,
+  splitInlineTags,
 } from '@/lib/format';
-import type { DailyEntry, OSPayload, QuickNoteItem } from '@/types/os';
+import type { DailyEntry, OSPayload, PersonalInsights, QuickNoteItem } from '@/types/os';
 
 const GRID_CLASS = 'grid grid-cols-1 lg:grid-cols-12 gap-6 items-start pt-2';
 const CARD_CLASS = 'rounded-2xl bg-surface/85 border border-outline-subtle p-6 flex flex-col gap-3.5';
@@ -32,11 +33,40 @@ const FOCUS_CLASS =
 const INPUT_CLASS = `min-h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline sm:text-[14px] ${FOCUS_CLASS}`;
 const PRIMARY_PILL_CLASS = `inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-full bg-primary px-4 text-[14px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`;
 const SECONDARY_PILL_CLASS = `inline-flex min-h-10 items-center justify-center gap-2 rounded-full border border-outline-subtle bg-surface-container-low px-4 text-[13px] font-medium text-on-surface transition-colors duration-100 hover:border-outline hover:bg-surface-container-high disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`;
+const INLINE_TAG_PILL_CLASS =
+  'inline-block rounded-full border border-outline-subtle bg-surface-container-low px-1.5 py-px font-mono text-[11px] text-on-surface-variant';
+const DELTA_CLASS = 'font-mono text-[11px] text-on-surface-muted tabular-nums';
 
 function toNumber(value: number | null | undefined): number | null {
   if (value == null) return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
+}
+
+function formatBaselineDelta(delta: number, unit?: string): string | null {
+  const rounded = Math.round(delta);
+  if (rounded === 0) return null;
+  const sign = rounded > 0 ? '+' : '−';
+  const magnitude = Math.abs(rounded);
+  return unit ? `${sign}${magnitude} ${unit}` : `${sign}${magnitude}`;
+}
+
+function InlineTaggedText({ text }: { text: string }) {
+  const segments = splitInlineTags(text);
+  if (segments.length === 0) return text;
+  return (
+    <>
+      {segments.map((segment, index) =>
+        segment.kind === 'tag' ? (
+          <span key={`${segment.tag}-${index}`} className={INLINE_TAG_PILL_CLASS}>
+            {segment.value}
+          </span>
+        ) : (
+          <span key={index}>{segment.value}</span>
+        ),
+      )}
+    </>
+  );
 }
 
 function clampPercent(value: number): number {
@@ -226,7 +256,7 @@ function WhoopStatus({ data }: { data: OSPayload }) {
   );
 }
 
-function RecoveryCard({ data }: { data: OSPayload }) {
+function RecoveryCard({ data, insights }: { data: OSPayload; insights: PersonalInsights | null }) {
   const { primary, isHistorical } = data.currentVitals;
   const recoveryScore = toNumber(primary?.recovery_score);
   const calibrating = primary?.user_calibrating === true;
@@ -235,6 +265,20 @@ function RecoveryCard({ data }: { data: OSPayload }) {
   const spo2 = toNumber(primary?.spo2_percentage);
   const skin = toNumber(primary?.skin_temp_celsius);
   const showDate = primary != null && primary.day_date !== data.todayDate;
+  const hrvDelta =
+    insights != null &&
+    insights.baselines.hrv.state !== 'locked' &&
+    insights.baselines.hrv.delta != null &&
+    hrv != null
+      ? formatBaselineDelta(insights.baselines.hrv.delta, 'ms')
+      : null;
+  const rhrDelta =
+    insights != null &&
+    insights.baselines.rhr.state !== 'locked' &&
+    insights.baselines.rhr.delta != null &&
+    rhr != null
+      ? formatBaselineDelta(insights.baselines.rhr.delta)
+      : null;
 
   return (
     <article className={CARD_CLASS}>
@@ -284,14 +328,28 @@ function RecoveryCard({ data }: { data: OSPayload }) {
         <dl className="grid grid-cols-2 gap-3 pt-0.5">
           <div className="flex flex-col gap-0.5">
             <dt className="font-body text-[12px] text-on-surface-muted">HRV</dt>
-            <dd className="font-mono text-[14px] text-on-surface tabular-nums">
-              {hrv != null ? `${Math.round(hrv)} ms` : '—'}
+            <dd className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+              <span className="font-mono text-[14px] text-on-surface tabular-nums">
+                {hrv != null ? `${Math.round(hrv)} ms` : '—'}
+              </span>
+              {hrvDelta ? (
+                <span title="vs your 30-day rolling HRV baseline" className={DELTA_CLASS}>
+                  {hrvDelta}
+                </span>
+              ) : null}
             </dd>
           </div>
           <div className="flex flex-col gap-0.5">
             <dt className="font-body text-[12px] text-on-surface-muted">RHR</dt>
-            <dd className="font-mono text-[14px] text-on-surface tabular-nums">
-              {rhr != null ? `${Math.round(rhr)} bpm` : '—'}
+            <dd className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+              <span className="font-mono text-[14px] text-on-surface tabular-nums">
+                {rhr != null ? `${Math.round(rhr)} bpm` : '—'}
+              </span>
+              {rhrDelta ? (
+                <span title="vs your 30-day rolling RHR baseline" className={DELTA_CLASS}>
+                  {rhrDelta}
+                </span>
+              ) : null}
             </dd>
           </div>
         </dl>
@@ -316,6 +374,7 @@ function SleepCard({ data }: { data: OSPayload }) {
   const awake = toNumber(primary?.awake_min);
   const efficiency = toNumber(primary?.sleep_efficiency);
   const respiratory = toNumber(primary?.respiratory_rate);
+  const sleepDebt = toNumber(primary?.sleep_debt_min);
   const start = shortTime(primary?.sleep_start, data.timezone);
   const end = shortTime(primary?.sleep_end, data.timezone);
 
@@ -380,6 +439,7 @@ function SleepCard({ data }: { data: OSPayload }) {
         parts={[
           efficiency != null ? `${Math.round(efficiency)}% eff` : null,
           respiratory != null ? `${respiratory.toFixed(1)} rpm` : null,
+          sleepDebt != null && sleepDebt > 0 ? `Debt ${formatMinutes(sleepDebt)}` : null,
           windowLabel,
         ]}
       />
@@ -430,11 +490,12 @@ function StrainCard({ data }: { data: OSPayload }) {
 }
 
 function QuickJournalCard({ data }: { data: OSPayload }) {
-  const { appendQuickBullet } = useOS();
+  const { appendQuickBullet, deleteQuickBullet, restoreQuickBullet } = useOS();
   const noteInputId = useId();
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState('');
+  const [undo, setUndo] = useState<{ dayDate: string; bullet: QuickNoteItem } | null>(null);
 
   const todayDate = data.todayDate;
   const bullets = useMemo(() => collectRecentBullets(data.dailyEntries, todayDate), [data.dailyEntries, todayDate]);
@@ -442,6 +503,12 @@ function QuickJournalCard({ data }: { data: OSPayload }) {
     () => (bullets.length > 0 ? [] : collectJournalPreviews(data.dailyEntries, todayDate)),
     [bullets.length, data.dailyEntries, todayDate],
   );
+
+  useEffect(() => {
+    if (!undo) return;
+    const id = window.setTimeout(() => setUndo(null), 6000);
+    return () => window.clearTimeout(id);
+  }, [undo]);
 
   function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -458,6 +525,37 @@ function QuickJournalCard({ data }: { data: OSPayload }) {
       setText((current) => (current === '' ? note : current));
       setStatus('');
       setError(result.error || 'Could not save this note. Try again.');
+    });
+  }
+
+  function handleDelete(bullet: RecentBullet) {
+    if (bullet.pending) return;
+    const removed: QuickNoteItem = {
+      id: bullet.id,
+      text: bullet.text,
+      created_at: bullet.created_at,
+    };
+    setError(null);
+    setStatus('Quick note deleted.');
+    setUndo({ dayDate: bullet.dayDate, bullet: removed });
+    void deleteQuickBullet(bullet.dayDate, bullet.id).then((result) => {
+      if (result.ok) return;
+      setUndo((current) => (current?.bullet.id === removed.id ? null : current));
+      setStatus('');
+      setError(result.error || 'Could not delete this note. Try again.');
+    });
+  }
+
+  function handleUndo() {
+    if (!undo) return;
+    const { dayDate, bullet } = undo;
+    setUndo(null);
+    setError(null);
+    setStatus('Quick note restored.');
+    void restoreQuickBullet(dayDate, bullet).then((result) => {
+      if (result.ok) return;
+      setStatus('');
+      setError(result.error || 'Could not restore this note. Try again.');
     });
   }
 
@@ -515,9 +613,9 @@ function QuickJournalCard({ data }: { data: OSPayload }) {
               <li
                 key={`${b.dayDate}-${b.id}`}
                 aria-busy={b.pending ? true : undefined}
-                className={`transition-opacity duration-150 ${b.pending ? 'opacity-60' : ''}`}
+                className={`flex items-stretch gap-1 transition-opacity duration-150 ${b.pending ? 'opacity-60' : ''}`}
               >
-                <Link href={`/journal?date=${b.dayDate}`} className={itemClass}>
+                <Link href={`/journal?date=${b.dayDate}`} className={`${itemClass} min-w-0 flex-1`}>
                   <span className={MONO_CLASS}>
                     {formatDateRelative(b.dayDate, todayDate)}
                     {shortTime(b.created_at, data.timezone) ? ` · ${shortTime(b.created_at, data.timezone)}` : ''}
@@ -527,9 +625,18 @@ function QuickJournalCard({ data }: { data: OSPayload }) {
                       b.dayDate === todayDate ? 'text-on-surface' : 'text-on-surface-variant'
                     }`}
                   >
-                    {b.text}
+                    <InlineTaggedText text={b.text} />
                   </span>
                 </Link>
+                <button
+                  type="button"
+                  disabled={Boolean(b.pending)}
+                  aria-label={`Delete quick note: ${b.text}`}
+                  onClick={() => handleDelete(b)}
+                  className={`inline-flex h-11 w-9 shrink-0 items-center justify-center self-center rounded-full font-body text-[16px] text-on-surface-muted transition-colors duration-100 hover:bg-surface-container-high hover:text-on-surface disabled:cursor-not-allowed disabled:opacity-40 ${FOCUS_CLASS}`}
+                >
+                  <span aria-hidden="true">×</span>
+                </button>
               </li>
             ))}
           </ul>
@@ -553,12 +660,38 @@ function QuickJournalCard({ data }: { data: OSPayload }) {
             Quick notes you add here are saved to today&apos;s journal.
           </p>
         )}
+
+        {undo ? (
+          <div
+            role="status"
+            className="mt-2 flex items-center justify-between gap-3 rounded-xl border border-outline-subtle bg-surface-container-low px-3 py-1.5 font-body text-[13px] text-on-surface-variant"
+          >
+            <span>
+              Note deleted ·{' '}
+              <button
+                type="button"
+                onClick={handleUndo}
+                className={`min-h-8 font-medium text-on-surface underline underline-offset-2 ${FOCUS_CLASS}`}
+              >
+                Undo
+              </button>
+            </span>
+            <button
+              type="button"
+              aria-label="Dismiss"
+              onClick={() => setUndo(null)}
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-full text-on-surface-muted hover:text-on-surface ${FOCUS_CLASS}`}
+            >
+              <span aria-hidden="true">×</span>
+            </button>
+          </div>
+        ) : null}
       </div>
     </article>
   );
 }
 
-function HomeDashboard({ data }: { data: OSPayload }) {
+function HomeDashboard({ data, insights }: { data: OSPayload; insights: PersonalInsights | null }) {
   const manifesto = data.profile.manifesto.trim();
   const todayStudySessions = useMemo(
     () => data.studySessions.filter((session) => session.day_date === data.todayDate),
@@ -576,7 +709,7 @@ function HomeDashboard({ data }: { data: OSPayload }) {
       <div className={GRID_CLASS}>
         <section aria-label="Physiological essentials" className="flex min-w-0 flex-col gap-4 lg:col-span-4">
           <WhoopStatus data={data} />
-          <RecoveryCard data={data} />
+          <RecoveryCard data={data} insights={insights} />
           <SleepCard data={data} />
           <StrainCard data={data} />
         </section>
@@ -599,7 +732,7 @@ function HomeDashboard({ data }: { data: OSPayload }) {
 }
 
 export default function HomePage() {
-  const { data, loading, error, refresh } = useOS();
+  const { data, loading, error, refresh, insights } = useOS();
   const [retrying, setRetrying] = useState(false);
 
   const retry = async () => {
@@ -631,7 +764,7 @@ export default function HomePage() {
               </button>
             </div>
           ) : null}
-          <HomeDashboard data={data} />
+          <HomeDashboard data={data} insights={insights} />
         </>
       ) : error ? (
         <section className={`${CARD_CLASS} mx-auto mt-10 w-full max-w-md`}>

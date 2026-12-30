@@ -1,6 +1,15 @@
 'use client';
 
-import { useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+  type KeyboardEvent,
+} from 'react';
 import { ChevronDown, X } from 'lucide-react';
 import { useOS } from '@/components/OSProvider';
 import { formatMinutes, getClientTodayDate, getTimeOfDayNow } from '@/lib/format';
@@ -22,10 +31,75 @@ const TIME_LABEL: Record<string, string> = {
   night: 'Night',
 };
 
+const STUDY_TIMER_KEY = 'malexos:study-timer:v1';
+const STUDY_TIMER_EVENT = 'malexos:study-timer';
+
 interface StudyQuickLoggerProps {
   dayDate: string;
   sessions: StudySession[];
   variant?: 'card' | 'embedded';
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function formatStopwatch(elapsedMs: number): string {
+  const totalSec = Math.max(0, Math.floor(elapsedMs / 1000));
+  const hours = Math.floor(totalSec / 3600);
+  const minutes = Math.floor((totalSec % 3600) / 60);
+  const seconds = totalSec % 60;
+  if (hours > 0) return `${hours}:${pad2(minutes)}:${pad2(seconds)}`;
+  return `${pad2(minutes)}:${pad2(seconds)}`;
+}
+
+function readStudyTimer(): number | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(STUDY_TIMER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { startedAt?: unknown } | null;
+    if (parsed && typeof parsed.startedAt === 'number' && Number.isFinite(parsed.startedAt)) {
+      return parsed.startedAt;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStudyTimer(startedAt: number | null) {
+  try {
+    if (startedAt == null) window.localStorage.removeItem(STUDY_TIMER_KEY);
+    else window.localStorage.setItem(STUDY_TIMER_KEY, JSON.stringify({ startedAt }));
+  } catch {
+    // Storage can be unavailable in private browsing; the in-memory timer still works.
+  }
+  try {
+    window.dispatchEvent(new Event(STUDY_TIMER_EVENT));
+  } catch {
+    // Ignore environments where Event dispatch is unavailable.
+  }
+}
+
+function subscribeStudyTimer(onStoreChange: () => void) {
+  function onStorage(event: StorageEvent) {
+    if (event.key === STUDY_TIMER_KEY || event.key === null) onStoreChange();
+  }
+  window.addEventListener('storage', onStorage);
+  window.addEventListener(STUDY_TIMER_EVENT, onStoreChange);
+  return () => {
+    window.removeEventListener('storage', onStorage);
+    window.removeEventListener(STUDY_TIMER_EVENT, onStoreChange);
+  };
+}
+
+function getStudyTimerSnapshot(): number | null {
+  return readStudyTimer();
+}
+
+function getStudyTimerServerSnapshot(): number | null {
+  return null;
 }
 
 export function StudyQuickLogger({
@@ -50,6 +124,20 @@ export function StudyQuickLogger({
   const [notes, setNotes] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState('');
+  const storedStartedAt = useSyncExternalStore(
+    subscribeStudyTimer,
+    getStudyTimerSnapshot,
+    getStudyTimerServerSnapshot,
+  );
+  const [memoryStartedAt, setMemoryStartedAt] = useState<number | null>(null);
+  const timerStartedAt = storedStartedAt ?? memoryStartedAt;
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (timerStartedAt == null) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [timerStartedAt]);
 
   const recentSubjects = useMemo(() => {
     const seen = new Set<string>();
@@ -66,6 +154,38 @@ export function StudyQuickLogger({
   }, [data?.studySessions]);
 
   const totalMinutes = sessions.reduce((acc, s) => acc + s.duration_min, 0);
+  const timerClock =
+    timerStartedAt != null ? formatStopwatch(now - timerStartedAt) : null;
+
+  function openForm() {
+    setTimeOfDay(getTimeOfDayNow(data?.timezone));
+    setError(null);
+    setOpen(true);
+  }
+
+  function startTimer() {
+    const startedAt = Date.now();
+    writeStudyTimer(startedAt);
+    setMemoryStartedAt(readStudyTimer() === startedAt ? null : startedAt);
+    setNow(startedAt);
+  }
+
+  function clearTimer() {
+    writeStudyTimer(null);
+    setMemoryStartedAt(null);
+  }
+
+  function stopAndFill() {
+    if (timerStartedAt == null) return;
+    const minutes = Math.max(
+      1,
+      Math.min(720, Math.round((Date.now() - timerStartedAt) / 60_000)),
+    );
+    setCustomDuration(String(minutes));
+    setTimeOfDay(getTimeOfDayNow(data?.timezone));
+    clearTimer();
+    setStatus(`Filled ${minutes} min from the focus timer.`);
+  }
 
   function handleSubjectKeyDown(e: KeyboardEvent<HTMLInputElement>) {
     if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
@@ -152,21 +272,33 @@ export function StudyQuickLogger({
               : 'No blocks logged'}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            if (!open) {
-              setTimeOfDay(getTimeOfDayNow(data?.timezone));
-              setError(null);
-            }
-            setOpen((v) => !v);
-          }}
-          aria-expanded={open}
-          aria-controls={`${uid}-form`}
-          className="inline-flex min-h-10 shrink-0 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3.5 font-body text-[13px] font-medium text-on-surface transition-colors duration-100 hover:border-outline hover:bg-surface-container-high"
-        >
-          {open ? 'Close' : '+ Log block'}
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          {timerClock ? (
+            <button
+              type="button"
+              onClick={openForm}
+              aria-label={`Focus timer running, ${timerClock}. Open log form.`}
+              className="inline-flex min-h-10 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-2.5 font-mono text-[11px] tabular-nums text-on-surface transition-colors duration-100 hover:border-outline"
+            >
+              Timer {timerClock}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => {
+              if (!open) {
+                setTimeOfDay(getTimeOfDayNow(data?.timezone));
+                setError(null);
+              }
+              setOpen((v) => !v);
+            }}
+            aria-expanded={open}
+            aria-controls={`${uid}-form`}
+            className="inline-flex min-h-10 shrink-0 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3.5 font-body text-[13px] font-medium text-on-surface transition-colors duration-100 hover:border-outline hover:bg-surface-container-high"
+          >
+            {open ? 'Close' : '+ Log block'}
+          </button>
+        </div>
       </header>
 
       {open ? (
@@ -211,6 +343,39 @@ export function StudyQuickLogger({
                 })}
               </div>
             ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-outline-subtle bg-surface-container-low px-3 py-2">
+            <span className="font-body text-[12px] text-on-surface-muted">Focus Timer</span>
+            {timerStartedAt == null ? (
+              <button
+                type="button"
+                onClick={startTimer}
+                className="inline-flex min-h-9 items-center justify-center rounded-full border border-outline-subtle bg-surface px-3 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface"
+              >
+                Start timer
+              </button>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-[13px] tabular-nums text-on-surface" aria-live="off">
+                  {timerClock}
+                </span>
+                <button
+                  type="button"
+                  onClick={stopAndFill}
+                  className="inline-flex min-h-9 items-center justify-center rounded-full border border-outline-subtle bg-surface px-3 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface"
+                >
+                  Stop & fill
+                </button>
+                <button
+                  type="button"
+                  onClick={clearTimer}
+                  className="inline-flex min-h-9 items-center justify-center rounded-full px-2.5 font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface"
+                >
+                  Reset
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-col gap-1.5">

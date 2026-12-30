@@ -6,6 +6,7 @@ import { getAuthenticatedOwner } from '@/lib/supabase/auth';
 import { normalizeDailyEntry, normalizeQuickNotes } from '@/lib/analytics/insights';
 import { formatTime24, isValidTimeZone } from '@/lib/format';
 import type { Json } from '@/types/database';
+import type { DailyEntryRow, QuickNoteItem } from '@/types/os';
 
 const DateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
@@ -46,7 +47,7 @@ const PatchJournalSchema = z.discriminatedUnion('action', [
     action: z.literal('restore_bullet'),
     day_date: DateString,
     bullet: QuickNoteSchema,
-    journal_markdown: z.string().max(40000),
+    journal_markdown: z.string().max(40000).optional(),
   }),
   z.object({
     action: z.literal('update_bullet'),
@@ -132,22 +133,21 @@ export async function POST(request: Request) {
 
     if (error || !data) {
       metric('journal.bullet_added', 1, { outcome: 'error' });
-      return NextResponse.json({ error: error?.message || 'Could not save quick note.' }, { status: 500 });
+      return NextResponse.json(
+        { error: error?.message || 'Could not save quick note.' },
+        { status: 500 },
+      );
     }
 
     const entry = normalizeDailyEntry(data);
-    const savedBullet =
-      entry.quick_notes.find((b) => b.id === desiredId) ?? {
-        id: desiredId,
-        text: cleanText,
-        created_at: nowIso,
-      };
+    const savedBullet = entry.quick_notes.find((b) => b.id === desiredId) ?? {
+      id: desiredId,
+      text: cleanText,
+      created_at: nowIso,
+    };
 
     metric('journal.bullet_added', 1, { outcome: 'success' });
-    return NextResponse.json(
-      { entry, bullet: savedBullet },
-      { status: 201 },
-    );
+    return NextResponse.json({ entry, bullet: savedBullet }, { status: 201 });
   }
 
   const dayParsed = UpsertDayEntrySchema.safeParse(body);
@@ -233,82 +233,62 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ entry: normalizeDailyEntry(data) });
   }
 
-  const { data: existing, error: fetchErr } = await supabase
-    .from('daily_entries')
-    .select('*')
-    .eq('user_id', user.id)
-    .eq('day_date', payload.day_date)
-    .maybeSingle();
-
-  if (fetchErr || !existing) {
-    return NextResponse.json({ error: 'Daily entry not found' }, { status: 404 });
-  }
-
-  const bullets = normalizeQuickNotes(existing.quick_notes);
-  const nextRevision = (existing.revision ?? 1) + 1;
-
-  if (payload.action === 'restore_bullet') {
-    const existsAlready = bullets.some((b) => b.id === payload.bullet.id);
-    const nextBullets = existsAlready ? bullets : [...bullets, payload.bullet];
-    const { data, error } = await supabase
-      .from('daily_entries')
-      .update({
-        quick_notes: nextBullets as unknown as NonNullable<Json>,
-        journal_markdown: payload.journal_markdown,
-        revision: nextRevision,
-        updated_at: nowIso,
-      })
-      .eq('id', existing.id)
-      .eq('user_id', user.id)
-      .select('*')
-      .single();
-
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    return NextResponse.json({ entry: normalizeDailyEntry(data) });
-  }
-
   if (payload.action === 'delete_bullet') {
-    const nextBullets = bullets.filter((b) => b.id !== payload.bullet_id);
-    const { data, error } = await supabase
-      .from('daily_entries')
-      .update({
-        quick_notes: nextBullets as unknown as NonNullable<Json>,
-        revision: nextRevision,
-        updated_at: nowIso,
-      })
-      .eq('id', existing.id)
-      .eq('user_id', user.id)
-      .select('*')
-      .single();
-
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    const { data, error } = await supabase.rpc('delete_quick_note', {
+      p_day_date: payload.day_date,
+      p_bullet_id: payload.bullet_id,
+    });
+    if (error) {
+      const status = error.code === 'P0002' ? 404 : 500;
+      return NextResponse.json({ error: error.message }, { status });
+    }
     return NextResponse.json({ entry: normalizeDailyEntry(data) });
   }
 
   if (payload.action === 'update_bullet') {
     const cleanText = stripBulletPrefix(payload.text);
-    const nextBullets = bullets.map((b) =>
-      b.id === payload.bullet_id ? { ...b, text: cleanText } : b,
-    );
-    const { data, error } = await supabase
-      .from('daily_entries')
-      .update({
-        quick_notes: nextBullets as unknown as NonNullable<Json>,
-        revision: nextRevision,
-        updated_at: nowIso,
-      })
-      .eq('id', existing.id)
-      .eq('user_id', user.id)
-      .select('*')
-      .single();
-
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (!cleanText) {
+      return NextResponse.json({ error: 'A quick note cannot be empty.' }, { status: 400 });
+    }
+    const { data, error } = await supabase.rpc('update_quick_note', {
+      p_day_date: payload.day_date,
+      p_bullet_id: payload.bullet_id,
+      p_text: cleanText,
+    });
+    if (error) {
+      const status = error.code === 'P0002' ? 404 : 500;
+      return NextResponse.json({ error: error.message }, { status });
+    }
     return NextResponse.json({ entry: normalizeDailyEntry(data) });
   }
 
-  // promote_bullet -> expand quick bullet into a timestamped prose heading + fresh line
-  const target = bullets.find((b) => b.id === payload.bullet_id);
-  if (!target) {
+  if (payload.action === 'restore_bullet') {
+    const { data, error } = await supabase.rpc('restore_quick_note', {
+      p_day_date: payload.day_date,
+      p_bullet_id: payload.bullet.id,
+      p_text: payload.bullet.text,
+      p_created_at: payload.bullet.created_at,
+      p_journal_markdown: payload.journal_markdown ?? (null as unknown as string),
+    });
+    if (error) {
+      const status = error.code === 'P0002' ? 404 : 500;
+      return NextResponse.json({ error: error.message }, { status });
+    }
+    return NextResponse.json({ entry: normalizeDailyEntry(data) });
+  }
+
+  // promote_bullet -> atomic row-locked RPC
+  const { data: existingEntry } = await supabase
+    .from('daily_entries')
+    .select('quick_notes')
+    .eq('user_id', user.id)
+    .eq('day_date', payload.day_date)
+    .maybeSingle();
+
+  const targetBullet = normalizeQuickNotes(existingEntry?.quick_notes).find(
+    (b) => b.id === payload.bullet_id,
+  );
+  if (!targetBullet) {
     return NextResponse.json({ error: 'Quick note not found' }, { status: 404 });
   }
 
@@ -318,34 +298,30 @@ export async function PATCH(request: Request) {
     .eq('id', user.id)
     .maybeSingle();
   const tz = isValidTimeZone(profile?.timezone) ? profile.timezone : 'America/New_York';
-  const stamp = formatTime24(target.created_at, tz);
-  const block = `### ${stamp}\n${target.text}\n`;
+  const stamp = formatTime24(targetBullet.created_at, tz);
 
-  const previousMarkdown = existing.journal_markdown;
-  const existingMd = previousMarkdown.trimEnd();
-  const nextMd = existingMd ? `${existingMd}\n\n${block}` : block;
-  const nextBullets = payload.remove_after
-    ? bullets.filter((b) => b.id !== payload.bullet_id)
-    : bullets;
+  const { data, error } = await supabase.rpc('promote_quick_note', {
+    p_day_date: payload.day_date,
+    p_bullet_id: payload.bullet_id,
+    p_stamp: stamp,
+    p_remove_after: payload.remove_after,
+  });
 
-  const { data, error } = await supabase
-    .from('daily_entries')
-    .update({
-      journal_markdown: nextMd,
-      quick_notes: nextBullets as unknown as NonNullable<Json>,
-      revision: nextRevision,
-      updated_at: nowIso,
-    })
-    .eq('id', existing.id)
-    .eq('user_id', user.id)
-    .select('*')
-    .single();
+  if (error || !data || typeof data !== 'object') {
+    const status = error?.code === 'P0002' ? 404 : 500;
+    return NextResponse.json({ error: error?.message || 'Could not expand note' }, { status });
+  }
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  const resObj = data as unknown as {
+    entry: DailyEntryRow;
+    promotedBullet?: QuickNoteItem;
+    previousMarkdown?: string;
+  };
+
   return NextResponse.json({
-    entry: normalizeDailyEntry(data),
-    promotedBullet: target,
-    previousMarkdown,
+    entry: normalizeDailyEntry(resObj.entry),
+    promotedBullet: resObj.promotedBullet ?? targetBullet,
+    previousMarkdown: resObj.previousMarkdown ?? '',
   });
 }
 
@@ -362,29 +338,14 @@ export async function DELETE(request: Request) {
   }
 
   if (bulletId) {
-    const { data: existing } = await supabase
-      .from('daily_entries')
-      .select('*')
-      .eq('user_id', user.id)
-      .eq('day_date', dayDate)
-      .maybeSingle();
-
-    if (!existing) return NextResponse.json({ deleted: false });
-
-    const nextBullets = normalizeQuickNotes(existing.quick_notes).filter((b) => b.id !== bulletId);
-    const { data, error } = await supabase
-      .from('daily_entries')
-      .update({
-        quick_notes: nextBullets as unknown as NonNullable<Json>,
-        revision: (existing.revision ?? 1) + 1,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', existing.id)
-      .eq('user_id', user.id)
-      .select('*')
-      .single();
-
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    const { data, error } = await supabase.rpc('delete_quick_note', {
+      p_day_date: dayDate,
+      p_bullet_id: bulletId,
+    });
+    if (error) {
+      if (error.code === 'P0002') return NextResponse.json({ deleted: false });
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
     return NextResponse.json({ deleted: true, entry: normalizeDailyEntry(data) });
   }
 

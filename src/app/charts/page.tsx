@@ -5,7 +5,7 @@ import { useMemo, useState, type MouseEvent, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { useOS } from '@/components/OSProvider';
-import { isSubstantiveWhoopDay, shiftDayDate } from '@/lib/analytics/insights';
+import { getWorkoutLocalDayDate, isSubstantiveWhoopDay, shiftDayDate } from '@/lib/analytics/insights';
 import {
   formatBottleCount,
   formatBottlesLabel,
@@ -31,6 +31,9 @@ import type {
   SleepStudyCorrelation,
   StrainLoadSummary,
   WhoopDailyMetric,
+  WhoopWorkout,
+  WorkoutSession,
+  WorkoutSet,
 } from '@/types/os';
 
 const RANGES: OSRange[] = [14, 30, 90];
@@ -561,6 +564,8 @@ function ChartsContent({
         <SleepCard days={days} selection={selection} insights={insights} timezone={data.timezone} />
         <HydrationRecordsCard data={data} selection={selection} />
       </div>
+
+      <WeeklySnapshotCard data={data} />
 
       <PersonalIntelligence insights={insights} />
     </div>
@@ -1485,6 +1490,242 @@ function HydrationRecordsCard({ data, selection }: { data: OSPayload; selection:
           </ul>
         )}
       </div>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Weekly snapshot                                                     */
+/* ------------------------------------------------------------------ */
+
+type SessionWithSets = WorkoutSession & { sets: WorkoutSet[] };
+
+const SNAPSHOT_PAIR_WINDOW_MS = 5_400_000;
+
+function daysInclusive(start: string, end: string): string[] {
+  const days: string[] = [];
+  let cursor = start;
+  while (cursor <= end) {
+    days.push(cursor);
+    cursor = shiftDayDate(cursor, 1);
+  }
+  return days;
+}
+
+function inWindow(dayDate: string, start: string, end: string): boolean {
+  return dayDate >= start && dayDate <= end;
+}
+
+function uniqueMetricsByDay(metrics: WhoopDailyMetric[]): WhoopDailyMetric[] {
+  const byDate = new Map<string, WhoopDailyMetric>();
+  for (const metric of metrics) {
+    if (!byDate.has(metric.day_date)) byDate.set(metric.day_date, metric);
+  }
+  return Array.from(byDate.values());
+}
+
+function countUniqueWorkouts(data: OSPayload, start: string, end: string): number {
+  const whoops = data.whoopWorkouts.filter((workout) =>
+    inWindow(getWorkoutLocalDayDate(workout), start, end),
+  );
+  const sessions = data.workoutSessions.filter((session) => inWindow(session.day_date, start, end));
+
+  type Candidate = { session: SessionWithSets; workout: WhoopWorkout; delta: number };
+  const candidates: Candidate[] = [];
+  for (const session of sessions) {
+    const sessionMs = Date.parse(session.started_at);
+    if (!Number.isFinite(sessionMs)) continue;
+    for (const workout of whoops) {
+      if (getWorkoutLocalDayDate(workout) !== session.day_date) continue;
+      const whoopMs = Date.parse(workout.start_time);
+      if (!Number.isFinite(whoopMs)) continue;
+      const delta = Math.abs(sessionMs - whoopMs);
+      if (delta > SNAPSHOT_PAIR_WINDOW_MS) continue;
+      candidates.push({ session, workout, delta });
+    }
+  }
+  candidates.sort(
+    (a, b) =>
+      a.delta - b.delta ||
+      a.session.id.localeCompare(b.session.id) ||
+      a.workout.id.localeCompare(b.workout.id),
+  );
+
+  const usedSessions = new Set<string>();
+  const usedWhoops = new Set<string>();
+  let paired = 0;
+  for (const candidate of candidates) {
+    if (usedSessions.has(candidate.session.id) || usedWhoops.has(candidate.workout.id)) continue;
+    usedSessions.add(candidate.session.id);
+    usedWhoops.add(candidate.workout.id);
+    paired += 1;
+  }
+  return whoops.length + sessions.length - paired;
+}
+
+function hydrationWindow(data: OSPayload, days: string[]) {
+  let totalMl = 0;
+  let goalDays = 0;
+  let loggedDays = 0;
+  for (const day of days) {
+    const ml = data.hydration.byDay[day] ?? 0;
+    totalMl += ml;
+    if (ml > 0) loggedDays += 1;
+    if (ml >= data.hydration.goalMl) goalDays += 1;
+  }
+  return { totalMl, goalDays, loggedDays };
+}
+
+function notesWindow(data: OSPayload, start: string, end: string) {
+  let bullets = 0;
+  let journalDays = 0;
+  for (const entry of data.dailyEntries) {
+    if (!inWindow(entry.day_date, start, end)) continue;
+    bullets += entry.quick_notes.filter((note) => note.text.trim().length > 0).length;
+    if (entry.journal_markdown.trim().length > 0) journalDays += 1;
+  }
+  return { bullets, journalDays, total: bullets + journalDays };
+}
+
+function SnapshotMetric({
+  label,
+  value,
+  tone = 'text-on-surface',
+  detail,
+  delta,
+}: {
+  label: string;
+  value: string;
+  tone?: string;
+  detail?: string;
+  delta?: string | null;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <dt className={LABEL}>{label}</dt>
+      <dd className={`${METRIC_LG} ${tone}`}>{value}</dd>
+      {detail ? <p className={`${METRIC_SM} text-on-surface-variant`}>{detail}</p> : null}
+      {delta ? <p className={`${METRIC_SM} text-on-surface-muted`}>{delta} vs prior 7d</p> : null}
+    </div>
+  );
+}
+
+function WeeklySnapshotCard({ data }: { data: OSPayload }) {
+  const todayDate = data.todayDate;
+  const thisStart = shiftDayDate(todayDate, -6);
+  const priorStart = shiftDayDate(todayDate, -13);
+  const priorEnd = shiftDayDate(todayDate, -7);
+  const thisDays = daysInclusive(thisStart, todayDate);
+  const priorDays = daysInclusive(priorStart, priorEnd);
+  const metrics = uniqueMetricsByDay(data.allHistoryMetrics);
+
+  const thisRecovery = present(
+    metrics
+      .filter((m) => isSubstantiveWhoopDay(m) && inWindow(m.day_date, thisStart, todayDate))
+      .map((m) => num(m.recovery_score)),
+  );
+  const priorRecovery = present(
+    metrics
+      .filter((m) => isSubstantiveWhoopDay(m) && inWindow(m.day_date, priorStart, priorEnd))
+      .map((m) => num(m.recovery_score)),
+  );
+  const thisSleep = present(
+    metrics
+      .filter((m) => inWindow(m.day_date, thisStart, todayDate))
+      .map((m) => num(m.sleep_duration_min)),
+  );
+  const priorSleep = present(
+    metrics
+      .filter((m) => inWindow(m.day_date, priorStart, priorEnd))
+      .map((m) => num(m.sleep_duration_min)),
+  );
+
+  const thisHydration = hydrationWindow(data, thisDays);
+  const priorHydration = hydrationWindow(data, priorDays);
+  const thisWorkouts = countUniqueWorkouts(data, thisStart, todayDate);
+  const priorWorkouts = countUniqueWorkouts(data, priorStart, priorEnd);
+
+  const thisStudy = data.studySessions.filter((s) => inWindow(s.day_date, thisStart, todayDate));
+  const priorStudy = data.studySessions.filter((s) => inWindow(s.day_date, priorStart, priorEnd));
+  const thisStudyMin = thisStudy.reduce((acc, s) => acc + s.duration_min, 0);
+  const priorStudyMin = priorStudy.reduce((acc, s) => acc + s.duration_min, 0);
+
+  const thisNotes = notesWindow(data, thisStart, todayDate);
+  const priorNotes = notesWindow(data, priorStart, priorEnd);
+
+  const avgRecovery = average(thisRecovery);
+  const avgPriorRecovery = average(priorRecovery);
+  const avgSleep = average(thisSleep);
+  const avgPriorSleep = average(priorSleep);
+  const bottles = formatBottleCount(thisHydration.totalMl, data.hydration.bottleSizeMl);
+
+  return (
+    <section aria-labelledby="weekly-snapshot" className={`${PANEL} flex flex-col gap-5 p-5 sm:p-6`}>
+      <header className="flex flex-col gap-1">
+        <h2 id="weekly-snapshot" className={CARD_TITLE}>
+          Weekly Snapshot
+        </h2>
+        <p className={LABEL}>
+          Last 7 days · {formatDateShort(thisStart)} – {formatDateShort(todayDate)}
+        </p>
+      </header>
+
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-3">
+        <SnapshotMetric
+          label="Avg Recovery"
+          value={avgRecovery != null ? fmt(avgRecovery, 0, '%') : '—'}
+          tone={getRecoveryColorClass(avgRecovery)}
+          delta={
+            priorRecovery.length > 0 && avgRecovery != null && avgPriorRecovery != null
+              ? signed(avgRecovery - avgPriorRecovery, 0, '%')
+              : null
+          }
+        />
+        <SnapshotMetric
+          label="Avg Sleep"
+          value={avgSleep != null ? formatMinutes(avgSleep) : '—'}
+          tone={avgSleep != null ? 'text-sleep-indigo' : 'text-on-surface-muted'}
+          delta={
+            priorSleep.length > 0 && avgSleep != null && avgPriorSleep != null
+              ? signed(avgSleep - avgPriorSleep, 0, 'm')
+              : null
+          }
+        />
+        <SnapshotMetric
+          label="Hydration Goal"
+          value={`${thisHydration.goalDays}/7`}
+          tone={thisHydration.totalMl > 0 ? 'text-water-cyan' : 'text-on-surface'}
+          detail={`${bottles} ${bottles === '1' ? 'bottle' : 'bottles'}`}
+          delta={
+            priorHydration.loggedDays > 0
+              ? signed(thisHydration.goalDays - priorHydration.goalDays, 0)
+              : null
+          }
+        />
+        <SnapshotMetric
+          label="Workouts"
+          value={thisWorkouts === 0 ? '0' : `${thisWorkouts} ${plural(thisWorkouts, 'session', 'sessions')}`}
+          delta={priorWorkouts > 0 ? signed(thisWorkouts - priorWorkouts, 0) : null}
+        />
+        <SnapshotMetric
+          label="Study"
+          value={thisStudyMin > 0 ? formatMinutes(thisStudyMin) : '0'}
+          detail={`${thisStudy.length} ${plural(thisStudy.length, 'block', 'blocks')}`}
+          delta={priorStudy.length > 0 ? signed(thisStudyMin - priorStudyMin, 0, 'm') : null}
+        />
+        <SnapshotMetric
+          label="Quick Notes"
+          value={String(thisNotes.bullets)}
+          detail={
+            thisNotes.journalDays > 0
+              ? `${thisNotes.journalDays} ${plural(thisNotes.journalDays, 'journal day', 'journal days')}`
+              : thisNotes.bullets > 0
+                ? 'captured'
+                : undefined
+          }
+          delta={priorNotes.bullets > 0 ? signed(thisNotes.bullets - priorNotes.bullets, 0) : null}
+        />
+      </dl>
     </section>
   );
 }
