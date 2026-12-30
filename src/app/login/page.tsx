@@ -6,7 +6,7 @@ import { useEffect, useId, useState, type KeyboardEvent, type SubmitEvent } from
 import { Eye, EyeOff } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 
-type AuthMode = 'signin' | 'claim';
+type AuthMode = 'signin' | 'reset' | 'claim';
 
 interface SetupResponse {
   allowed?: boolean;
@@ -99,14 +99,23 @@ export default function LoginPage() {
   const [status, setStatus] = useState<string | null>(null);
 
   const isClaim = mode === 'claim';
+  const isReset = mode === 'reset';
   const busy = submitting || redirecting;
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    if (params.get('error') !== 'unauthorized_account') return;
+    const errParam = params.get('error');
+    const modeParam = params.get('mode');
+    if (!errParam && modeParam !== 'reset') return;
 
     const timer = window.setTimeout(() => {
-      setError('This MalexOS instance is locked to its owner account.');
+      if (modeParam === 'reset') setMode('reset');
+      if (errParam === 'unauthorized_account') {
+        setError('This MalexOS instance is locked to its owner account.');
+      } else if (errParam === 'reset_link_expired') {
+        setMode('reset');
+        setError('That reset link has expired or was already used. Send a fresh link below.');
+      }
     }, 0);
     return () => window.clearTimeout(timer);
   }, []);
@@ -150,6 +159,18 @@ export default function LoginPage() {
 
     try {
       const supabase = createClient();
+
+      if (isReset) {
+        const { error: resetError } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+          redirectTo: `${window.location.origin}/auth/callback?next=/reset-password`,
+        });
+        if (resetError) {
+          setError(translateAuthError(resetError));
+          return;
+        }
+        setStatus('If that email matches your account, a reset link is on the way. Check your inbox and spam folder.');
+        return;
+      }
 
       if (isClaim) {
         const setupRes = await fetch('/api/auth/setup', {
@@ -208,12 +229,16 @@ export default function LoginPage() {
   const submitLabel = redirecting
     ? 'Opening MalexOS…'
     : submitting
-      ? isClaim
-        ? 'Setting up…'
-        : 'Signing in…'
-      : isClaim
-        ? 'Claim owner account'
-        : 'Sign in';
+      ? isReset
+        ? 'Sending reset link…'
+        : isClaim
+          ? 'Setting up…'
+          : 'Signing in…'
+      : isReset
+        ? 'Send reset link'
+        : isClaim
+          ? 'Claim owner account'
+          : 'Sign in';
 
   return (
     <main className="relative flex min-h-dvh w-full flex-col items-center justify-center overflow-hidden bg-background px-6 py-12 font-body text-on-surface">
@@ -234,7 +259,7 @@ export default function LoginPage() {
           className="flex w-full flex-col gap-5 rounded-2xl border border-outline-subtle bg-surface/85 p-6 sm:p-8"
         >
           <h2 id={titleId} className="font-body text-[16px] font-semibold text-on-surface">
-            {isClaim ? 'Claim owner account' : 'Sign in'}
+            {isReset ? 'Reset password' : isClaim ? 'Claim owner account' : 'Sign in'}
           </h2>
 
           <form className="flex flex-col gap-4" onSubmit={(event) => void handleSubmit(event)} aria-busy={busy}>
@@ -258,10 +283,23 @@ export default function LoginPage() {
               />
             </div>
 
+            {!isReset ? (
             <div className="flex flex-col gap-1.5">
-              <label htmlFor={passwordId} className={LABEL_CLASS}>
-                Password
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor={passwordId} className={LABEL_CLASS}>
+                  Password
+                </label>
+                {!isClaim ? (
+                  <button
+                    type="button"
+                    onClick={() => switchMode('reset')}
+                    disabled={busy}
+                    className={`rounded font-body text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:opacity-50 ${FOCUS_CLASS}`}
+                  >
+                    Forgot password?
+                  </button>
+                ) : null}
+              </div>
               <div className="relative flex items-center">
                 <input
                   id={passwordId}
@@ -300,6 +338,7 @@ export default function LoginPage() {
                 </p>
               ) : null}
             </div>
+            ) : null}
 
             {isClaim ? (
               <div className="flex flex-col gap-1.5">
@@ -353,11 +392,11 @@ export default function LoginPage() {
           <div className="flex justify-center border-t border-outline-subtle pt-4">
             <button
               type="button"
-              onClick={() => switchMode(isClaim ? 'signin' : 'claim')}
+              onClick={() => switchMode(isClaim || isReset ? 'signin' : 'claim')}
               disabled={busy}
               className={`inline-flex min-h-10 items-center rounded-full px-3 text-center font-body text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:opacity-50 ${FOCUS_CLASS}`}
             >
-              {isClaim ? 'Back to sign in' : 'First time setting up? Claim owner account'}
+              {isClaim || isReset ? 'Back to sign in' : 'First time setting up? Claim owner account'}
             </button>
           </div>
         </section>

@@ -11,6 +11,9 @@ import {
   ChevronDown,
   Download,
   Dumbbell,
+  Eye,
+  EyeOff,
+  KeyRound,
   ListChecks,
   LogOut,
   Plus,
@@ -19,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
+import { createClient } from '@/lib/supabase/client';
 import { useOS, type ProfileUpdateInput } from '@/components/OSProvider';
 import {
   formatHeightFeetInches,
@@ -1328,6 +1332,12 @@ function AccountCard({ email }: { email: string }) {
   const { signOut } = useOS();
   const [signingOut, setSigningOut] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  const [pwOpen, setPwOpen] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [updatingPw, setUpdatingPw] = useState(false);
+  const [pwFeedback, setPwFeedback] = useState<Feedback | null>(null);
 
   async function handleSignOut() {
     setSigningOut(true);
@@ -1337,6 +1347,38 @@ function AccountCard({ email }: { email: string }) {
     } catch (err) {
       setFailure(errorText(err, 'Unable to sign out.'));
       setSigningOut(false);
+    }
+  }
+
+  async function handlePasswordUpdate(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (updatingPw) return;
+    setPwFeedback(null);
+    if (newPassword.length < 8) {
+      setPwFeedback({ ok: false, text: 'Choose a password with at least 8 characters.' });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPwFeedback({ ok: false, text: 'The two passwords do not match.' });
+      return;
+    }
+    setUpdatingPw(true);
+    try {
+      const supabase = createClient();
+      const { error: updateErr } = await supabase.auth.updateUser({ password: newPassword });
+      if (updateErr) {
+        setPwFeedback({ ok: false, text: updateErr.message || 'Unable to update password.' });
+        return;
+      }
+      setNewPassword('');
+      setConfirmPassword('');
+      setShowPassword(false);
+      setPwOpen(false);
+      setPwFeedback({ ok: true, text: 'Password updated.' });
+    } catch (err) {
+      setPwFeedback({ ok: false, text: errorText(err, 'Unable to update password.') });
+    } finally {
+      setUpdatingPw(false);
     }
   }
 
@@ -1362,16 +1404,117 @@ function AccountCard({ email }: { email: string }) {
             </Link>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => void handleSignOut()}
-          disabled={signingOut}
-          className={`${BTN_BASE} ml-auto border border-outline bg-surface-container-low hover:bg-surface-container text-on-surface`}
-        >
-          <LogOut className="h-4 w-4" aria-hidden="true" />
-          {signingOut ? 'Signing out…' : 'Sign out'}
-        </button>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            aria-expanded={pwOpen}
+            aria-controls="change-password-panel"
+            onClick={() => {
+              setPwOpen((open) => !open);
+              setPwFeedback(null);
+            }}
+            className={BTN_SECONDARY}
+          >
+            <KeyRound className="h-4 w-4" aria-hidden="true" />
+            {pwOpen ? 'Close' : 'Change password'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleSignOut()}
+            disabled={signingOut}
+            className={`${BTN_BASE} border border-outline bg-surface-container-low hover:bg-surface-container text-on-surface`}
+          >
+            <LogOut className="h-4 w-4" aria-hidden="true" />
+            {signingOut ? 'Signing out…' : 'Sign out'}
+          </button>
+        </div>
       </div>
+
+      {pwOpen ? (
+        <form
+          id="change-password-panel"
+          onSubmit={(e) => void handlePasswordUpdate(e)}
+          className="flex flex-col gap-4 border-t border-outline-subtle pt-4"
+        >
+          {email ? (
+            <input
+              type="email"
+              name="username"
+              autoComplete="username"
+              value={email}
+              readOnly
+              tabIndex={-1}
+              aria-hidden="true"
+              className="sr-only"
+            />
+          ) : null}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field id="account-new-password" label="New password" hint="At least 8 characters.">
+              <div className="relative flex items-center">
+                <input
+                  id="account-new-password"
+                  name="new-password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  minLength={8}
+                  required
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className={`${INPUT} pr-11`}
+                />
+                <button
+                  type="button"
+                  aria-pressed={showPassword}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-controls="account-new-password"
+                  onClick={() => setShowPassword((v) => !v)}
+                  className={`absolute right-0 inline-flex h-11 w-11 items-center justify-center rounded-lg text-on-surface-muted hover:text-on-surface ${FOCUS}`}
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
+                </button>
+              </div>
+            </Field>
+            <Field id="account-confirm-password" label="Confirm new password">
+              <input
+                id="account-confirm-password"
+                name="confirm-new-password"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="new-password"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                minLength={8}
+                required
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                className={INPUT}
+              />
+            </Field>
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setPwOpen(false);
+                setNewPassword('');
+                setConfirmPassword('');
+                setPwFeedback(null);
+              }}
+              className={BTN_QUIET}
+            >
+              Cancel
+            </button>
+            <button type="submit" disabled={updatingPw} className={BTN_PRIMARY}>
+              {updatingPw ? 'Updating…' : 'Update password'}
+            </button>
+          </div>
+        </form>
+      ) : null}
+
+      <FeedbackLine feedback={pwFeedback} />
       {failure ? (
         <p role="alert" className="font-body text-[13px] text-on-surface">
           {failure}
