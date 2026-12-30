@@ -6,7 +6,6 @@ import { getAuthenticatedOwner } from '@/lib/supabase/auth';
 import { normalizeDailyEntry, normalizeQuickNotes } from '@/lib/analytics/insights';
 import { formatTime24, isValidTimeZone } from '@/lib/format';
 import type { Json } from '@/types/database';
-import type { QuickNoteItem } from '@/types/os';
 
 const DateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
@@ -123,54 +122,30 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Enter a note before saving.' }, { status: 400 });
     }
 
-    const { data: existing } = await supabase
-      .from('daily_entries')
-      .select('*')
-      .eq('user_id', user.id)
-      .eq('day_date', bulletParsed.data.day_date)
-      .maybeSingle();
-
-    const prevBullets = normalizeQuickNotes(existing?.quick_notes);
     const desiredId = bulletParsed.data.bullet_id || crypto.randomUUID();
-    const alreadyExists = prevBullets.find((b) => b.id === desiredId);
-    if (alreadyExists && existing) {
-      return NextResponse.json(
-        { entry: normalizeDailyEntry(existing), bullet: alreadyExists },
-        { status: 200 },
-      );
-    }
+    const { data, error } = await supabase.rpc('append_quick_note', {
+      p_day_date: bulletParsed.data.day_date,
+      p_bullet_id: desiredId,
+      p_text: cleanText,
+      p_created_at: nowIso,
+    });
 
-    const newItem: QuickNoteItem = {
-      id: desiredId,
-      text: cleanText,
-      created_at: nowIso,
-    };
-    const nextBullets = [...prevBullets, newItem];
-    const nextRevision = (existing?.revision ?? 0) + 1;
-
-    const { data, error } = await supabase
-      .from('daily_entries')
-      .upsert(
-        {
-          user_id: user.id,
-          day_date: bulletParsed.data.day_date,
-          quick_notes: nextBullets as unknown as NonNullable<Json>,
-          revision: nextRevision,
-          updated_at: nowIso,
-        },
-        { onConflict: 'user_id,day_date' },
-      )
-      .select('*')
-      .single();
-
-    if (error) {
+    if (error || !data) {
       metric('journal.bullet_added', 1, { outcome: 'error' });
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ error: error?.message || 'Could not save quick note.' }, { status: 500 });
     }
+
+    const entry = normalizeDailyEntry(data);
+    const savedBullet =
+      entry.quick_notes.find((b) => b.id === desiredId) ?? {
+        id: desiredId,
+        text: cleanText,
+        created_at: nowIso,
+      };
 
     metric('journal.bullet_added', 1, { outcome: 'success' });
     return NextResponse.json(
-      { entry: normalizeDailyEntry(data), bullet: newItem },
+      { entry, bullet: savedBullet },
       { status: 201 },
     );
   }

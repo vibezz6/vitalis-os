@@ -13,6 +13,7 @@ import {
   formatDateRelative,
   formatMinutes,
   formatTimeShort,
+  getClientTodayDate,
   getRecoveryBgClass,
   getRecoveryColorClass,
   getRecoveryStatusLabel,
@@ -185,7 +186,7 @@ function WhoopStatus({ data }: { data: OSPayload }) {
           className="flex items-center gap-2 rounded-xl border border-outline-subtle bg-surface-container-low/60 px-3.5 py-2 font-mono text-[11px] leading-4 text-on-surface-muted"
         >
           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-on-surface-muted" aria-hidden="true" />
-          <span>Today&apos;s WHOOP cycle is in progress · Recovery pending</span>
+          <span>{pendingCycle.day_date === data.todayDate ? "Today's WHOOP cycle is in progress · Recovery pending" : "Latest WHOOP cycle is in progress · Recovery pending"}</span>
         </p>
       ) : null}
 
@@ -387,11 +388,17 @@ function SleepCard({ data }: { data: OSPayload }) {
 }
 
 function StrainCard({ data }: { data: OSPayload }) {
-  const { primary, isOpenCycle } = data.currentVitals;
-  const strain = toNumber(primary?.strain);
-  const kilojoule = toNumber(primary?.kilojoule);
-  const avgHr = toNumber(primary?.avg_hr);
-  const maxHr = toNumber(primary?.max_hr);
+  const { primary, pendingCycle, isOpenCycle } = data.currentVitals;
+  const usePendingStrain =
+    pendingCycle != null &&
+    pendingCycle.day_date === data.todayDate &&
+    toNumber(pendingCycle.strain) != null;
+  const strainSource = usePendingStrain ? pendingCycle : primary;
+  const showInProgress = usePendingStrain || isOpenCycle;
+  const strain = toNumber(strainSource?.strain);
+  const kilojoule = toNumber(strainSource?.kilojoule);
+  const avgHr = toNumber(strainSource?.avg_hr);
+  const maxHr = toNumber(strainSource?.max_hr);
   const hrParts = [
     avgHr != null ? `Avg ${Math.round(avgHr)}` : null,
     maxHr != null ? `Max ${Math.round(maxHr)}` : null,
@@ -401,7 +408,7 @@ function StrainCard({ data }: { data: OSPayload }) {
     <article className={CARD_CLASS}>
       <header className="flex min-h-6 items-center justify-between gap-2">
         <h2 className={TITLE_CLASS}>Day Strain</h2>
-        {isOpenCycle ? <span className={CHIP_CLASS}>In progress</span> : null}
+        {showInProgress ? <span className={CHIP_CLASS}>In progress</span> : null}
       </header>
 
       <div className="flex items-baseline justify-between gap-2">
@@ -445,7 +452,8 @@ function QuickJournalCard({ data }: { data: OSPayload }) {
     setError(null);
     setStatus('Quick note added.');
 
-    void appendQuickBullet(todayDate, note).then((result) => {
+    const writeDay = getClientTodayDate(data.timezone);
+    void appendQuickBullet(writeDay, note).then((result) => {
       if (result.ok) return;
       setText((current) => (current === '' ? note : current));
       setStatus('');
@@ -581,7 +589,7 @@ function HomeDashboard({ data }: { data: OSPayload }) {
         </div>
 
         <section aria-label="Daily inputs" className="flex min-w-0 flex-col gap-4 lg:col-span-4">
-          <WaterBottleCard dayDate={data.todayDate} variant="card" />
+          <WaterBottleCard variant="card" />
           <QuickJournalCard data={data} />
           <StudyQuickLogger dayDate={data.todayDate} sessions={todayStudySessions} variant="card" />
         </section>

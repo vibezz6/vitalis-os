@@ -1,14 +1,29 @@
 import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@/types/database';
-import { getTimeOfDayFromHour } from '@/lib/format';
+import {
+  formatDateInTimeZone,
+  getHourInTimeZone,
+  getTimeOfDayFromHour,
+  isValidTimeZone,
+} from '@/lib/format';
 import type { TimeOfDay, WhoopErrorCode } from '@/types/os';
 
 const WHOOP_AUTH_URL = 'https://api.prod.whoop.com/oauth/oauth2/auth';
 const WHOOP_TOKEN_URL = 'https://api.prod.whoop.com/oauth/oauth2/token';
 const WHOOP_API_BASE = 'https://api.prod.whoop.com/developer/v2';
-const SYNC_LEASE_MS = 90_000;
+const INCREMENTAL_LEASE_MS = 90_000;
+const BACKFILL_LEASE_MS = 180_000;
 const REQUEST_TIMEOUT_MS = 15_000;
+const WEBHOOK_MAX_AGE_MS = 5 * 60_000;
+const WEBHOOK_MAX_FUTURE_MS = 60_000;
+
+const ALLOWED_OAUTH_ORIGINS = new Set<string>([
+  'https://malex-os.vercel.app',
+  'https://vitalis-hud.vercel.app',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+]);
 
 export const WHOOP_SCOPES = [
   'read:recovery',
@@ -34,14 +49,30 @@ export class WhoopSyncError extends Error {
   }
 }
 
+function normalizeOrigin(raw?: string | null): string | null {
+  if (!raw) return null;
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return null;
+  }
+}
+
 export function getWhoopConfig(origin?: string) {
   const clientId = process.env.WHOOP_CLIENT_ID;
   const clientSecret = process.env.WHOOP_CLIENT_SECRET;
-  const appUrl = (process.env.NEXT_PUBLIC_APP_URL || origin || 'http://localhost:3000').replace(
-    /\/+$/,
-    '',
-  );
-  const redirectUri = `${appUrl}/api/whoop/callback`;
+  const configuredOrigin = normalizeOrigin(process.env.NEXT_PUBLIC_APP_URL);
+  const requestOrigin = normalizeOrigin(origin);
+
+  const allowedOrigins = new Set(ALLOWED_OAUTH_ORIGINS);
+  if (configuredOrigin) allowedOrigins.add(configuredOrigin);
+
+  const resolvedOrigin =
+    (requestOrigin && allowedOrigins.has(requestOrigin) ? requestOrigin : null) ||
+    configuredOrigin ||
+    'http://localhost:3000';
+
+  const redirectUri = `${resolvedOrigin}/api/whoop/callback`;
   return { clientId, clientSecret, redirectUri, configured: Boolean(clientId && clientSecret) };
 }
 
@@ -156,6 +187,24 @@ export function verifyWhoopWebhookSignature(
   const secret = process.env.WHOOP_CLIENT_SECRET;
   if (!secret || !timestampHeader || !signatureHeader) return false;
 
+  const trimmedTs = timestampHeader.trim();
+  const numericTs = Number(trimmedTs);
+  if (Number.isFinite(numericTs)) {
+    const tsMs = numericTs < 1e12 ? numericTs * 1000 : numericTs;
+    const ageMs = Date.now() - tsMs;
+    if (ageMs > WEBHOOK_MAX_AGE_MS || ageMs < -WEBHOOK_MAX_FUTURE_MS) {
+      return false;
+    }
+  } else {
+    const parsedMs = Date.parse(trimmedTs);
+    if (Number.isFinite(parsedMs)) {
+      const ageMs = Date.now() - parsedMs;
+      if (ageMs > WEBHOOK_MAX_AGE_MS || ageMs < -WEBHOOK_MAX_FUTURE_MS) {
+        return false;
+      }
+    }
+  }
+
   const expected = crypto
     .createHmac('sha256', secret)
     .update(`${timestampHeader}${rawBody}`)
@@ -241,7 +290,6 @@ async function whoopGet<T>(
     );
   }
 
-  // Only pause when header is explicitly present and non-empty
   const remRaw = res.headers.get('x-ratelimit-remaining');
   if (remRaw !== null && remRaw.trim() !== '') {
     const remaining = Number(remRaw);
@@ -431,26 +479,39 @@ function formatSportName(sportName?: string | null, sportId?: number | null): st
   return typeof sportId === 'number' ? `Workout #${sportId}` : 'Workout';
 }
 
-export function parseTimezoneOffsetMinutes(offset?: string | null): number {
-  if (!offset) return 0;
+function parseExplicitOffsetMinutes(offset?: string | null): number | null {
+  if (!offset) return null;
   const trimmed = offset.trim();
   if (trimmed === 'Z' || trimmed === 'UTC') return 0;
   const match = /^([+-])(\d{2}):?(\d{2})$/.exec(trimmed);
-  if (!match) return 0;
+  if (!match) return null;
   const sign = match[1] === '-' ? -1 : 1;
   return sign * (Number(match[2]) * 60 + Number(match[3]));
+}
+
+export function parseTimezoneOffsetMinutes(offset?: string | null): number {
+  return parseExplicitOffsetMinutes(offset) ?? 0;
 }
 
 export function toLocalDateAndHour(
   iso?: string | null,
   tzOffset?: string | null,
+  fallbackTimeZone = 'America/New_York',
 ): { dayDate: string; hour: number; timeOfDay: TimeOfDay } {
   const baseMs = iso ? Date.parse(iso) : Date.now();
   const safeMs = Number.isFinite(baseMs) ? baseMs : Date.now();
-  const offsetMin = parseTimezoneOffsetMinutes(tzOffset);
-  const shifted = new Date(safeMs + offsetMin * 60_000);
-  const dayDate = shifted.toISOString().slice(0, 10);
-  const hour = shifted.getUTCHours();
+  const explicitOffset = parseExplicitOffsetMinutes(tzOffset);
+  if (explicitOffset !== null) {
+    const shifted = new Date(safeMs + explicitOffset * 60_000);
+    const dayDate = shifted.toISOString().slice(0, 10);
+    const hour = shifted.getUTCHours();
+    return { dayDate, hour, timeOfDay: getTimeOfDayFromHour(hour) };
+  }
+
+  const safeZone = isValidTimeZone(fallbackTimeZone) ? fallbackTimeZone : 'America/New_York';
+  const dt = new Date(safeMs);
+  const dayDate = formatDateInTimeZone(dt, safeZone);
+  const hour = getHourInTimeZone(dt, safeZone);
   return { dayDate, hour, timeOfDay: getTimeOfDayFromHour(hour) };
 }
 
@@ -459,6 +520,7 @@ const msToMin = (ms?: number | null) =>
 
 type DailyInsert = Database['public']['Tables']['whoop_daily_metrics']['Insert'];
 type DailyRow = Database['public']['Tables']['whoop_daily_metrics']['Row'];
+type ConnRow = Database['public']['Tables']['whoop_connections']['Row'];
 
 function makeBaseDailyRow(userId: string, dayDate: string, existing?: DailyRow): DailyInsert {
   return {
@@ -504,6 +566,46 @@ function makeBaseDailyRow(userId: string, dayDate: string, existing?: DailyRow):
   };
 }
 
+async function persistRefreshedTokens(
+  supabase: SupabaseClient<Database>,
+  userId: string,
+  conn: ConnRow,
+  refreshed: WhoopTokenResponse,
+): Promise<ConnRow> {
+  const newExpiresAt = new Date(Date.now() + refreshed.expires_in * 1000).toISOString();
+  const patch = {
+    access_token: refreshed.access_token,
+    refresh_token: refreshed.refresh_token || conn.refresh_token,
+    expires_at: newExpiresAt,
+    scope: refreshed.scope || conn.scope,
+    updated_at: new Date().toISOString(),
+  };
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const { data: updatedConn, error: tokenSaveErr } = await supabase
+      .from('whoop_connections')
+      .update(patch)
+      .eq('user_id', userId)
+      .select('*')
+      .single();
+
+    if (!tokenSaveErr && updatedConn) {
+      return updatedConn;
+    }
+    if (attempt === 0) {
+      await delay(300);
+    } else {
+      throw new WhoopSyncError(
+        'save_failed',
+        'Could not save refreshed WHOOP session.',
+        tokenSaveErr?.message,
+      );
+    }
+  }
+
+  throw new WhoopSyncError('save_failed', 'Could not save refreshed WHOOP session.');
+}
+
 export async function disconnectWhoopForUser(
   supabase: SupabaseClient<Database>,
   userId: string,
@@ -515,7 +617,6 @@ export async function disconnectWhoopForUser(
     .maybeSingle();
 
   if (conn?.access_token) {
-    // Best-effort token revocation on WHOOP v2
     await fetch(`${WHOOP_API_BASE}/user/access`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${conn.access_token}` },
@@ -539,7 +640,8 @@ export async function syncWhoopDataForUser(
   mode: WhoopSyncMode = 'incremental',
 ): Promise<{ syncedDays: number; syncedWorkouts: number; mode: WhoopSyncMode }> {
   const nowIso = new Date().toISOString();
-  const leaseUntil = new Date(Date.now() + SYNC_LEASE_MS).toISOString();
+  const leaseMs = mode === 'backfill' ? BACKFILL_LEASE_MS : INCREMENTAL_LEASE_MS;
+  const leaseUntil = new Date(Date.now() + leaseMs).toISOString();
 
   // Acquire atomic server-side sync lease so overlapping tabs never race refresh tokens
   const { data: lockedConn, error: lockErr } = await supabase
@@ -550,7 +652,7 @@ export async function syncWhoopDataForUser(
       updated_at: nowIso,
     })
     .eq('user_id', userId)
-    .or(`sync_locked_until.is.null,sync_locked_until.lt.${nowIso}`)
+    .or(`sync_locked_until.is.null,sync_locked_until.lt."${nowIso}"`)
     .select('*')
     .maybeSingle();
 
@@ -559,7 +661,6 @@ export async function syncWhoopDataForUser(
   }
 
   if (!lockedConn) {
-    // Either no connection exists or another sync is currently holding the lease
     const { data: existingConn } = await supabase
       .from('whoop_connections')
       .select('user_id, sync_locked_until')
@@ -574,7 +675,19 @@ export async function syncWhoopDataForUser(
   let conn = lockedConn;
 
   try {
+    // Load profile upfront so missing WHOOP offsets fall back to the owner's IANA timezone (never UTC 0)
+    const { data: currentProfile } = await supabase
+      .from('profiles')
+      .select('display_name, timezone')
+      .eq('id', userId)
+      .maybeSingle();
+
+    const fallbackTimeZone = isValidTimeZone(currentProfile?.timezone)
+      ? currentProfile.timezone
+      : 'America/New_York';
+
     let accessToken = conn.access_token;
+    let refreshedInThisSync = false;
     const expiresAtMs = Date.parse(conn.expires_at);
     const needsRefresh = !Number.isFinite(expiresAtMs) || Date.now() > expiresAtMs - 120_000;
 
@@ -586,32 +699,11 @@ export async function syncWhoopDataForUser(
         );
       }
       const refreshed = await refreshWhoopToken(conn.refresh_token);
-      accessToken = refreshed.access_token;
-      const newExpiresAt = new Date(Date.now() + refreshed.expires_in * 1000).toISOString();
-      const { data: updatedConn, error: tokenSaveErr } = await supabase
-        .from('whoop_connections')
-        .update({
-          access_token: refreshed.access_token,
-          refresh_token: refreshed.refresh_token || conn.refresh_token,
-          expires_at: newExpiresAt,
-          scope: refreshed.scope || conn.scope,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('user_id', userId)
-        .select('*')
-        .single();
-
-      if (tokenSaveErr || !updatedConn) {
-        throw new WhoopSyncError(
-          'save_failed',
-          'Could not save refreshed WHOOP session.',
-          tokenSaveErr?.message,
-        );
-      }
-      conn = updatedConn;
+      conn = await persistRefreshedTokens(supabase, userId, conn, refreshed);
+      accessToken = conn.access_token;
+      refreshedInThisSync = true;
     }
 
-    // Dynamic incremental window: if user was away > 4 days, catch up up to 14 days automatically
     let daysBack = 5;
     if (mode === 'backfill') {
       daysBack = 92;
@@ -624,16 +716,38 @@ export async function syncWhoopDataForUser(
     const limit = mode === 'backfill' ? 25 : 15;
     const startIso = new Date(Date.now() - daysBack * 86_400_000).toISOString();
 
-    const [cyclesRaw, recoveriesRaw, sleepsRaw, workouts, profileRes, bodyRes] = await Promise.all([
-      whoopGetPaginated<WhoopCycleRecord>(accessToken, '/cycle', { startIso, limit, maxPages }),
-      whoopGetPaginated<WhoopRecoveryRecord>(accessToken, '/recovery', { startIso, limit, maxPages }),
-      whoopGetPaginated<WhoopSleepRecord>(accessToken, '/activity/sleep', { startIso, limit, maxPages }),
-      whoopGetPaginated<WhoopWorkoutRecord>(accessToken, '/activity/workout', { startIso, limit, maxPages }),
-      whoopGet<WhoopProfileBasic>(accessToken, '/user/profile/basic').catch(() => null),
-      whoopGet<WhoopBodyMeasurement>(accessToken, '/user/measurement/body').catch(() => null),
-    ]);
+    const fetchBatch = async (token: string) =>
+      Promise.all([
+        whoopGetPaginated<WhoopCycleRecord>(token, '/cycle', { startIso, limit, maxPages }),
+        whoopGetPaginated<WhoopRecoveryRecord>(token, '/recovery', { startIso, limit, maxPages }),
+        whoopGetPaginated<WhoopSleepRecord>(token, '/activity/sleep', { startIso, limit, maxPages }),
+        whoopGetPaginated<WhoopWorkoutRecord>(token, '/activity/workout', { startIso, limit, maxPages }),
+        whoopGet<WhoopProfileBasic>(token, '/user/profile/basic').catch(() => null),
+        whoopGet<WhoopBodyMeasurement>(token, '/user/measurement/body').catch(() => null),
+      ]);
 
-    // Sort oldest -> newest so newer records cleanly win on same-day merges
+    let batchResult: Awaited<ReturnType<typeof fetchBatch>>;
+    try {
+      batchResult = await fetchBatch(accessToken);
+    } catch (err) {
+      if (
+        err instanceof WhoopSyncError &&
+        err.code === 'reconnect_required' &&
+        !refreshedInThisSync &&
+        conn.refresh_token
+      ) {
+        const refreshed = await refreshWhoopToken(conn.refresh_token);
+        conn = await persistRefreshedTokens(supabase, userId, conn, refreshed);
+        accessToken = conn.access_token;
+        refreshedInThisSync = true;
+        batchResult = await fetchBatch(accessToken);
+      } else {
+        throw err;
+      }
+    }
+
+    const [cyclesRaw, recoveriesRaw, sleepsRaw, workouts, profileRes, bodyRes] = batchResult;
+
     const sortAsc = <T extends { start?: string; created_at?: string; updated_at?: string | null }>(
       list: T[],
     ) =>
@@ -647,10 +761,10 @@ export async function syncWhoopDataForUser(
     const recoveries = sortAsc(recoveriesRaw);
     const primarySleeps = sortAsc(sleepsRaw.filter((s) => !s.nap));
 
-    // Step 1: Link sleeps to cycles in deterministic order:
-    // (1) recovery.cycle_id + recovery.sleep_id, (2) sleep.cycle_id, (3) onset proximity <= 8h
+    // Link main sleeps & recoveries to cycles deterministically
     const sleepById = new Map<string, WhoopSleepRecord>();
     const sleepByCycleId = new Map<string, WhoopSleepRecord>();
+    const recoveryByCycleId = new Map<string, WhoopRecoveryRecord>();
     const tzByCycleId = new Map<string, string>();
 
     for (const s of primarySleeps) {
@@ -663,6 +777,7 @@ export async function syncWhoopDataForUser(
 
     for (const r of recoveries) {
       const cKey = String(r.cycle_id);
+      recoveryByCycleId.set(cKey, r);
       if (r.sleep_id && sleepById.has(String(r.sleep_id))) {
         const matched = sleepById.get(String(r.sleep_id))!;
         sleepByCycleId.set(cKey, matched);
@@ -670,7 +785,6 @@ export async function syncWhoopDataForUser(
       }
     }
 
-    // Onset proximity fallback for cycles without explicit sleep link
     const claimedSleepIds = new Set(Array.from(sleepByCycleId.values()).map((s) => String(s.id)));
     for (const c of cycles) {
       const cKey = String(c.id);
@@ -700,13 +814,20 @@ export async function syncWhoopDataForUser(
       }
     }
 
-    // Load existing stored daily rows so we merge without ever nulling existing columns
-    const fetchedCycleIds = cycles.map((c) => String(c.id));
-    const { data: existingRows } = await supabase
+    // Load existing stored daily rows so merges never blank columns; abort if read fails
+    const { data: existingRows, error: existingErr } = await supabase
       .from('whoop_daily_metrics')
       .select('*')
       .eq('user_id', userId)
       .gte('day_date', new Date(Date.now() - (daysBack + 3) * 86_400_000).toISOString().slice(0, 10));
+
+    if (existingErr) {
+      throw new WhoopSyncError(
+        'save_failed',
+        'Could not load existing WHOOP history before syncing.',
+        existingErr.message,
+      );
+    }
 
     const existingByDate = new Map<string, DailyRow>();
     const existingByCycleId = new Map<string, DailyRow>();
@@ -717,39 +838,63 @@ export async function syncWhoopDataForUser(
 
     const cycleDayMap = new Map<string, string>();
     const dayMap = new Map<string, DailyInsert>();
-    const staleRowIdsToDelete = new Set<string>();
+    const staleRowCandidates = new Map<string, { id: string; oldDayDate: string }>();
 
     const ensureDay = (dayDate: string, cycleId?: string): DailyInsert => {
       let row = dayMap.get(dayDate);
       if (!row) {
-        const existing = existingByDate.get(dayDate) ?? (cycleId ? existingByCycleId.get(cycleId) : undefined);
+        const existing =
+          existingByDate.get(dayDate) ?? (cycleId ? existingByCycleId.get(cycleId) : undefined);
         row = makeBaseDailyRow(userId, dayDate, existing);
         dayMap.set(dayDate, row);
       }
       return row;
     };
 
-    // Determine wake day_date for every cycle
+    // Canonical wake-day attribution: NEVER date a cycle by sleep onset (cycle.start)!
     for (const c of cycles) {
       const cKey = String(c.id);
       const linkedSleep = sleepByCycleId.get(cKey);
-      let dayDate: string;
+      const linkedRecovery = recoveryByCycleId.get(cKey);
+      const hasRecoveryScore =
+        linkedRecovery?.score_state !== 'UNSCORABLE' &&
+        (linkedRecovery?.score?.recovery_score != null ||
+          linkedRecovery?.score?.hrv_rmssd_milli != null);
+      const tzOffset = linkedSleep?.timezone_offset || c.timezone_offset || null;
+
+      let dayDate: string | null = null;
       if (linkedSleep) {
+        if (!linkedSleep.end) {
+          // Still asleep / unfinished sleep — wait until wake so yesterday is untouched
+          continue;
+        }
+        dayDate = toLocalDateAndHour(linkedSleep.end, tzOffset, fallbackTimeZone).dayDate;
+      } else if (hasRecoveryScore && linkedRecovery) {
+        // Wake-time recovery exists even without a linked sleep record
         dayDate = toLocalDateAndHour(
-          linkedSleep.end || linkedSleep.start,
-          linkedSleep.timezone_offset || c.timezone_offset,
+          linkedRecovery.created_at || linkedRecovery.updated_at || c.end || c.start,
+          tzOffset,
+          fallbackTimeZone,
         ).dayDate;
+      } else if (!c.end) {
+        // Open overnight cycle before sleep/recovery finishes scoring — skip to protect yesterday!
+        continue;
       } else {
-        const startLocal = toLocalDateAndHour(c.start, c.timezone_offset);
-        dayDate = startLocal.dayDate;
+        // Closed cycle with no sleep and no recovery:
+        // Skip empty 0-strain onboarding stubs; keep genuine daytime wear (> 0 strain) on wake/end day
+        const strainVal = c.score?.strain ?? 0;
+        if (c.score_state === 'UNSCORABLE' || strainVal <= 0) {
+          continue;
+        }
+        dayDate = toLocalDateAndHour(c.end, tzOffset, fallbackTimeZone).dayDate;
       }
 
+      if (!dayDate) continue;
       cycleDayMap.set(cKey, dayDate);
 
-      // If this cycle previously lived on another day_date, mark the stale row for cleanup
       const prevRow = existingByCycleId.get(cKey);
-      if (prevRow && prevRow.day_date !== dayDate) {
-        staleRowIdsToDelete.add(prevRow.id);
+      if (prevRow && prevRow.cycle_id === cKey && prevRow.day_date !== dayDate) {
+        staleRowCandidates.set(prevRow.id, { id: prevRow.id, oldDayDate: prevRow.day_date });
       }
 
       const row = ensureDay(dayDate, cKey);
@@ -776,12 +921,29 @@ export async function syncWhoopDataForUser(
 
     for (const r of recoveries) {
       const cKey = String(r.cycle_id);
-      const linkedSleep = (r.sleep_id ? sleepById.get(String(r.sleep_id)) : undefined) ?? sleepByCycleId.get(cKey);
-      const dayDate =
-        cycleDayMap.get(cKey) ||
-        (linkedSleep
-          ? toLocalDateAndHour(linkedSleep.end || linkedSleep.start, linkedSleep.timezone_offset).dayDate
-          : toLocalDateAndHour(r.created_at || r.updated_at, tzByCycleId.get(cKey)).dayDate);
+      const linkedSleep =
+        (r.sleep_id ? sleepById.get(String(r.sleep_id)) : undefined) ?? sleepByCycleId.get(cKey);
+      const hasAnyScore =
+        r.score_state === 'UNSCORABLE' ||
+        r.score?.recovery_score != null ||
+        r.score?.hrv_rmssd_milli != null;
+
+      let dayDate: string | undefined = cycleDayMap.get(cKey);
+      if (!dayDate && linkedSleep?.end) {
+        dayDate = toLocalDateAndHour(
+          linkedSleep.end,
+          linkedSleep.timezone_offset || tzByCycleId.get(cKey),
+          fallbackTimeZone,
+        ).dayDate;
+      } else if (!dayDate && hasAnyScore) {
+        dayDate = toLocalDateAndHour(
+          r.created_at || r.updated_at,
+          tzByCycleId.get(cKey),
+          fallbackTimeZone,
+        ).dayDate;
+      }
+
+      if (!dayDate) continue;
 
       const row = ensureDay(dayDate, cKey);
       row.cycle_id = row.cycle_id ?? cKey;
@@ -807,6 +969,7 @@ export async function syncWhoopDataForUser(
     }
 
     for (const s of primarySleeps) {
+      if (!s.end) continue;
       const matchedCycleKey =
         s.cycle_id != null
           ? String(s.cycle_id)
@@ -814,12 +977,12 @@ export async function syncWhoopDataForUser(
 
       const dayDate =
         (matchedCycleKey ? cycleDayMap.get(matchedCycleKey) : undefined) ||
-        toLocalDateAndHour(s.end || s.start, s.timezone_offset).dayDate;
+        toLocalDateAndHour(s.end, s.timezone_offset, fallbackTimeZone).dayDate;
 
       const row = ensureDay(dayDate, matchedCycleKey);
       row.sleep_id = String(s.id);
       row.sleep_start = s.start;
-      row.sleep_end = s.end ?? null;
+      row.sleep_end = s.end;
       row.sleep_score_state = s.score_state ?? row.sleep_score_state ?? null;
       if (s.timezone_offset) row.timezone_offset = s.timezone_offset;
 
@@ -889,13 +1052,24 @@ export async function syncWhoopDataForUser(
       }
     }
 
-    // Delete any stale rows where a cycle moved day_date before upserting complete normalized rows
-    if (staleRowIdsToDelete.size > 0) {
-      await supabase
+    // Delete stale rows only when that old date is NOT claimed by a valid cycle in dayMap
+    const safeStaleIds = Array.from(staleRowCandidates.values())
+      .filter((item) => !dayMap.has(item.oldDayDate))
+      .map((item) => item.id);
+
+    if (safeStaleIds.length > 0) {
+      const { error: staleDelErr } = await supabase
         .from('whoop_daily_metrics')
         .delete()
         .eq('user_id', userId)
-        .in('id', Array.from(staleRowIdsToDelete));
+        .in('id', safeStaleIds);
+      if (staleDelErr) {
+        throw new WhoopSyncError(
+          'save_failed',
+          'Could not clean up stale WHOOP daily rows.',
+          staleDelErr.message,
+        );
+      }
     }
 
     const dailyRows = Array.from(dayMap.values());
@@ -915,9 +1089,19 @@ export async function syncWhoopDataForUser(
       }
     }
 
+    // Clean up any leftover pre-activation stub rows (no sleep, no recovery, zero/null strain)
+    await supabase
+      .from('whoop_daily_metrics')
+      .delete()
+      .eq('user_id', userId)
+      .is('sleep_id', null)
+      .is('recovery_score', null)
+      .is('sleep_duration_min', null)
+      .or('strain.is.null,strain.lte.0');
+
     const workoutRows: Database['public']['Tables']['whoop_workouts']['Insert'][] = workouts.map(
       (w) => {
-        const { timeOfDay } = toLocalDateAndHour(w.start, w.timezone_offset);
+        const { timeOfDay } = toLocalDateAndHour(w.start, w.timezone_offset, fallbackTimeZone);
         const startMs = Date.parse(w.start);
         const endMs = w.end ? Date.parse(w.end) : NaN;
         const durationMin =
@@ -928,7 +1112,7 @@ export async function syncWhoopDataForUser(
         const rawZones = w.score?.zone_durations ?? w.score?.zone_duration ?? {};
         const pctRecorded =
           typeof w.score?.percent_recorded === 'number'
-            ? w.score.percent_recorded > 0 && w.score.percent_recorded < 1
+            ? w.score.percent_recorded > 0 && w.score.percent_recorded <= 1
               ? Math.round(w.score.percent_recorded * 10000) / 100
               : Math.round(w.score.percent_recorded * 100) / 100
             : null;
@@ -974,21 +1158,18 @@ export async function syncWhoopDataForUser(
       }
     }
 
-    // Update profile body measurements safely without clobbering customized display_name or violating checks
-    const { data: currentProfile } = await supabase
-      .from('profiles')
-      .select('display_name')
-      .eq('id', userId)
-      .maybeSingle();
-
+    // Update profile body measurements safely; trim any lingering whitespace in display_name
     const profilePatch: Database['public']['Tables']['profiles']['Update'] = {
       updated_at: new Date().toISOString(),
     };
 
-    const existingName = currentProfile?.display_name?.trim() || '';
+    const rawExistingName = currentProfile?.display_name ?? '';
+    const existingName = rawExistingName.trim();
     const whoopFirst = profileRes?.first_name?.trim() || '';
     if (whoopFirst && (!existingName || existingName === 'Commander')) {
       profilePatch.display_name = whoopFirst.slice(0, 60);
+    } else if (existingName && rawExistingName !== existingName) {
+      profilePatch.display_name = existingName.slice(0, 60);
     }
 
     if (bodyRes?.weight_kilogram && bodyRes.weight_kilogram > 20 && bodyRes.weight_kilogram < 300) {
@@ -1018,7 +1199,6 @@ export async function syncWhoopDataForUser(
       })
       .eq('user_id', userId);
 
-    void fetchedCycleIds;
     return { syncedDays: dailyRows.length, syncedWorkouts: workoutRows.length, mode };
   } catch (err) {
     const syncErr =

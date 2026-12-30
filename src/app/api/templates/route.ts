@@ -8,6 +8,8 @@ const TemplateExerciseSchema = z.object({
   name: z.string().min(1).max(120),
   equipment: z.enum(['pullup-station', 'dip-station', 'dumbbells', 'weighted-squat', 'bodyweight']),
   muscle_group: z.enum(['chest', 'back', 'shoulders', 'arms', 'core', 'legs']),
+  load_type: z.enum(['bodyweight', 'added', 'per_hand', 'total']).optional(),
+  unit: z.enum(['reps', 'sec']).optional(),
   target_sets: z.number().int().min(1).max(20).default(3),
   target_reps: z.number().int().min(1).max(500).default(10),
   target_weight_lb: z.number().min(0).max(2000).default(0),

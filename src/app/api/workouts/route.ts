@@ -73,7 +73,7 @@ async function recomputePrsForSlugs(
 
     for (const r of rows) {
       const w = Number(r.weight_lb || 0);
-      const est = estimate1RM(w, r.reps);
+      const est = r.unit === 'sec' ? 0 : estimate1RM(w, r.reps);
       const vol = computeSetVolumeLb({
         reps: r.reps,
         weightLb: w,
@@ -235,6 +235,7 @@ export async function POST(request: Request) {
         reasons.push(s.unit === 'sec' ? `Hold PR · ${s.reps}s` : `Rep PR · ${s.reps} reps`);
       } else if (s.reps > prev.max_reps) {
         prev.max_reps = s.reps;
+        prev.dirty = true;
       }
       if (setVol > prev.best_set_volume) {
         prev.best_set_volume = setVol;

@@ -159,15 +159,19 @@ export async function GET(request: Request) {
         .limit(400),
     ]);
 
-    if (connRes.error || dailyRes.error || sessionsRes.error || hydrationRes.error || entriesRes.error) {
-      throw new Error(
-        connRes.error?.message ||
-          dailyRes.error?.message ||
-          sessionsRes.error?.message ||
-          hydrationRes.error?.message ||
-          entriesRes.error?.message ||
-          'Database query failed',
-      );
+    const queryError =
+      connRes.error ||
+      dailyRes.error ||
+      whoopWorkoutsRes.error ||
+      sessionsRes.error ||
+      templatesRes.error ||
+      customExercisesRes.error ||
+      prsRes.error ||
+      hydrationRes.error ||
+      entriesRes.error ||
+      studyRes.error;
+    if (queryError) {
+      throw new Error(queryError.message || 'Database query failed');
     }
 
     const sessionRows = sessionsRes.data ?? [];

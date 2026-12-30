@@ -293,19 +293,10 @@ function stripBackup(backup: DraftBackup): DayDraft {
 }
 
 /** Serializes journal writes per day so saves and bullet moves never overlap. */
-const dayQueues = new Map<string, Promise<unknown>>();
 const confirmedEntries = new Map<string, DailyEntry>();
 const dayListeners = new Map<string, Set<(entry: DailyEntry) => void>>();
 
-function enqueue<T>(key: string, task: () => Promise<T>): Promise<T> {
-  const previous = dayQueues.get(key) ?? Promise.resolve();
-  const next = previous.then(task, task);
-  dayQueues.set(
-    key,
-    next.catch(() => undefined),
-  );
-  return next;
-}
+
 
 function publishEntry(key: string, entry: DailyEntry) {
   const known = confirmedEntries.get(key);
@@ -848,7 +839,7 @@ function DayWorkspace({
   onSelectDate: (day: string) => void;
 }) {
   const uid = useId();
-  const { applyEntryUpdate, appendQuickBullet } = useOS();
+  const { applyEntryUpdate, appendQuickBullet, enqueueJournalDay } = useOS();
   const todayDate = data.todayDate;
   const storageKey = backupKey(data.user.id, selectedDate);
   const editorRef = useRef<HTMLTextAreaElement>(null);
@@ -1006,7 +997,7 @@ function DayWorkspace({
       if (options.includeTag) commitPendingTag();
       if (sync.inFlight === 0 && draftsEqual(sync.draft, sync.saved)) return Promise.resolve(true);
       sync.inFlight += 1;
-      return enqueue(storageKey, async () => {
+      return enqueueJournalDay(selectedDate, async () => {
         try {
           return await persist(options.keepalive ?? false);
         } finally {
@@ -1014,7 +1005,7 @@ function DayWorkspace({
         }
       });
     },
-    [commitPendingTag, persist, storageKey],
+    [commitPendingTag, enqueueJournalDay, persist, selectedDate],
   );
 
   const schedule = useCallback(() => {
@@ -1164,7 +1155,7 @@ function DayWorkspace({
       return;
     }
     void run(`edit-${b.id}`, async () => {
-      await enqueue(storageKey, async () => {
+      await enqueueJournalDay(selectedDate, async () => {
         const result = await journalRequest<{ entry: DailyEntry }>('PATCH', {
           action: 'update_bullet',
           day_date: selectedDate,
@@ -1180,7 +1171,7 @@ function DayWorkspace({
 
   function deleteBullet(b: QuickNoteItem) {
     void run(`delete-${b.id}`, async () => {
-      await enqueue(storageKey, async () => {
+      await enqueueJournalDay(selectedDate, async () => {
         const result = await journalRequest<{ entry: DailyEntry }>('PATCH', {
           action: 'delete_bullet',
           day_date: selectedDate,
@@ -1218,7 +1209,7 @@ function DayWorkspace({
         window.clearTimeout(sync.timer);
         sync.timer = null;
       }
-      const promoted = await enqueue(storageKey, async () => {
+      const promoted = await enqueueJournalDay(selectedDate, async () => {
         if (!(await persist(false))) {
           throw new Error('Save your journal changes before expanding this note.');
         }
@@ -1254,7 +1245,7 @@ function DayWorkspace({
         window.clearTimeout(sync.timer);
         sync.timer = null;
       }
-      await enqueue(storageKey, async () => {
+      await enqueueJournalDay(selectedDate, async () => {
         if (!(await persist(false))) {
           throw new Error('Save your journal changes before undoing.');
         }

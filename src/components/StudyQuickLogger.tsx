@@ -3,7 +3,7 @@
 import { useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { ChevronDown, X } from 'lucide-react';
 import { useOS } from '@/components/OSProvider';
-import { formatMinutes, getTimeOfDayNow } from '@/lib/format';
+import { formatMinutes, getClientTodayDate, getTimeOfDayNow } from '@/lib/format';
 import type { StudySession, TimeOfDay } from '@/types/os';
 
 const DURATION_PRESETS = [25, 45, 60, 90] as const;
@@ -92,8 +92,16 @@ export function StudyQuickLogger({
     const label = `${formatMinutes(effectiveMin)} of ${cleanSubject}`;
     setStatus(`Logged ${label}.`);
 
+    const prevTopic = topic;
+    const prevNotes = notes;
+    const prevCustomDuration = customDuration;
+    const prevFocus = focus;
+    const prevShowMore = showMore;
+    const targetDay =
+      variant === 'card' && data?.timezone ? getClientTodayDate(data.timezone) : dayDate;
+
     const payload = {
-      day_date: dayDate,
+      day_date: targetDay,
       subject: cleanSubject,
       topic: topic.trim() || null,
       duration_min: effectiveMin,
@@ -112,6 +120,11 @@ export function StudyQuickLogger({
 
     void logStudySession(payload).then((res) => {
       if (!res.ok) {
+        setTopic(prevTopic);
+        setNotes(prevNotes);
+        setCustomDuration(prevCustomDuration);
+        setFocus(prevFocus);
+        setShowMore(prevShowMore);
         setError(res.error || 'Could not save study block.');
         setOpen(true);
       }

@@ -27,6 +27,7 @@ import {
   getClientTimeZone,
   isValidTimeZone,
 } from '@/lib/format';
+import { isSubstantiveWhoopDay } from '@/lib/analytics/insights';
 import { EQUIPMENT_LABELS, MUSCLE_LABELS } from '@/lib/gym/catalog';
 import type { EquipmentType, MuscleGroup, OSPayload, Profile, WhoopErrorCode } from '@/types/os';
 
@@ -959,7 +960,9 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
 
   const customExercises = data.customExercises;
   const userTemplates = data.workoutTemplates.filter((t) => !t.isBuiltIn);
-  const syncedDays = new Set(data.allHistoryMetrics.map((metric) => metric.day_date)).size;
+  const syncedDays = new Set(
+    data.allHistoryMetrics.filter(isSubstantiveWhoopDay).map((metric) => metric.day_date),
+  ).size;
   const journalDays = data.dailyEntries.filter(
     (entry) =>
       (entry.journal_markdown ?? '').trim() !== '' ||

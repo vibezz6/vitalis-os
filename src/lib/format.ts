@@ -53,6 +53,29 @@ export function getClientTodayDate(timeZone?: string | null): string {
   return formatDateInTimeZone(new Date(), timeZone || getClientTimeZone());
 }
 
+/** Milliseconds until the next local midnight (00:00:00) in the given IANA timezone. */
+export function msUntilNextMidnight(timeZone?: string | null, now = new Date()): number {
+  const tz = isValidTimeZone(timeZone) ? timeZone : getClientTimeZone();
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: tz,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    }).formatToParts(now);
+    const rawHour = Number(parts.find((part) => part.type === "hour")?.value ?? "0");
+    const hour = rawHour === 24 ? 0 : rawHour;
+    const minute = Number(parts.find((part) => part.type === "minute")?.value ?? "0");
+    const second = Number(parts.find((part) => part.type === "second")?.value ?? "0");
+    const elapsedSec = hour * 3600 + minute * 60 + second;
+    const remainingSec = Math.max(5, 86_400 - elapsedSec);
+    return remainingSec * 1000 - now.getMilliseconds() + 1500;
+  } catch {
+    return 60 * 60_000;
+  }
+}
+
 /** Morning 05:00-11:59, Afternoon 12:00-16:59, Evening 17:00-19:59, Night 20:00-04:59 */
 export function getTimeOfDayFromHour(hour: number): TimeOfDay {
   const h = ((hour % 24) + 24) % 24;

@@ -1,4 +1,4 @@
-import { getTimeOfDayFromHour } from '@/lib/format';
+import { getHourInTimeZone, getTimeOfDayFromHour } from '@/lib/format';
 import type {
   BaselineMetric,
   CalibrationProgress,
@@ -107,6 +107,18 @@ function toNum(value: number | string | null | undefined): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+/** True when a WHOOP daily row contains real physiological data rather than a 0-strain pairing stub. */
+export function isSubstantiveWhoopDay(
+  m: WhoopDailyMetric | null | undefined,
+): m is WhoopDailyMetric {
+  if (!m) return false;
+  return (
+    toNum(m.recovery_score) != null ||
+    toNum(m.sleep_duration_min) != null ||
+    (toNum(m.strain) ?? 0) > 0
+  );
+}
+
 function buildBaselineMetric(
   latestVal: number | null,
   priorSeries30d: number[],
@@ -156,13 +168,14 @@ export function resolveCurrentVitals(
   allMetrics: WhoopDailyMetric[],
   todayDate: string,
 ): CurrentVitals {
-  if (allMetrics.length === 0) {
+  const substantive = allMetrics.filter(isSubstantiveWhoopDay);
+  if (substantive.length === 0) {
     return { primary: null, pendingCycle: null, isHistorical: false, isOpenCycle: false };
   }
 
   // Ignore any future-dated anomalies > tomorrow
-  const valid = allMetrics.filter((m) => m.day_date <= shiftDayDate(todayDate, 1));
-  const sorted = valid.length > 0 ? valid : allMetrics;
+  const valid = substantive.filter((m) => m.day_date <= shiftDayDate(todayDate, 1));
+  const sorted = valid.length > 0 ? valid : substantive;
   const newest = sorted[0];
 
   // Primary cycle = newest row that has a scored recovery (or sleep if no recovery yet)
@@ -187,6 +200,7 @@ export function resolveCurrentVitals(
 export function computePersonalInsights(params: {
   range: OSRange;
   todayDate: string;
+  timezone?: string;
   allMetrics: WhoopDailyMetric[];
   whoopWorkouts: WhoopWorkout[];
   workoutSessions?: Array<WorkoutSession & { sets: WorkoutSet[] }>;
@@ -198,7 +212,8 @@ export function computePersonalInsights(params: {
   const {
     range,
     todayDate,
-    allMetrics,
+    timezone,
+    allMetrics: rawMetrics,
     whoopWorkouts,
     workoutSessions = [],
     dailyEntries,
@@ -207,10 +222,11 @@ export function computePersonalInsights(params: {
     goalMl,
   } = params;
 
+  const allMetrics = rawMetrics.filter(isSubstantiveWhoopDay);
   const cutoffDate = shiftDayDate(todayDate, -(range - 1));
   const cutoff30Date = shiftDayDate(todayDate, -30);
-  const cutoff28Date = shiftDayDate(todayDate, -28);
-  const cutoff7Date = shiftDayDate(todayDate, -7);
+  const cutoff28Date = shiftDayDate(todayDate, -27);
+  const cutoff7Date = shiftDayDate(todayDate, -6);
 
   const metricsByDate = new Map<string, WhoopDailyMetric>();
   for (const m of allMetrics) {
@@ -232,10 +248,10 @@ export function computePersonalInsights(params: {
     (m) => m.day_date < latestDate && m.day_date >= cutoff30Date,
   );
 
-  // 1. Calibration Progress (computed across allMetrics, independent of selected range)
+  // 1. Calibration Progress (computed across substantive WHOOP days, independent of selected range)
   const scoredRecoveryDays = allMetrics.filter((m) => toNum(m.recovery_score) != null).length;
   const scoredSleepDays = allMetrics.filter((m) => toNum(m.sleep_duration_min) != null).length;
-  const scoredStrainDays = allMetrics.filter((m) => toNum(m.strain) != null).length;
+  const scoredStrainDays = allMetrics.filter((m) => (toNum(m.strain) ?? 0) > 0).length;
   const priorBaselineDays = prior30Metrics.filter((m) => toNum(m.hrv_rmssd_milli) != null).length;
 
   const calibration: CalibrationProgress = {
@@ -282,9 +298,9 @@ export function computePersonalInsights(params: {
   // 3. Strain Load (7-day avg vs 28-day avg on completed cycles — honest, no log-ratio ACWR)
   const completedMetrics = allMetrics.filter((m) => {
     const s = toNum(m.strain);
-    if (s == null) return false;
-    // Exclude currently open unfinished cycle on today
-    if (m.day_date === todayDate && m.cycle_start && !m.cycle_end) return false;
+    if (s == null || s <= 0) return false;
+    // Exclude any currently open unfinished cycle regardless of day_date
+    if (m.cycle_start && !m.cycle_end) return false;
     return true;
   });
 
@@ -384,7 +400,7 @@ export function computePersonalInsights(params: {
       (uw) => uw.dayDate === s.day_date && Math.abs(uw.startMs - sMs) <= 90 * 60_000,
     );
     if (overlapsWhoop) continue;
-    const localHour = new Date(sMs).getHours();
+    const localHour = timezone ? getHourInTimeZone(s.started_at, timezone) : new Date(sMs).getHours();
     unifiedWorkouts.push({
       dayDate: s.day_date,
       startMs: sMs,
@@ -557,7 +573,7 @@ export function computePersonalInsights(params: {
         s.time_of_day === 'evening' ||
         s.time_of_day === 'night'
           ? s.time_of_day
-          : localDateAndTimeFromOffset(s.started_at, null).timeOfDay;
+          : timezone ? getTimeOfDayFromHour(getHourInTimeZone(s.started_at, timezone)) : localDateAndTimeFromOffset(s.started_at, null).timeOfDay;
       return tod === bucket;
     });
     const focusVals = list.map((s) => s.focus_rating).filter((v): v is number => v != null);
@@ -745,6 +761,7 @@ export function buildDayArchive(params: {
   const dateSet = new Set<string>([params.todayDate]);
   const whoopByDate = new Map<string, WhoopDailyMetric>();
   for (const m of params.historyMetrics) {
+    if (!isSubstantiveWhoopDay(m)) continue;
     dateSet.add(m.day_date);
     whoopByDate.set(m.day_date, m);
   }

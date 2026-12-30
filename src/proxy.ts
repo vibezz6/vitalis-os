@@ -55,8 +55,9 @@ export async function proxy(request: NextRequest) {
     }
     const loginUrl = request.nextUrl.clone();
     loginUrl.pathname = '/login';
-    if (pathname !== '/') {
-      loginUrl.searchParams.set('next', pathname);
+    const fullTarget = `${pathname}${request.nextUrl.search}`;
+    if (fullTarget !== '/') {
+      loginUrl.searchParams.set('next', fullTarget);
     }
     return NextResponse.redirect(loginUrl);
   }

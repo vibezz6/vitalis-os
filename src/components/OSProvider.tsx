@@ -15,9 +15,11 @@ import { createClient } from '@/lib/supabase/client';
 import {
   buildDayArchive,
   computePersonalInsights,
+  isSubstantiveWhoopDay,
+  resolveCurrentVitals,
   shiftDayDate,
 } from '@/lib/analytics/insights';
-import { getClientTimeZone, getClientTodayDate } from '@/lib/format';
+import { getClientTimeZone, getClientTodayDate, msUntilNextMidnight } from '@/lib/format';
 import type {
   DailyEntry,
   HydrationLog,
@@ -83,6 +85,7 @@ interface OSContextValue {
     text: string,
   ) => Promise<{ ok: boolean; entry?: DailyEntry; error?: string }>;
   applyEntryUpdate: (entry: DailyEntry) => void;
+  enqueueJournalDay: <T>(dayDate: string, task: () => Promise<T>) => Promise<T>;
   logStudySession: (
     input: StudySessionInput,
   ) => Promise<{ ok: boolean; session?: StudySession; error?: string }>;
@@ -160,7 +163,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
   const [serverData, setServerData] = useState<OSPayload | null>(null);
   const [loading, setLoading] = useState(!isPublicRoute);
   const [error, setError] = useState<string | null>(null);
-  const [range, setRangeState] = useState<OSRange>(30);
+  const [range, setRangeState] = useState<OSRange>(14);
   const [syncing, setSyncing] = useState(false);
   const [syncMode, setSyncMode] = useState<'incremental' | 'backfill' | null>(null);
 
@@ -176,7 +179,9 @@ export function OSProvider({ children }: { children: ReactNode }) {
   const fetchSeqRef = useRef(0);
   const autoSyncTriggeredRef = useRef(false);
   const lastFetchedAtRef = useRef(0);
+  const rangeTouchedRef = useRef(false);
   const waterQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
+  const journalQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const profileQueueRef = useRef<Promise<unknown>>(Promise.resolve());
 
   // Compose live optimistic view on top of latest server snapshot
@@ -255,6 +260,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
     return computePersonalInsights({
       range,
       todayDate: data.todayDate,
+      timezone: data.timezone,
       allMetrics: data.allHistoryMetrics,
       whoopWorkouts: data.whoopWorkouts,
       workoutSessions: data.workoutSessions,
@@ -288,6 +294,10 @@ export function OSProvider({ children }: { children: ReactNode }) {
       if (seq !== fetchSeqRef.current) return;
 
       lastFetchedAtRef.current = Date.now();
+      if (!rangeTouchedRef.current) {
+        const substantiveCount = payload.allHistoryMetrics.filter(isSubstantiveWhoopDay).length;
+        setRangeState(substantiveCount >= 15 ? 30 : 14);
+      }
       setServerData(payload);
       setError(null);
     } catch (err) {
@@ -360,12 +370,28 @@ export function OSProvider({ children }: { children: ReactNode }) {
     if (isPublicRoute || !serverData?.whoop.isStale || autoSyncTriggeredRef.current || syncing) {
       return;
     }
-    autoSyncTriggeredRef.current = true;
     const timer = window.setTimeout(() => {
-      void syncWhoop('incremental');
+      if (autoSyncTriggeredRef.current) return;
+      autoSyncTriggeredRef.current = true;
+      void syncWhoop('incremental').then((res) => {
+        if (!res.ok && res.code !== 'sync_in_progress') {
+          autoSyncTriggeredRef.current = false;
+        }
+      });
     }, 250);
     return () => window.clearTimeout(timer);
   }, [isPublicRoute, serverData?.whoop.isStale, syncing, syncWhoop]);
+
+  // Automatic local-midnight rollover so an open tab never writes to yesterday
+  useEffect(() => {
+    if (isPublicRoute || !serverData?.timezone) return;
+    const waitMs = msUntilNextMidnight(serverData.timezone);
+    const timer = window.setTimeout(() => {
+      autoSyncTriggeredRef.current = false;
+      void fetchOS();
+    }, waitMs);
+    return () => window.clearTimeout(timer);
+  }, [fetchOS, isPublicRoute, serverData?.timezone, serverData?.todayDate]);
 
   // Refresh quietly when returning to tab after >10m or after midnight date rollover
   useEffect(() => {
@@ -385,8 +411,22 @@ export function OSProvider({ children }: { children: ReactNode }) {
   }, [fetchOS, isPublicRoute, serverData]);
 
   const setRange = useCallback((nextRange: OSRange) => {
+    rangeTouchedRef.current = true;
     setRangeState(nextRange);
   }, []);
+
+  const enqueueJournalDay = useCallback(
+    <T,>(dayDate: string, task: () => Promise<T>): Promise<T> => {
+      const prev = journalQueuesRef.current.get(dayDate) ?? Promise.resolve();
+      const next = prev.then(task, task);
+      journalQueuesRef.current.set(
+        dayDate,
+        next.catch(() => undefined),
+      );
+      return next;
+    },
+    [],
+  );
 
   const disconnectWhoop = useCallback(async () => {
     try {
@@ -424,7 +464,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       dayDate?: string,
       drinkType: 'water' | 'electrolytes' | 'protein' | 'tea' = 'water',
     ) => {
-      const targetDay = dayDate || data?.todayDate || getClientTodayDate(data?.timezone);
+      const targetDay = dayDate || getClientTodayDate(serverData?.timezone);
       const clientId = createClientId();
       const optimisticLog: HydrationLog = {
         id: clientId,
@@ -489,13 +529,13 @@ export function OSProvider({ children }: { children: ReactNode }) {
       waterQueuesRef.current.set(targetDay, nextPromise);
       return nextPromise;
     },
-    [data, router],
+    [data, router, serverData?.timezone],
   );
 
   // Ordered, 0ms-optimistic undo of the latest water log on that day
   const undoWater = useCallback(
     async (dayDate?: string) => {
-      const targetDay = dayDate || data?.todayDate || getClientTodayDate(data?.timezone);
+      const targetDay = dayDate || getClientTodayDate(serverData?.timezone);
       const dayLogs = (data?.hydration.logs ?? []).filter((l) => l.day_date === targetDay);
       const targetLog = dayLogs[0];
       if (!targetLog) return { ok: false };
@@ -553,7 +593,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       waterQueuesRef.current.set(targetDay, nextPromise);
       return nextPromise;
     },
-    [data],
+    [data, serverData?.timezone],
   );
 
   const applyEntryUpdate = useCallback((entry: DailyEntry) => {
@@ -582,34 +622,36 @@ export function OSProvider({ children }: { children: ReactNode }) {
       };
       setPendingBullets((prev) => [...prev, { dayDate, bullet: optimisticBullet }]);
 
-      try {
-        const res = await fetch('/api/journal', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'append_bullet',
-            day_date: dayDate,
-            text: cleaned,
-            bullet_id: bulletId,
-          }),
-        });
-        const json = (await res.json().catch(() => ({}))) as {
-          entry?: DailyEntry;
-          error?: string;
-        };
-        if (!res.ok || !json.entry) {
+      return enqueueJournalDay(dayDate, async () => {
+        try {
+          const res = await fetch('/api/journal', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'append_bullet',
+              day_date: dayDate,
+              text: cleaned,
+              bullet_id: bulletId,
+            }),
+          });
+          const json = (await res.json().catch(() => ({}))) as {
+            entry?: DailyEntry;
+            error?: string;
+          };
+          if (!res.ok || !json.entry) {
+            setPendingBullets((prev) => prev.filter((p) => p.bullet.id !== bulletId));
+            return { ok: false, error: json.error || 'Could not save quick note.' };
+          }
+          applyEntryUpdate(json.entry);
           setPendingBullets((prev) => prev.filter((p) => p.bullet.id !== bulletId));
-          return { ok: false, error: json.error || 'Could not save quick note.' };
+          return { ok: true, entry: json.entry };
+        } catch {
+          setPendingBullets((prev) => prev.filter((p) => p.bullet.id !== bulletId));
+          return { ok: false, error: 'Network error saving quick note.' };
         }
-        applyEntryUpdate(json.entry);
-        setPendingBullets((prev) => prev.filter((p) => p.bullet.id !== bulletId));
-        return { ok: true, entry: json.entry };
-      } catch {
-        setPendingBullets((prev) => prev.filter((p) => p.bullet.id !== bulletId));
-        return { ok: false, error: 'Network error saving quick note.' };
-      }
+      });
     },
-    [applyEntryUpdate],
+    [applyEntryUpdate, enqueueJournalDay],
   );
 
   // 0ms-optimistic study logging
@@ -728,16 +770,18 @@ export function OSProvider({ children }: { children: ReactNode }) {
           return { ok: false, error: json.error || 'Could not save profile settings.' };
         }
         const savedProfile = json.profile;
-        setServerData((prev) =>
-          prev
-            ? {
-                ...prev,
-                timezone: savedProfile.timezone || prev.timezone,
-                todayDate: getClientTodayDate(savedProfile.timezone || prev.timezone),
-                profile: savedProfile,
-              }
-            : prev,
-        );
+        setServerData((prev) => {
+          if (!prev) return prev;
+          const nextTz = savedProfile.timezone || prev.timezone;
+          const nextToday = getClientTodayDate(nextTz);
+          return {
+            ...prev,
+            timezone: nextTz,
+            todayDate: nextToday,
+            currentVitals: resolveCurrentVitals(prev.allHistoryMetrics, nextToday),
+            profile: savedProfile,
+          };
+        });
         return { ok: true, profile: savedProfile };
       } catch {
         return { ok: false, error: 'Network error saving profile settings.' };
@@ -753,6 +797,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
     const supabase = createClient();
     await supabase.auth.signOut().catch(() => null);
     autoSyncTriggeredRef.current = false;
+    rangeTouchedRef.current = false;
     setServerData(null);
     router.push('/login');
     router.refresh();
@@ -777,6 +822,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       undoWater,
       appendQuickBullet,
       applyEntryUpdate,
+      enqueueJournalDay,
       logStudySession,
       deleteStudySession,
       updateProfile,
@@ -798,6 +844,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       undoWater,
       appendQuickBullet,
       applyEntryUpdate,
+      enqueueJournalDay,
       logStudySession,
       deleteStudySession,
       updateProfile,

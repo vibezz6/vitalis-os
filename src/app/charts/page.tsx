@@ -5,10 +5,11 @@ import { useMemo, useState, type MouseEvent, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { useOS } from '@/components/OSProvider';
-import { shiftDayDate } from '@/lib/analytics/insights';
+import { isSubstantiveWhoopDay, shiftDayDate } from '@/lib/analytics/insights';
 import {
   formatBottleCount,
   formatBottlesLabel,
+  formatDateInTimeZone,
   formatDateLong,
   formatDateRelative,
   formatDateShort,
@@ -143,6 +144,7 @@ interface ChartProps {
 function buildCalendar(metrics: WhoopDailyMetric[], todayDate: string, range: OSRange): CalendarDay[] {
   const byDate = new Map<string, WhoopDailyMetric>();
   for (const m of metrics) {
+    if (!isSubstantiveWhoopDay(m)) continue;
     if (!byDate.has(m.day_date)) byDate.set(m.day_date, m);
   }
   return Array.from({ length: range }, (_, slot) => {
@@ -426,7 +428,8 @@ function windowLabel(days: CalendarDay[]): string {
 
 export default function ChartsPage() {
   const { data, insights, loading, error, range, setRange, refresh } = useOS();
-  const early = data != null && data.allHistoryMetrics.length < EARLY_HISTORY_DAYS;
+  const early =
+    data != null && data.allHistoryMetrics.filter(isSubstantiveWhoopDay).length < EARLY_HISTORY_DAYS;
 
   return (
     <AppShell>
@@ -436,7 +439,7 @@ export default function ChartsPage() {
           <p className={`${METRIC_SM} text-on-surface-variant`} aria-live="polite">
             {range}-Day Window
             {insights
-              ? ` · ${insights.syncedDaysInRange} synced ${plural(insights.syncedDaysInRange, 'day', 'days')}`
+              ? ` · ${insights.syncedDaysInRange} scored ${plural(insights.syncedDaysInRange, 'day', 'days')}`
               : ''}
           </p>
         </div>
@@ -520,9 +523,21 @@ function ChartsContent({
     [allHistoryMetrics, todayDate, range],
   );
   const syncedDates = useMemo(() => days.filter((d) => d.metric != null).map((d) => d.date), [days]);
+  const navigableDates = useMemo(() => {
+    const entryDates = new Set(data.dailyEntries.map((e) => e.day_date));
+    return days
+      .filter(
+        (d) =>
+          d.metric != null ||
+          (data.hydration.byDay[d.date] ?? 0) > 0 ||
+          entryDates.has(d.date),
+      )
+      .map((d) => d.date);
+  }, [days, data.dailyEntries, data.hydration.byDay]);
 
   const [chosenDate, setChosenDate] = useState<string | null>(null);
-  const defaultDate = syncedDates[syncedDates.length - 1] ?? todayDate;
+  const defaultDate =
+    syncedDates[syncedDates.length - 1] ?? navigableDates[navigableDates.length - 1] ?? todayDate;
   const chosenIndex = chosenDate ? days.findIndex((d) => d.date === chosenDate) : -1;
   const selectedDate = chosenIndex >= 0 && chosenDate ? chosenDate : defaultDate;
   const selectedIndex = chosenIndex >= 0 ? chosenIndex : days.findIndex((d) => d.date === selectedDate);
@@ -536,7 +551,7 @@ function ChartsContent({
         data={data}
         day={days[selectedIndex]}
         selectedDate={selectedDate}
-        syncedDates={syncedDates}
+        syncedDates={navigableDates}
         onSelect={setChosenDate}
       />
 
@@ -1078,10 +1093,10 @@ function SleepCard({
   const nights = useMemo(() => days.map((d) => d.metric).filter(isNight), [days]);
   const { sleep } = insights;
   const latest = nights[nights.length - 1] ?? null;
-  const single = nights.length === 1;
-  const duration = single ? num(latest?.sleep_duration_min) : sleep.avgDurationMin;
-  const efficiency = single ? num(latest?.sleep_efficiency) : sleep.avgEfficiency;
-  const debt = sleep.latestDebtMin;
+  const selectedNight = nights.find((n) => n.day_date === selection.date) ?? latest;
+  const duration = num(selectedNight?.sleep_duration_min) ?? sleep.avgDurationMin;
+  const efficiency = num(selectedNight?.sleep_efficiency) ?? sleep.avgEfficiency;
+  const debt = num(selectedNight?.sleep_debt_min) ?? sleep.latestDebtMin;
 
   return (
     <section aria-labelledby="matrix-sleep" className={CARD}>
@@ -1092,7 +1107,9 @@ function SleepCard({
         <div className="flex flex-col items-end gap-1">
           {duration != null ? (
             <span className="inline-flex items-baseline gap-2">
-              <span className={LABEL}>{single ? 'Asleep' : 'Avg asleep'}</span>
+              <span className={LABEL}>
+                {selectedNight ? formatDateShort(selectedNight.day_date) : 'Asleep'}
+              </span>
               <span className={`${METRIC_LG} text-sleep-indigo`}>{formatMinutes(duration)}</span>
             </span>
           ) : null}
@@ -1106,7 +1123,14 @@ function SleepCard({
       {nights.length >= 1 && nights.length <= 3 ? (
         <SleepBreakdown nights={nights} selection={selection} timezone={timezone} />
       ) : (
-        <SleepStackChart days={days} selection={selection} insights={insights} nightCount={nights.length} />
+        <div className="flex flex-1 flex-col justify-between gap-4">
+          <SleepStackChart days={days} selection={selection} insights={insights} nightCount={nights.length} />
+          {selectedNight ? (
+            <div className="border-t border-outline-subtle pt-4">
+              <SleepBreakdown nights={[selectedNight]} selection={selection} timezone={timezone} compact />
+            </div>
+          ) : null}
+        </div>
       )}
     </section>
   );
@@ -1116,10 +1140,12 @@ function SleepBreakdown({
   nights,
   selection,
   timezone,
+  compact = false,
 }: {
   nights: WhoopDailyMetric[];
   selection: DaySelection;
   timezone: string;
+  compact?: boolean;
 }) {
   const night = nights.find((n) => n.day_date === selection.date) ?? nights[nights.length - 1];
   const stages = sleepStages(night);
@@ -1179,7 +1205,7 @@ function SleepBreakdown({
             aria-label={`Sleep stages for ${formatDateShort(night.day_date)}: ${rows
               .map((s) => `${s.label} ${Math.round(s.minutes)} minutes`)
               .join(', ')}`}
-            className="flex h-7 w-full gap-0.5 overflow-hidden rounded-lg bg-surface"
+            className={`flex ${compact ? 'h-4' : 'h-7'} w-full gap-0.5 overflow-hidden rounded-lg bg-surface`}
           >
             {rows.map((s) =>
               s.minutes > 0 ? (
@@ -1320,12 +1346,16 @@ function pickRecords(records: PersonalRecord[]): PersonalRecord[] {
   return [...topWeighted, ...allAround];
 }
 
-function recordValue(pr: PersonalRecord, ghost: ExerciseGhost | undefined): { value: string; detail: string } {
+function recordValue(
+  pr: PersonalRecord,
+  ghost: ExerciseGhost | undefined,
+  timezone: string,
+): { value: string; detail: string } {
   const weight = num(pr.max_weight_lb) ?? 0;
   const reps = num(pr.max_reps) ?? 0;
   const est = num(pr.best_est_1rm) ?? 0;
   const unit = ghost?.unit ?? (/\(sec\)/i.test(pr.exercise_name) ? 'sec' : 'reps');
-  const achieved = formatDateShort(pr.achieved_at.slice(0, 10));
+  const achieved = formatDateShort(formatDateInTimeZone(pr.achieved_at, timezone));
 
   if (weight > 0) {
     const loadType = ghost?.loadType && ghost.loadType !== 'bodyweight' ? ghost.loadType : 'total';
@@ -1439,7 +1469,7 @@ function HydrationRecordsCard({ data, selection }: { data: OSPayload; selection:
         ) : (
           <ul className="grid flex-1 grid-cols-1 gap-2 sm:grid-cols-2">
             {records.map((pr) => {
-              const { value, detail } = recordValue(pr, data.exerciseGhosts[pr.exercise_slug]);
+              const { value, detail } = recordValue(pr, data.exerciseGhosts[pr.exercise_slug], data.timezone);
               return (
                 <li key={pr.id} className={`${INNER} flex min-w-0 flex-col justify-center gap-1 px-3 py-2.5`}>
                   <span className="truncate font-body text-[12px] text-on-surface-variant" title={pr.exercise_name}>
@@ -1897,6 +1927,47 @@ function UnlockingPanel({ insights }: { insights: PersonalInsights }) {
     });
   }
 
+  const earlyEmpty = timing.totalWorkouts === 0 && study.totalStudySessions === 0;
+  const list = (
+    <ul className="flex flex-col divide-y divide-outline-subtle">
+      {items.map((item) => (
+        <li key={item.key} className="flex flex-col gap-2 py-4 first:pt-0 last:pb-0">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+            <h4 className="font-body text-[14px] font-medium text-on-surface">{item.title}</h4>
+            <Link href={item.href} className={TEXT_LINK}>
+              {item.cta}
+            </Link>
+          </div>
+          <p className={`${METRIC_SM} text-on-surface-variant`}>{item.progress}</p>
+          <span className="h-1 overflow-hidden rounded-full bg-surface-container-high" aria-hidden="true">
+            <span className="block h-full rounded-full bg-on-surface" style={{ width: `${item.ratio * 100}%` }} />
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+
+  if (earlyEmpty) {
+    return (
+      <section aria-labelledby="intel-unlocking" className={`${PANEL} px-5 py-4 sm:px-6`}>
+        <details className="group">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-4 font-body text-[13px] text-on-surface-variant marker:hidden">
+            <span id="intel-unlocking">
+              Personal comparisons unlock as workouts, study blocks, and paired days accumulate
+            </span>
+            <span className={`${METRIC_SM} shrink-0 text-on-surface-muted group-open:hidden`}>
+              View progress
+            </span>
+            <span className={`${METRIC_SM} hidden shrink-0 text-on-surface-muted group-open:inline`}>
+              Hide
+            </span>
+          </summary>
+          <div className="mt-4 border-t border-outline-subtle pt-4">{list}</div>
+        </details>
+      </section>
+    );
+  }
+
   return (
     <section aria-labelledby="intel-unlocking" className={INTEL_PANEL}>
       <PanelHeader
@@ -1904,22 +1975,7 @@ function UnlockingPanel({ insights }: { insights: PersonalInsights }) {
         title="Insights Unlocking"
         summary="Each comparison opens once both sides have enough paired days in this window."
       />
-      <ul className="flex flex-col divide-y divide-outline-subtle">
-        {items.map((item) => (
-          <li key={item.key} className="flex flex-col gap-2 py-4 first:pt-0 last:pb-0">
-            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-              <h4 className="font-body text-[14px] font-medium text-on-surface">{item.title}</h4>
-              <Link href={item.href} className={TEXT_LINK}>
-                {item.cta}
-              </Link>
-            </div>
-            <p className={`${METRIC_SM} text-on-surface-variant`}>{item.progress}</p>
-            <span className="h-1 overflow-hidden rounded-full bg-surface-container-high" aria-hidden="true">
-              <span className="block h-full rounded-full bg-on-surface" style={{ width: `${item.ratio * 100}%` }} />
-            </span>
-          </li>
-        ))}
-      </ul>
+      {list}
     </section>
   );
 }

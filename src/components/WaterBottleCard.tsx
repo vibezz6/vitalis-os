@@ -8,6 +8,7 @@ import {
   formatBottleCount,
   formatBottlesLabel,
   formatLiters,
+  getClientTodayDate,
 } from '@/lib/format';
 
 interface WaterBottleCardProps {
@@ -22,7 +23,7 @@ export function WaterBottleCard({ dayDate, variant = 'card' }: WaterBottleCardPr
 
   if (!data) return null;
 
-  const targetDay = dayDate || data.todayDate;
+  const targetDay = dayDate || getClientTodayDate(data.timezone);
   const bottleSizeMl = data.hydration.bottleSizeMl || 500;
   const halfBottleMl = Math.max(50, Math.round(bottleSizeMl / 2));
   const goalBottles = data.hydration.goalBottles || 7;
@@ -43,7 +44,7 @@ export function WaterBottleCard({ dayDate, variant = 'card' }: WaterBottleCardPr
     setError(null);
     const label = formatBottleAmount(amountMl, bottleSizeMl);
     setNotice(`Added ${label}.`);
-    void logWater(amountMl, targetDay).then((res) => {
+    void logWater(amountMl, dayDate).then((res) => {
       if (!res.ok) {
         setError(res.error || 'Could not save water entry.');
       }
@@ -55,7 +56,7 @@ export function WaterBottleCard({ dayDate, variant = 'card' }: WaterBottleCardPr
     setError(null);
     const label = formatBottleAmount(lastLog.amount_ml, bottleSizeMl);
     setNotice(`Removed ${label}.`);
-    void undoWater(targetDay).then((res) => {
+    void undoWater(dayDate).then((res) => {
       if (!res.ok) {
         setError(res.error || 'Could not undo water entry.');
       }
