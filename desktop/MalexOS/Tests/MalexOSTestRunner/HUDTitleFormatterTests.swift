@@ -154,6 +154,120 @@ enum HUDTitleFormatterTests {
             )
         }
 
+        t.test("compact HUD running keeps recovery and focus clock") {
+            let now = Date(timeIntervalSince1970: 1_767_200_000)
+            let status = makeStatus(
+                recoveryScore: 84,
+                recoveryZone: .green,
+                todayBottles: 3.5,
+                goalBottles: 7,
+                focus: makeFocus(
+                    startedAt: iso(now.addingTimeInterval(-1450)),
+                    accumulatedMs: 0,
+                    pausedAt: nil
+                ),
+                trackingPaused: false
+            )
+            try t.expectEqual(
+                HUDTitleFormatter.plainTitle(status: status, now: now, style: .compact),
+                "● 84% · 24:10"
+            )
+        }
+
+        t.test("compact HUD idle omits focus clock and bottles") {
+            let status = makeStatus(
+                recoveryScore: 84,
+                recoveryZone: .green,
+                todayBottles: 3.5,
+                goalBottles: 7,
+                focus: nil,
+                trackingPaused: false
+            )
+            try t.expectEqual(
+                HUDTitleFormatter.plainTitle(status: status, style: .compact),
+                "● 84%"
+            )
+        }
+
+        t.test("minimal HUD always omits focus clock and bottles") {
+            let now = Date(timeIntervalSince1970: 1_767_200_000)
+            let running = makeStatus(
+                recoveryScore: 84,
+                recoveryZone: .green,
+                todayBottles: 3.5,
+                goalBottles: 7,
+                focus: makeFocus(
+                    startedAt: iso(now.addingTimeInterval(-1450)),
+                    accumulatedMs: 0,
+                    pausedAt: nil
+                ),
+                trackingPaused: false
+            )
+            try t.expectEqual(
+                HUDTitleFormatter.plainTitle(status: running, now: now, style: .minimal),
+                "● 84%"
+            )
+            let idle = makeStatus(
+                recoveryScore: 84,
+                recoveryZone: .green,
+                todayBottles: 3.5,
+                goalBottles: 7,
+                focus: nil,
+                trackingPaused: false
+            )
+            try t.expectEqual(
+                HUDTitleFormatter.plainTitle(status: idle, style: .minimal),
+                "● 84%"
+            )
+        }
+
+        t.test("paused suffix still appends in compact style") {
+            let compact = makeStatus(
+                recoveryScore: 84,
+                recoveryZone: .green,
+                todayBottles: 3.5,
+                goalBottles: 7,
+                focus: nil,
+                trackingPaused: true
+            )
+            try t.expectEqual(
+                HUDTitleFormatter.plainTitle(status: compact, style: .compact),
+                "● 84% · paused"
+            )
+        }
+
+        t.test("paused suffix still appends in minimal style") {
+            let minimal = makeStatus(
+                recoveryScore: 84,
+                recoveryZone: .green,
+                todayBottles: 3.5,
+                goalBottles: 7,
+                focus: nil,
+                trackingPaused: true
+            )
+            try t.expectEqual(
+                HUDTitleFormatter.plainTitle(status: minimal, style: .minimal),
+                "● 84% · paused"
+            )
+        }
+
+        t.test("missing recovery renders em dash in compact and minimal and never 0%") {
+            let status = makeStatus(
+                recoveryScore: nil,
+                recoveryZone: .unknown,
+                todayBottles: 3.5,
+                goalBottles: 7,
+                focus: nil,
+                trackingPaused: false
+            )
+            let compact = HUDTitleFormatter.plainTitle(status: status, style: .compact)
+            let minimal = HUDTitleFormatter.plainTitle(status: status, style: .minimal)
+            try t.expectEqual(compact, "● —")
+            try t.expectEqual(minimal, "● —")
+            try t.expect(!compact.contains("0%"), "compact must never invent 0%")
+            try t.expect(!minimal.contains("0%"), "minimal must never invent 0%")
+        }
+
         t.test("QuickActionRequest encodes hydrate_half") {
             let request = QuickActionRequest(
                 action: "hydrate_half",

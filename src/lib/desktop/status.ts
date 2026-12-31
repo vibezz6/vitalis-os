@@ -182,6 +182,25 @@ function whoopIsStale(conn: {
   );
 }
 
+function buildRecentRecoveries(
+  metrics: WhoopDailyMetric[],
+  todayDate: string,
+): NonNullable<DesktopStatusApiPayload['recentRecoveries']> {
+  const byDay = new Map<string, WhoopDailyMetric>();
+  for (const row of metrics) {
+    byDay.set(row.day_date, row);
+  }
+  return Array.from({ length: 7 }, (_, index) => {
+    const dayDate = shiftDayDate(todayDate, index - 6);
+    const score = toNum(byDay.get(dayDate)?.recovery_score);
+    return {
+      dayDate,
+      score,
+      zone: getRecoveryZone(score),
+    };
+  });
+}
+
 export async function buildDesktopStatusPayload(
   supabase: SupabaseClient<Database>,
   userId: string,
@@ -460,6 +479,7 @@ export async function buildDesktopStatusPayload(
       ready: wakeReady,
       firstMorningSyncNeeded,
     },
+    recentRecoveries: buildRecentRecoveries(metrics, todayDate),
   };
 }
 

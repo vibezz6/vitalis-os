@@ -125,7 +125,8 @@ public final class StatusItemController: NSObject, StatusPresenting {
                 habits: status.habits,
                 todayMac: status.todayMac,
                 circadian: status.circadian,
-                wakeBriefing: status.wakeBriefing
+                wakeBriefing: status.wakeBriefing,
+                recentRecoveries: status.recentRecoveries
             )
             currentStatus = status
             model.status = status
@@ -135,6 +136,10 @@ public final class StatusItemController: NSObject, StatusPresenting {
 
     public func applyHologramVisible(_ visible: Bool) {
         model.hologramVisible = visible
+    }
+
+    public func applyMenuBarStyle() {
+        refreshTitle()
     }
 
     public func applyFocusPillEnabled(_ enabled: Bool) {
@@ -306,13 +311,19 @@ public final class StatusItemController: NSObject, StatusPresenting {
     private func refreshTitle() {
         guard let button = statusItem.button else { return }
         button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        let style = AppConfig.shared.menuBarStyle
         if isOffline || currentStatus == nil {
-            button.attributedTitle = HUDTitleFormatter.attributedTitle(status: nil, offline: true)
+            button.attributedTitle = HUDTitleFormatter.attributedTitle(
+                status: nil,
+                offline: true,
+                style: style
+            )
         } else {
             button.attributedTitle = HUDTitleFormatter.attributedTitle(
                 status: currentStatus,
                 now: Date(),
-                offline: false
+                offline: false,
+                style: style
             )
         }
     }

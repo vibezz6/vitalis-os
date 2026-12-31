@@ -234,13 +234,6 @@ private struct OpenBucket {
                 weights[domain, default: 0] += 1
             }
         }
-        if weights.isEmpty {
-            for sample in samples {
-                if let domain = sample.domain, !domain.isEmpty {
-                    weights[domain, default: 0] += 1
-                }
-            }
-        }
         return weights.max { lhs, rhs in
             if lhs.value != rhs.value { return lhs.value < rhs.value }
             return lhs.key > rhs.key

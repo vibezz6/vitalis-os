@@ -267,6 +267,98 @@ enum ActivityBlockAggregatorTests {
             try t.expect(!closed[0].started_at.contains("15:05:00"), "started_at must not use the aligned bucket start")
             try t.expect(!closed[0].ended_at.contains("15:05:05"), "ended_at must not be bucketStart + duration")
         }
+
+        t.test("dominant Antigravity does not inherit minority Safari domain") {
+            let aggregator = ActivityBlockAggregator()
+            let start = alignedDate(hour: 14, minute: 0)
+            var closed: [TelemetryBlock] = []
+            for index in 0..<60 {
+                let safari = index >= 40
+                closed.append(contentsOf: aggregator.ingest(ActivitySample(
+                    timestamp: start.addingTimeInterval(TimeInterval(index * 5)),
+                    category: safari ? .shallow : .deepWork,
+                    appName: safari ? "Safari" : "Antigravity",
+                    domain: safari ? "vitalis-hud.vercel.app" : nil,
+                    isCall: false,
+                    isIdle: false
+                )))
+            }
+            if closed.isEmpty {
+                closed.append(contentsOf: aggregator.flush(at: start.addingTimeInterval(300)))
+            }
+            try t.expectEqual(closed.count, 1)
+            try t.expectEqual(closed[0].app_name, "Antigravity")
+            try t.expectEqual(closed[0].domain, nil)
+        }
+
+        t.test("dominant Safari keeps github.com") {
+            let aggregator = ActivityBlockAggregator()
+            let start = alignedDate(hour: 14, minute: 0)
+            var closed: [TelemetryBlock] = []
+            for index in 0..<60 {
+                let safari = index < 40
+                closed.append(contentsOf: aggregator.ingest(ActivitySample(
+                    timestamp: start.addingTimeInterval(TimeInterval(index * 5)),
+                    category: safari ? .shallow : .deepWork,
+                    appName: safari ? "Safari" : "Cursor",
+                    domain: safari ? "github.com" : nil,
+                    isCall: false,
+                    isIdle: false
+                )))
+            }
+            if closed.isEmpty {
+                closed.append(contentsOf: aggregator.flush(at: start.addingTimeInterval(300)))
+            }
+            try t.expectEqual(closed.count, 1)
+            try t.expectEqual(closed[0].app_name, "Safari")
+            try t.expectEqual(closed[0].domain, "github.com")
+        }
+
+        t.test("dominant Cursor keeps github.com from its own samples") {
+            let aggregator = ActivityBlockAggregator()
+            let start = alignedDate(hour: 14, minute: 0)
+            var closed: [TelemetryBlock] = []
+            for index in 0..<60 {
+                let cursor = index < 40
+                closed.append(contentsOf: aggregator.ingest(ActivitySample(
+                    timestamp: start.addingTimeInterval(TimeInterval(index * 5)),
+                    category: .deepWork,
+                    appName: cursor ? "Cursor" : "Antigravity",
+                    domain: cursor ? "github.com" : nil,
+                    isCall: false,
+                    isIdle: false
+                )))
+            }
+            if closed.isEmpty {
+                closed.append(contentsOf: aggregator.flush(at: start.addingTimeInterval(300)))
+            }
+            try t.expectEqual(closed.count, 1)
+            try t.expectEqual(closed[0].app_name, "Cursor")
+            try t.expectEqual(closed[0].domain, "github.com")
+        }
+
+        t.test("private dominant block keeps nil domain even with mixed samples") {
+            let aggregator = ActivityBlockAggregator()
+            let start = alignedDate(hour: 14, minute: 0)
+            var closed: [TelemetryBlock] = []
+            for index in 0..<60 {
+                let isPrivate = index < 40
+                closed.append(contentsOf: aggregator.ingest(ActivitySample(
+                    timestamp: start.addingTimeInterval(TimeInterval(index * 5)),
+                    category: isPrivate ? .private : .shallow,
+                    appName: isPrivate ? "1Password" : "Safari",
+                    domain: isPrivate ? "chase.com" : "github.com",
+                    isCall: false,
+                    isIdle: false
+                )))
+            }
+            if closed.isEmpty {
+                closed.append(contentsOf: aggregator.flush(at: start.addingTimeInterval(300)))
+            }
+            try t.expectEqual(closed.count, 1)
+            try t.expectEqual(closed[0].app_name, "Private")
+            try t.expectEqual(closed[0].domain, nil)
+        }
     }
 
     private static func block(atHour hour: Int, minute: Int) -> TelemetryBlock {

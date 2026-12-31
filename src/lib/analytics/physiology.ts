@@ -571,3 +571,237 @@ export function computeWearCoverage14d(
     isLow: coveredDays < WEAR_LOW_THRESHOLD && coveredDays > 0,
   };
 }
+
+export type HrvTrendBandLabel = 'adapting' | 'stable' | 'fatiguing';
+
+export interface HrvTrendBandSummary {
+  rolling7dMs: number | null;
+  baseline30dMs: number | null;
+  sd30dMs: number | null;
+  swcMs: number | null;
+  lowerMs: number | null;
+  upperMs: number | null;
+  deltaMs: number | null;
+  sampleDays7d: number;
+  sampleDays30d: number;
+  band: HrvTrendBandLabel | null;
+  state: InsightReadiness;
+  label: string;
+}
+
+export type StrainAcwrBand =
+  | 'detraining'
+  | 'watch_low'
+  | 'building'
+  | 'watch_high'
+  | 'overreaching';
+
+export interface StrainAcwrSummary {
+  avg7d: number | null;
+  avg28d: number | null;
+  ratio: number | null;
+  days7d: number;
+  days28d: number;
+  band: StrainAcwrBand | null;
+  state: InsightReadiness;
+  label: string;
+}
+
+function uniqueCompletedStrainByDay(
+  metrics: WhoopDailyMetric[],
+  startDate: string,
+  endDate: string,
+): number[] {
+  const byDay = new Map<string, number>();
+  for (const metric of metrics) {
+    if (metric.day_date < startDate || metric.day_date > endDate) continue;
+    const strain = toNum(metric.strain);
+    if (strain == null || strain <= 0) continue;
+    if (Boolean(metric.cycle_start) && !metric.cycle_end) continue;
+    byDay.set(metric.day_date, strain);
+  }
+  return Array.from(byDay.values());
+}
+
+function hrvTrendBandLabel(band: HrvTrendBandLabel): string {
+  if (band === 'adapting') return 'Adapting';
+  if (band === 'fatiguing') return 'Fatiguing';
+  return 'Stable';
+}
+
+function classifyHrvTrendBand(
+  rolling7dMs: number,
+  baseline30dMs: number,
+  sd30dMs: number,
+  lowerMs: number,
+  upperMs: number,
+): HrvTrendBandLabel {
+  if (rolling7dMs > upperMs || (sd30dMs === 0 && rolling7dMs > baseline30dMs)) {
+    return 'adapting';
+  }
+  if (rolling7dMs < lowerMs || (sd30dMs === 0 && rolling7dMs < baseline30dMs)) {
+    return 'fatiguing';
+  }
+  return 'stable';
+}
+
+function classifyStrainAcwrBand(ratio: number): { band: StrainAcwrBand; label: string } {
+  if (ratio < 0.75) return { band: 'detraining', label: 'Detraining' };
+  if (ratio < 0.8) return { band: 'watch_low', label: 'Watch' };
+  if (ratio <= 1.3) return { band: 'building', label: 'Building' };
+  if (ratio <= 1.35) return { band: 'watch_high', label: 'Watch' };
+  return { band: 'overreaching', label: 'Overreaching' };
+}
+
+/** 7-day HRV vs 30-day baseline with a 0.5 SD smallest-worthwhile-change band. */
+export function computeHrvTrendBand(
+  metrics: WhoopDailyMetric[],
+  todayDate: string,
+): HrvTrendBandSummary {
+  const start7 = shiftDayDate(todayDate, -6);
+  const start30 = shiftDayDate(todayDate, -29);
+  const values7 = uniqueHrvByDay(metrics, start7, todayDate);
+  const values30 = uniqueHrvByDay(metrics, start30, todayDate);
+  const sampleDays7d = values7.length;
+  const sampleDays30d = values30.length;
+
+  const rollingMean = mean(values7);
+  const baselineMean = mean(values30);
+  const sdRaw = sampleDays30d >= 2 ? sampleStddev(values30) : null;
+  const rolling7dMs = rollingMean == null ? null : roundTo(rollingMean, 1);
+  const baseline30dMs = baselineMean == null ? null : roundTo(baselineMean, 1);
+  const sd30dMs = sdRaw == null ? null : roundTo(sdRaw, 1);
+  const swcMs = sd30dMs == null ? null : roundTo(0.5 * sd30dMs, 1);
+  const lowerMs =
+    baseline30dMs == null || swcMs == null ? null : roundTo(baseline30dMs - swcMs, 1);
+  const upperMs =
+    baseline30dMs == null || swcMs == null ? null : roundTo(baseline30dMs + swcMs, 1);
+  const deltaMs =
+    rolling7dMs == null || baseline30dMs == null ? null : roundTo(rolling7dMs - baseline30dMs, 1);
+
+  const locked = sampleDays30d < 7 || sampleDays7d < 3;
+  const state: InsightReadiness = locked
+    ? 'locked'
+    : sampleDays30d < 14 || sampleDays7d < 4
+      ? 'provisional'
+      : 'ready';
+
+  if (locked) {
+    const label =
+      sampleDays30d >= 7 && sampleDays7d < 3
+        ? `Need 3 recent HRV days (${sampleDays7d}/3)`
+        : `Need 7 HRV days (${sampleDays30d}/7)`;
+    return {
+      rolling7dMs,
+      baseline30dMs,
+      sd30dMs,
+      swcMs,
+      lowerMs,
+      upperMs,
+      deltaMs,
+      sampleDays7d,
+      sampleDays30d,
+      band: null,
+      state,
+      label,
+    };
+  }
+
+  const band =
+    rolling7dMs != null &&
+    baseline30dMs != null &&
+    sd30dMs != null &&
+    lowerMs != null &&
+    upperMs != null
+      ? classifyHrvTrendBand(rolling7dMs, baseline30dMs, sd30dMs, lowerMs, upperMs)
+      : null;
+
+  return {
+    rolling7dMs,
+    baseline30dMs,
+    sd30dMs,
+    swcMs,
+    lowerMs,
+    upperMs,
+    deltaMs,
+    sampleDays7d,
+    sampleDays30d,
+    band,
+    state,
+    label: band == null ? `Need 7 HRV days (${sampleDays30d}/7)` : hrvTrendBandLabel(band),
+  };
+}
+
+/** Acute:chronic strain ratio from completed WHOOP cycles. */
+export function computeStrainAcwr(
+  metrics: WhoopDailyMetric[],
+  todayDate: string,
+): StrainAcwrSummary {
+  const start7 = shiftDayDate(todayDate, -6);
+  const start28 = shiftDayDate(todayDate, -27);
+  const strains7d = uniqueCompletedStrainByDay(metrics, start7, todayDate);
+  const strains28d = uniqueCompletedStrainByDay(metrics, start28, todayDate);
+  const days7d = strains7d.length;
+  const days28d = strains28d.length;
+
+  const avg7Mean = days7d >= 3 ? mean(strains7d) : null;
+  const avg28Mean = days28d >= 14 ? mean(strains28d) : null;
+  const avg7d = avg7Mean == null ? null : roundTo(avg7Mean, 1);
+  const avg28d = avg28Mean == null ? null : roundTo(avg28Mean, 1);
+  const ratio =
+    avg7d != null && avg28d != null && avg28d > 0 ? roundTo(avg7d / avg28d, 2) : null;
+
+  const state: InsightReadiness =
+    days28d >= 21 ? 'ready' : days28d >= 14 ? 'provisional' : 'locked';
+
+  if (state === 'locked') {
+    return {
+      avg7d,
+      avg28d,
+      ratio: null,
+      days7d,
+      days28d,
+      band: null,
+      state,
+      label: `Need 14 completed strain days (${days28d}/14)`,
+    };
+  }
+
+  if (days7d < 3) {
+    return {
+      avg7d,
+      avg28d,
+      ratio: null,
+      days7d,
+      days28d,
+      band: null,
+      state,
+      label: `Need 3 recent strain days (${days7d}/3)`,
+    };
+  }
+
+  if (ratio == null) {
+    return {
+      avg7d,
+      avg28d,
+      ratio: null,
+      days7d,
+      days28d,
+      band: null,
+      state,
+      label: `Need 14 completed strain days (${days28d}/14)`,
+    };
+  }
+
+  const classified = classifyStrainAcwrBand(ratio);
+  return {
+    avg7d,
+    avg28d,
+    ratio,
+    days7d,
+    days28d,
+    band: classified.band,
+    state,
+    label: classified.label,
+  };
+}

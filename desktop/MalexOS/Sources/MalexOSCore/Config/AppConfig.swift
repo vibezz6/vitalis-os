@@ -21,6 +21,16 @@ public final class AppConfig: ObservableObject {
         nonisolated public static let launchAtLogin = "malexos.launchAtLogin"
         nonisolated public static let customRules = "malexos.customRules"
         nonisolated public static let focusPillEnabled = "malexos.focusPillEnabled"
+        nonisolated public static let autoPauseFocusOnLock = "malexos.autoPauseFocusOnLock"
+        nonisolated public static let autoResumeFocusOnUnlock = "malexos.autoResumeFocusOnUnlock"
+        nonisolated public static let autoFocusNudgeEnabled = "malexos.autoFocusNudgeEnabled"
+        nonisolated public static let menuBarStyle = "malexos.menuBarStyle"
+        nonisolated public static let hotkeysEnabled = "malexos.hotkeysEnabled"
+        nonisolated public static let hotkeySpotlightEnabled = "malexos.hotkeySpotlightEnabled"
+        nonisolated public static let hotkeyOCREnabled = "malexos.hotkeyOCREnabled"
+        nonisolated public static let hotkeyBottleEnabled = "malexos.hotkeyBottleEnabled"
+        nonisolated public static let hotkeyFocusEnabled = "malexos.hotkeyFocusEnabled"
+        nonisolated public static let lastFocusNudgeAt = "malexos.lastFocusNudgeAt"
     }
 
     private let defaults: UserDefaults
@@ -99,6 +109,52 @@ public final class AppConfig: ObservableObject {
         didSet { defaults.set(focusPillEnabled, forKey: Keys.focusPillEnabled) }
     }
 
+    @Published public var autoPauseFocusOnLock: Bool {
+        didSet { defaults.set(autoPauseFocusOnLock, forKey: Keys.autoPauseFocusOnLock) }
+    }
+
+    @Published public var autoResumeFocusOnUnlock: Bool {
+        didSet { defaults.set(autoResumeFocusOnUnlock, forKey: Keys.autoResumeFocusOnUnlock) }
+    }
+
+    @Published public var autoFocusNudgeEnabled: Bool {
+        didSet { defaults.set(autoFocusNudgeEnabled, forKey: Keys.autoFocusNudgeEnabled) }
+    }
+
+    @Published public var menuBarStyle: MenuBarStyle {
+        didSet { defaults.set(menuBarStyle.rawValue, forKey: Keys.menuBarStyle) }
+    }
+
+    @Published public var hotkeysEnabled: Bool {
+        didSet { defaults.set(hotkeysEnabled, forKey: Keys.hotkeysEnabled) }
+    }
+
+    @Published public var hotkeySpotlightEnabled: Bool {
+        didSet { defaults.set(hotkeySpotlightEnabled, forKey: Keys.hotkeySpotlightEnabled) }
+    }
+
+    @Published public var hotkeyOCREnabled: Bool {
+        didSet { defaults.set(hotkeyOCREnabled, forKey: Keys.hotkeyOCREnabled) }
+    }
+
+    @Published public var hotkeyBottleEnabled: Bool {
+        didSet { defaults.set(hotkeyBottleEnabled, forKey: Keys.hotkeyBottleEnabled) }
+    }
+
+    @Published public var hotkeyFocusEnabled: Bool {
+        didSet { defaults.set(hotkeyFocusEnabled, forKey: Keys.hotkeyFocusEnabled) }
+    }
+
+    public var hotKeyEnablement: HotKeyEnablement {
+        HotKeyEnablement(
+            masterEnabled: hotkeysEnabled,
+            spotlight: hotkeySpotlightEnabled,
+            ocr: hotkeyOCREnabled,
+            bottle: hotkeyBottleEnabled,
+            focus: hotkeyFocusEnabled
+        )
+    }
+
     private var isApplyingLaunchAtLogin = false
 
     public init(defaults: UserDefaults = .standard) {
@@ -161,6 +217,32 @@ public final class AppConfig: ObservableObject {
         } else {
             self.focusPillEnabled = true
         }
+
+        self.autoPauseFocusOnLock = defaults.object(forKey: Keys.autoPauseFocusOnLock) != nil
+            ? defaults.bool(forKey: Keys.autoPauseFocusOnLock)
+            : true
+        self.autoResumeFocusOnUnlock = defaults.object(forKey: Keys.autoResumeFocusOnUnlock) != nil
+            ? defaults.bool(forKey: Keys.autoResumeFocusOnUnlock)
+            : false
+        self.autoFocusNudgeEnabled = defaults.object(forKey: Keys.autoFocusNudgeEnabled) != nil
+            ? defaults.bool(forKey: Keys.autoFocusNudgeEnabled)
+            : true
+        self.menuBarStyle = MenuBarStyle(rawValue: defaults.string(forKey: Keys.menuBarStyle) ?? "") ?? .full
+        self.hotkeysEnabled = defaults.object(forKey: Keys.hotkeysEnabled) != nil
+            ? defaults.bool(forKey: Keys.hotkeysEnabled)
+            : true
+        self.hotkeySpotlightEnabled = defaults.object(forKey: Keys.hotkeySpotlightEnabled) != nil
+            ? defaults.bool(forKey: Keys.hotkeySpotlightEnabled)
+            : true
+        self.hotkeyOCREnabled = defaults.object(forKey: Keys.hotkeyOCREnabled) != nil
+            ? defaults.bool(forKey: Keys.hotkeyOCREnabled)
+            : true
+        self.hotkeyBottleEnabled = defaults.object(forKey: Keys.hotkeyBottleEnabled) != nil
+            ? defaults.bool(forKey: Keys.hotkeyBottleEnabled)
+            : true
+        self.hotkeyFocusEnabled = defaults.object(forKey: Keys.hotkeyFocusEnabled) != nil
+            ? defaults.bool(forKey: Keys.hotkeyFocusEnabled)
+            : true
 
         let serviceEnabled = SMAppService.mainApp.status == .enabled
         if defaults.object(forKey: Keys.launchAtLogin) != nil {

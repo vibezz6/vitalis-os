@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import MalexOSCore
 
@@ -168,7 +169,60 @@ enum OCRAndGuardTests {
 
         t.test("NotificationCenterClient stays safe when unbundled") {
             try t.expect(!NotificationCenterClient.shared.isAvailable || Bundle.main.bundleIdentifier != nil)
+            NotificationCenterClient.shared.registerActionCategories()
             NotificationCenterClient.shared.post(title: "MalexOS", body: "noop")
+            NotificationCenterClient.shared.post(
+                title: "MalexOS",
+                body: "noop",
+                identifier: "malexos.test.lockResume",
+                categoryIdentifier: NotificationActionID.categoryLockResume
+            )
+        }
+
+        t.test("PresentationGuard windowCoversScreen honors 2pt tolerance") {
+            let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+            try t.expect(PresentationGuard.windowCoversScreen(windowBounds: screen, screenBounds: screen))
+            try t.expect(PresentationGuard.windowCoversScreen(
+                windowBounds: CGRect(x: 2, y: 2, width: 1508, height: 978),
+                screenBounds: screen
+            ))
+            try t.expect(!PresentationGuard.windowCoversScreen(
+                windowBounds: CGRect(x: 0, y: 3, width: 1512, height: 979),
+                screenBounds: screen
+            ))
+        }
+
+        t.test("CircadianGuard zone nudge requires 15m of unsuppressed deep work") {
+            let now = Date()
+            try t.expect(!CircadianGuard.evaluateZoneNudge(
+                deepWorkStreakSec: 899,
+                hasActiveFocus: false,
+                autoFocusNudgeEnabled: true,
+                presentation: .clear,
+                lastNudgeAt: nil,
+                now: now
+            ))
+            try t.expect(CircadianGuard.evaluateZoneNudge(
+                deepWorkStreakSec: 900,
+                hasActiveFocus: false,
+                autoFocusNudgeEnabled: true,
+                presentation: .clear,
+                lastNudgeAt: nil,
+                now: now
+            ))
+            try t.expect(!CircadianGuard.evaluateZoneNudge(
+                deepWorkStreakSec: 900,
+                hasActiveFocus: false,
+                autoFocusNudgeEnabled: true,
+                presentation: PresentationSnapshot(
+                    isFullscreen: false,
+                    isScreenSharing: false,
+                    isCall: true,
+                    isScreenLocked: false
+                ),
+                lastNudgeAt: nil,
+                now: now
+            ))
         }
     }
 

@@ -5,6 +5,8 @@ public final class CircadianGuard: CircadianGuarding {
     private let enabledProvider: () -> Bool
     private let focusShortcutProvider: () -> String
     private let onReturnToMalexOS: () -> Void
+    private let autoFocusNudgeEnabledProvider: () -> Bool
+    private let defaults: UserDefaults
     private let notifications: NotificationCenterClient
     private let frictionSheet: FrictionSheetController
 
@@ -15,21 +17,31 @@ public final class CircadianGuard: CircadianGuarding {
     private var windDownFiredDay: String?
     private var morningBriefingDay: String?
     private var windDownTimer: Timer?
+    private var presentation: PresentationSnapshot = .clear
+    private var deepWorkStreakSec = 0
+    private var lastSampleAt: Date?
+    private var lastDeepWorkAppName = "this app"
+    private var lastFocusNudgeAt: Date?
 
     public init(
         enabledProvider: @escaping () -> Bool = { true },
         focusShortcutProvider: @escaping () -> String = { "" },
-        onReturnToMalexOS: @escaping () -> Void = {}
+        onReturnToMalexOS: @escaping () -> Void = {},
+        autoFocusNudgeEnabledProvider: @escaping () -> Bool = { true },
+        defaults: UserDefaults = .standard
     ) {
         self.enabledProvider = enabledProvider
         self.focusShortcutProvider = focusShortcutProvider
         self.onReturnToMalexOS = onReturnToMalexOS
+        self.autoFocusNudgeEnabledProvider = autoFocusNudgeEnabledProvider
+        self.defaults = defaults
         self.notifications = .shared
         self.frictionSheet = FrictionSheetController(onReturnToMalexOS: onReturnToMalexOS)
         self.api = DesktopAPIClient(
             baseURLProvider: { AppConfig.resolvedBaseURL() },
             keychain: KeychainStore.shared
         )
+        self.lastFocusNudgeAt = Self.readLastFocusNudgeAt(from: defaults)
         startWindDownTimer()
     }
 
@@ -47,12 +59,21 @@ public final class CircadianGuard: CircadianGuarding {
             latestStatus = status
         }
         guard enabledProvider() else { return }
+        let now = Date()
+        updateDeepWorkStreak(sample: sample, now: now)
         let resolved = status ?? latestStatus
-        maybeFireFriction(sample: sample, status: resolved)
-        maybeFireHydration(sample: sample, status: resolved, now: Date())
-        if let resolved {
-            maybeFireWindDown(status: resolved, now: Date())
+        if presentation.shouldSuppressInterruptions {
+            if sample.category != .distraction || sample.isIdle || sample.isCall {
+                frictionEpisodeActive = false
+            }
+            return
         }
+        maybeFireFriction(sample: sample, status: resolved)
+        maybeFireHydration(sample: sample, status: resolved, now: now)
+        if let resolved {
+            maybeFireWindDown(status: resolved, now: now)
+        }
+        maybeFireZoneNudge(status: resolved, now: now)
     }
 
     public func handleMorningWake(status: DesktopStatus) {
@@ -92,6 +113,19 @@ public final class CircadianGuard: CircadianGuarding {
     public func notifyFocusStopped() {
         frictionSheet.dismiss()
         frictionEpisodeActive = false
+    }
+
+    public func handlePresentation(_ snapshot: PresentationSnapshot) {
+        presentation = snapshot
+        frictionSheet.isSuppressed = snapshot.shouldSuppressInterruptions
+        if snapshot.shouldSuppressInterruptions {
+            frictionSheet.dismiss()
+        }
+    }
+
+    public func notifyFocusNudgeAccepted() {
+        deepWorkStreakSec = 0
+        lastDeepWorkAppName = "this app"
     }
 
     // MARK: - Pure decision helpers
@@ -139,6 +173,24 @@ public final class CircadianGuard: CircadianGuarding {
         guard sleepNeedMin != nil else { return false }
         let target = suggestedWindDownAt ?? fallbackWindDownDate(now: now, calendar: calendar)
         return now >= target
+    }
+
+    nonisolated public static func evaluateZoneNudge(
+        deepWorkStreakSec: Int,
+        hasActiveFocus: Bool,
+        autoFocusNudgeEnabled: Bool,
+        presentation: PresentationSnapshot,
+        lastNudgeAt: Date?,
+        now: Date
+    ) -> Bool {
+        guard autoFocusNudgeEnabled else { return false }
+        guard deepWorkStreakSec >= 900 else { return false }
+        guard !hasActiveFocus else { return false }
+        guard !presentation.shouldSuppressInterruptions else { return false }
+        if let lastNudgeAt, now.timeIntervalSince(lastNudgeAt) < 7200 {
+            return false
+        }
+        return true
     }
 
     /// Matches the web pace cue: bottles expected by local hour, from 08:00 through 22:00.
@@ -232,6 +284,7 @@ public final class CircadianGuard: CircadianGuarding {
 
     private func maybeFireWindDown(status: DesktopStatus, now: Date) {
         guard enabledProvider() else { return }
+        guard !presentation.shouldSuppressInterruptions else { return }
         let suggested = Self.parseISO8601(status.circadian.suggestedWindDownAt)
         guard Self.evaluateWindDown(
             sleepNeedMin: status.circadian.sleepNeedMin,
@@ -248,6 +301,51 @@ public final class CircadianGuard: CircadianGuarding {
             body: Self.windDownCopy(sleepNeedMin: need),
             identifier: "malexos.winddown.\(day)"
         )
+    }
+
+    private func maybeFireZoneNudge(status: DesktopStatus?, now: Date) {
+        let shouldFire = Self.evaluateZoneNudge(
+            deepWorkStreakSec: deepWorkStreakSec,
+            hasActiveFocus: status?.focus.active != nil,
+            autoFocusNudgeEnabled: autoFocusNudgeEnabledProvider(),
+            presentation: presentation,
+            lastNudgeAt: lastFocusNudgeAt,
+            now: now
+        )
+        guard shouldFire else { return }
+
+        let appName = lastDeepWorkAppName
+        Task { @MainActor in
+            guard await self.notifications.authorizationGranted() else { return }
+            guard !self.presentation.shouldSuppressInterruptions else { return }
+            self.lastFocusNudgeAt = now
+            self.defaults.set(now, forKey: AppConfig.Keys.lastFocusNudgeAt)
+            self.notifications.post(
+                title: "MalexOS",
+                body: "In the zone (15m in \(appName)) — Start a Focus session?",
+                identifier: "malexos.zoneNudge",
+                categoryIdentifier: NotificationActionID.categoryZoneNudge
+            )
+        }
+    }
+
+    private func updateDeepWorkStreak(sample: LiveSampleSnapshot, now: Date) {
+        let gap = lastSampleAt.map { now.timeIntervalSince($0) }
+        lastSampleAt = now
+        let inZone = sample.category == .deepWork && !sample.isIdle && !sample.isCall
+        guard inZone else {
+            deepWorkStreakSec = 0
+            return
+        }
+        if let gap, gap > 12 {
+            deepWorkStreakSec = 5
+        } else {
+            deepWorkStreakSec += 5
+        }
+        let trimmed = sample.appName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            lastDeepWorkAppName = trimmed
+        }
     }
 
     private func startWindDownTimer() {
@@ -286,5 +384,15 @@ public final class CircadianGuard: CircadianGuarding {
         case .red: return "Red"
         case .unknown: return "—"
         }
+    }
+
+    nonisolated private static func readLastFocusNudgeAt(from defaults: UserDefaults) -> Date? {
+        if let date = defaults.object(forKey: AppConfig.Keys.lastFocusNudgeAt) as? Date {
+            return date
+        }
+        if let interval = defaults.object(forKey: AppConfig.Keys.lastFocusNudgeAt) as? TimeInterval {
+            return Date(timeIntervalSince1970: interval)
+        }
+        return nil
     }
 }

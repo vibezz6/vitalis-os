@@ -17,6 +17,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let onFlushQueue: () -> Void
     private let onSyncWhoopNow: () -> Void
     private let onTestNotification: () -> Void
+    private let onMenuBarStyleChanged: () -> Void
+    private let onHotKeysChanged: () -> [String]
     private var diagnosticsTimer: Timer?
 
     public init(
@@ -44,7 +46,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         },
         onFlushQueue: @escaping () -> Void = {},
         onSyncWhoopNow: @escaping () -> Void = {},
-        onTestNotification: @escaping () -> Void = {}
+        onTestNotification: @escaping () -> Void = {},
+        onMenuBarStyleChanged: @escaping () -> Void = {},
+        onHotKeysChanged: @escaping () -> [String] = { [] }
     ) {
         self.config = config
         self.keychain = keychain
@@ -59,9 +63,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         self.onFlushQueue = onFlushQueue
         self.onSyncWhoopNow = onSyncWhoopNow
         self.onTestNotification = onTestNotification
+        self.onMenuBarStyleChanged = onMenuBarStyleChanged
+        self.onHotKeysChanged = onHotKeysChanged
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 720),
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 760),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -71,6 +77,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         window.backgroundColor = ObsidianTokens.backgroundNS
         window.appearance = NSAppearance(named: .darkAqua)
         window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 600, height: 760)
         window.center()
 
         super.init(window: window)
@@ -186,6 +193,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             onRefreshDiagnostics: { [weak self] in
                 self?.refreshStatus()
                 self?.model.diagnosticsMessage = "Diagnostics refreshed"
+            },
+            onMenuBarStyleChanged: { [weak self] in
+                self?.onMenuBarStyleChanged()
+            },
+            onHotKeysChanged: { [weak self] in
+                self?.onHotKeysChanged() ?? []
             }
         )
     }

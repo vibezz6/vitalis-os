@@ -15,7 +15,13 @@ import {
 import { ChevronDown, Search, X } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { useOS } from '@/components/OSProvider';
+import { MuscleBalanceStrip } from '@/components/workout/MuscleBalanceStrip';
 import { PlateCalculatorPopover } from '@/components/workout/PlateCalculatorPopover';
+import {
+  RestTimerBar,
+  clampRestTarget,
+  shouldStartRestOnSet,
+} from '@/components/workout/RestTimerBar';
 import { useWakeLock } from '@/lib/hooks/useWakeLock';
 import {
   extractZoneMinutes,
@@ -100,6 +106,7 @@ interface WorkoutDraft {
   templateName: string;
   lastSetDoneAt?: number | null;
   restTargetSec?: number;
+  restPausedAt?: number | null;
   exercises: DraftExercise[];
 }
 
@@ -282,12 +289,6 @@ function sanitizeReps(raw: string): string {
 
 function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? '' : 's'}`;
-}
-
-function compactRecency(days: number | null | undefined): string {
-  if (days == null || !Number.isFinite(days)) return '—';
-  if (days <= 0) return 'today';
-  return `${days}d`;
 }
 
 function recoveryTemplateCue(score: number): string {
@@ -763,6 +764,13 @@ function readDraft(userId: string, sessions: SessionWithSets[]): WorkoutDraft | 
           ? parsed.lastSetDoneAt
           : null,
       restTargetSec: restTargetFrom(parsed.restTargetSec),
+      restPausedAt:
+        typeof parsed.lastSetDoneAt === 'number' &&
+        Number.isFinite(parsed.lastSetDoneAt) &&
+        typeof parsed.restPausedAt === 'number' &&
+        Number.isFinite(parsed.restPausedAt)
+          ? parsed.restPausedAt
+          : null,
       exercises,
     };
   } catch {
@@ -901,6 +909,7 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
       templateName: '',
       lastSetDoneAt: null,
       restTargetSec: DEFAULT_REST_TARGET_SEC,
+      restPausedAt: null,
       exercises,
     });
   }
@@ -1020,7 +1029,7 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
         </p>
       ) : null}
 
-      <ReadinessStrip data={data} />
+      <MuscleBalanceStrip data={data} />
 
       <div className="mt-6 grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
         <div className="order-2 min-w-0 lg:order-1">
@@ -1064,24 +1073,6 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
         </div>
       </div>
     </>
-  );
-}
-
-function ReadinessStrip({ data }: { data: OSPayload }) {
-  const telemetry = RECENCY_GROUPS.map(({ group, label }) => {
-    const recency = data.muscleRecency[group];
-    const days = recency?.daysSinceTrained ?? null;
-    const sets7d = recency?.recentSets7d ?? 0;
-    return `${label} ${compactRecency(days)} · ${sets7d} sets`;
-  }).join(' · ');
-
-  return (
-    <section aria-label="Muscle recency and 7-day volume" className="mt-3 flex flex-col gap-1">
-      {!data.whoop.connected ? (
-        <p className="font-body text-[13px] text-on-surface-muted">WHOOP not connected</p>
-      ) : null}
-      <p className="font-mono text-[12px] leading-5 tabular-nums text-on-surface-variant">{telemetry}</p>
-    </section>
   );
 }
 
@@ -1491,76 +1482,6 @@ function ElapsedTime({ startedAt }: { startedAt: string }) {
   );
 }
 
-const REST_CAP_MS = 30 * 60 * 1000;
-
-function RestTimer({
-  lastSetDoneAt,
-  restTargetSec,
-  onAdjust,
-  onReset,
-}: {
-  lastSetDoneAt: number;
-  restTargetSec: number;
-  onAdjust: (delta: number) => void;
-  onReset: () => void;
-}) {
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      const t = Date.now();
-      setNow(t);
-      if (t - lastSetDoneAt >= REST_CAP_MS) window.clearInterval(id);
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [lastSetDoneAt]);
-
-  const elapsedMs = Math.max(0, now - lastSetDoneAt);
-  if (elapsedMs >= REST_CAP_MS) return null;
-
-  const elapsedSec = Math.floor(elapsedMs / 1000);
-  const overtime = elapsedSec > restTargetSec;
-  const displaySec = overtime ? elapsedSec - restTargetSec : restTargetSec - elapsedSec;
-  const clock = `${pad2(Math.floor(displaySec / 60))}:${pad2(displaySec % 60)}`;
-  const label = overtime ? `Rest ready · +${clock}` : `Rest ${clock}`;
-
-  return (
-    <span className="inline-flex flex-wrap items-center gap-1.5">
-      <span
-        className="font-mono text-[12px] tabular-nums text-on-surface"
-        aria-live="polite"
-        aria-label={overtime ? `Rest ready, overtime ${clock}` : `Rest remaining ${clock}`}
-      >
-        {label}
-      </span>
-      <button
-        type="button"
-        onClick={() => onAdjust(-15)}
-        aria-label="Shorten rest by 15 seconds"
-        className={`${quietButtonClass} min-h-11 px-2.5`}
-      >
-        -15s
-      </button>
-      <button
-        type="button"
-        onClick={() => onAdjust(15)}
-        aria-label="Extend rest by 15 seconds"
-        className={`${quietButtonClass} min-h-11 px-2.5`}
-      >
-        +15s
-      </button>
-      <button
-        type="button"
-        onClick={onReset}
-        aria-label="Dismiss rest timer"
-        className={`${textButtonClass} min-h-11`}
-      >
-        Dismiss
-      </button>
-    </span>
-  );
-}
-
 function TrainingLog({
   data,
   catalog,
@@ -1761,11 +1682,17 @@ function TrainingLog({
       return false;
     }
     setError(null);
+    const startRest = shouldStartRestOnSet(set.done, true, Boolean(set.isWarmup));
     patchDraft((prev) => ({
       ...prev,
       edited: true,
-      lastSetDoneAt: Date.now(),
-      restTargetSec: restTargetFrom(ex.restSeconds),
+      ...(startRest
+        ? {
+            lastSetDoneAt: Date.now(),
+            restTargetSec: restTargetFrom(ex.restSeconds),
+            restPausedAt: null,
+          }
+        : {}),
       exercises: prev.exercises.map((item) =>
         item.key === ex.key
           ? {
@@ -2482,24 +2409,59 @@ function TrainingLog({
             {error}
           </p>
         ) : null}
+        {draft.lastSetDoneAt != null ? (
+          <RestTimerBar
+            lastSetDoneAt={draft.lastSetDoneAt}
+            restTargetSec={clampRestTarget(draft.restTargetSec ?? DEFAULT_REST_TARGET_SEC)}
+            restPausedAt={draft.restPausedAt ?? null}
+            audioChimeEnabled={data.profile.audio_chime_enabled === true}
+            onAdjust={(delta) =>
+              patchDraft((prev) => ({
+                ...prev,
+                restTargetSec: clampRestTarget((prev.restTargetSec ?? DEFAULT_REST_TARGET_SEC) + delta),
+              }))
+            }
+            onSetTarget={(sec) =>
+              patchDraft((prev) => ({
+                ...prev,
+                restTargetSec: clampRestTarget(sec),
+              }))
+            }
+            onPauseToggle={() =>
+              patchDraft((prev) => {
+                if (prev.lastSetDoneAt == null) return prev;
+                if (prev.restPausedAt != null && Number.isFinite(prev.restPausedAt)) {
+                  const pausedFor = Math.max(0, Date.now() - prev.restPausedAt);
+                  return {
+                    ...prev,
+                    lastSetDoneAt: prev.lastSetDoneAt + pausedFor,
+                    restPausedAt: null,
+                  };
+                }
+                return { ...prev, restPausedAt: Date.now() };
+              })
+            }
+            onReset={() =>
+              patchDraft((prev) => ({
+                ...prev,
+                lastSetDoneAt: Date.now(),
+                restPausedAt: null,
+              }))
+            }
+            onSkip={() =>
+              patchDraft((prev) => ({
+                ...prev,
+                lastSetDoneAt: null,
+                restPausedAt: null,
+              }))
+            }
+          />
+        ) : null}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
             <p aria-live="polite" className="font-mono text-[12px] tabular-nums text-on-surface-variant">
               {doneSets} sets · {weightedVolumeLb.toLocaleString()} lb weighted vol
             </p>
-            {draft.lastSetDoneAt != null ? (
-              <RestTimer
-                lastSetDoneAt={draft.lastSetDoneAt}
-                restTargetSec={restTargetFrom(draft.restTargetSec)}
-                onAdjust={(delta) =>
-                  patchDraft((prev) => ({
-                    ...prev,
-                    restTargetSec: restTargetFrom((prev.restTargetSec ?? DEFAULT_REST_TARGET_SEC) + delta),
-                  }))
-                }
-                onReset={() => patchDraft((prev) => ({ ...prev, lastSetDoneAt: null }))}
-              />
-            ) : null}
           </div>
           <button
             type="button"

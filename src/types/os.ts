@@ -795,6 +795,11 @@ export interface DesktopStatusApiPayload {
     ready: boolean;
     firstMorningSyncNeeded: boolean;
   };
+  recentRecoveries?: Array<{
+    dayDate: string;
+    score: number | null;
+    zone: 'green' | 'amber' | 'red' | 'unknown';
+  }>;
 }
 
 export interface OSPayload {

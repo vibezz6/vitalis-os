@@ -1,6 +1,13 @@
 import AppKit
 import Foundation
 
+/// Cycle for the global `⌘⇧F` focus hotkey. Never stops a session silently.
+public enum FocusHotKeyAction: Equatable, Sendable {
+    case start
+    case pause
+    case resume
+}
+
 /// Pure formatter for the macOS menu bar biometric HUD title.
 public enum HUDTitleFormatter {
     public static let recoveryGreenHex = "#1FD66C"
@@ -16,7 +23,8 @@ public enum HUDTitleFormatter {
     public static func plainTitle(
         status: DesktopStatus?,
         now: Date = Date(),
-        offline: Bool = false
+        offline: Bool = false,
+        style: MenuBarStyle = .full
     ) -> String {
         if offline || status == nil {
             return offlinePlainTitle
@@ -26,11 +34,13 @@ public enum HUDTitleFormatter {
         var parts: [String] = []
         parts.append("● \(recoveryText(status.vitals.recoveryScore))")
 
-        if let active = status.focus.active {
+        if includesFocusClock(style), let active = status.focus.active {
             parts.append(focusClockSegment(active, now: now))
         }
 
-        parts.append("\(formatBottles(status.hydration.todayBottles))/\(status.hydration.goalBottles)")
+        if includesBottles(style) {
+            parts.append("\(formatBottles(status.hydration.todayBottles))/\(status.hydration.goalBottles)")
+        }
 
         var title = parts.joined(separator: " · ")
         if status.desktop.trackingPaused {
@@ -43,7 +53,8 @@ public enum HUDTitleFormatter {
     public static func attributedTitle(
         status: DesktopStatus?,
         now: Date = Date(),
-        offline: Bool = false
+        offline: Bool = false,
+        style: MenuBarStyle = .full
     ) -> NSAttributedString {
         let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         let result = NSMutableAttributedString()
@@ -60,7 +71,7 @@ public enum HUDTitleFormatter {
         }
 
         guard let status else {
-            return attributedTitle(status: nil, now: now, offline: true)
+            return attributedTitle(status: nil, now: now, offline: true, style: style)
         }
 
         let recovery = recoveryText(status.vitals.recoveryScore)
@@ -77,7 +88,7 @@ public enum HUDTitleFormatter {
             attributes: [.font: font, .foregroundColor: color(hex: onSurfaceHex)]
         ))
 
-        if let active = status.focus.active {
+        if includesFocusClock(style), let active = status.focus.active {
             result.append(separator(font: font))
             result.append(NSAttributedString(
                 string: focusClockSegment(active, now: now),
@@ -85,14 +96,16 @@ public enum HUDTitleFormatter {
             ))
         }
 
-        result.append(separator(font: font))
-        result.append(NSAttributedString(
-            string: "\(formatBottles(status.hydration.todayBottles))/\(status.hydration.goalBottles)",
-            attributes: [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
-                .foregroundColor: color(hex: waterCyanHex)
-            ]
-        ))
+        if includesBottles(style) {
+            result.append(separator(font: font))
+            result.append(NSAttributedString(
+                string: "\(formatBottles(status.hydration.todayBottles))/\(status.hydration.goalBottles)",
+                attributes: [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
+                    .foregroundColor: color(hex: waterCyanHex)
+                ]
+            ))
+        }
 
         if status.desktop.trackingPaused {
             result.append(NSAttributedString(
@@ -102,6 +115,39 @@ public enum HUDTitleFormatter {
         }
 
         return result
+    }
+
+    /// Always returns exactly 7 recoveries, oldest → today. Missing leading slots pad with unknown.
+    public static func sparklineDots(from recoveries: [RecentRecovery]?) -> [RecentRecovery] {
+        let source = recoveries ?? []
+        let window: [RecentRecovery]
+        if source.count > 7 {
+            window = Array(source.suffix(7))
+        } else {
+            window = source
+        }
+        let missing = 7 - window.count
+        let padding = (0..<missing).map { _ in
+            RecentRecovery(dayDate: "", score: nil, zone: .unknown)
+        }
+        return padding + window
+    }
+
+    /// Biological hex for a sparkline day. Missing or unknown days stay muted grey.
+    public static func dotHex(zone: RecoveryZone, score: Double?) -> String {
+        guard score != nil else { return mutedGreyHex }
+        switch zone {
+        case .green: return recoveryGreenHex
+        case .amber: return recoveryAmberHex
+        case .red: return recoveryRedHex
+        case .unknown: return mutedGreyHex
+        }
+    }
+
+    /// `nil` starts, a running session pauses, a paused session resumes. Never stops.
+    public static func nextFocusHotKeyAction(for focus: DesktopStatus.ActiveFocus?) -> FocusHotKeyAction {
+        guard let focus else { return .start }
+        return focus.pausedAt == nil ? .pause : .resume
     }
 
     public static func recoveryText(_ score: Double?) -> String {
@@ -231,6 +277,14 @@ public enum HUDTitleFormatter {
         let g = CGFloat((value >> 8) & 0xFF) / 255.0
         let b = CGFloat(value & 0xFF) / 255.0
         return NSColor(srgbRed: r, green: g, blue: b, alpha: 1)
+    }
+
+    private static func includesFocusClock(_ style: MenuBarStyle) -> Bool {
+        style != .minimal
+    }
+
+    private static func includesBottles(_ style: MenuBarStyle) -> Bool {
+        style == .full
     }
 
     private static func separator(font: NSFont) -> NSAttributedString {

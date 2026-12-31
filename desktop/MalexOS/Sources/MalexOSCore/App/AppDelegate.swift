@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 
 @MainActor
-public final class AppDelegate: NSObject, NSApplicationDelegate {
+public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationActionHandling {
     private var activityToken: NSObjectProtocol?
 
     private var config: AppConfig?
@@ -23,6 +23,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var webController: MalexWebViewController?
     private var mainWindow: MainWindowController?
     private var preferencesWindow: PreferencesWindowController?
+    private var toast: HUDToastController?
+    private var screenLockObserver: ScreenLockObserver?
+    private var presentationGuard: PresentationGuard?
+    private var focusLock: FocusLockController?
     private var lastPolledAt: Date?
 
     public override init() {
@@ -40,6 +44,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let keychain = KeychainStore.shared
         self.config = config
         self.keychain = keychain
+
+        NotificationCenterClient.shared.actionHandler = self
+        NotificationCenterClient.shared.registerActionCategories()
 
         let api = DesktopAPIClient(
             baseURLProvider: { AppConfig.resolvedBaseURL() },
@@ -62,12 +69,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let mainWindow = MainWindowController(webController: webController)
         self.mainWindow = mainWindow
 
+        let toast = HUDToastController()
+        self.toast = toast
+
         let circadian = CircadianGuard(
             enabledProvider: { AppConfig.shared.circadianEnabled },
             focusShortcutProvider: { AppConfig.shared.focusShortcutName },
             onReturnToMalexOS: { [weak self] in
                 self?.mainWindow?.showMainWindow()
-            }
+            },
+            autoFocusNudgeEnabledProvider: { AppConfig.shared.autoFocusNudgeEnabled }
         )
         circadian.attachAPI(api)
         self.circadian = circadian
@@ -99,12 +110,46 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         self.poller = poller
 
+        let screenLockObserver = ScreenLockObserver(
+            onLocked: { [weak self] in
+                self?.focusLock?.handleLocked(status: self?.poller?.latestStatus)
+                self?.poller?.pollNow()
+            },
+            onUnlocked: { [weak self] in
+                self?.focusLock?.handleUnlocked(status: self?.poller?.latestStatus)
+            }
+        )
+        self.screenLockObserver = screenLockObserver
+
+        let presentationGuard = PresentationGuard(
+            isLockedProvider: { [weak screenLockObserver] in
+                screenLockObserver?.isLocked ?? false
+            }
+        )
+        self.presentationGuard = presentationGuard
+
+        let focusLock = FocusLockController(
+            autoPauseProvider: { AppConfig.shared.autoPauseFocusOnLock },
+            autoResumeProvider: { AppConfig.shared.autoResumeFocusOnUnlock },
+            hasCredentialsProvider: { KeychainStore.shared.hasCredentials() },
+            onPauseFocus: { [weak self] in
+                await self?.pauseRunningFocus() ?? false
+            },
+            onResumeFocus: { [weak self] in
+                await self?.resumePausedFocus() ?? false
+            }
+        )
+        self.focusLock = focusLock
+
         let activityMonitor = ActivityMonitorService(
             api: api,
             deviceIdProvider: { AppConfig.shared.deviceId },
             idleThresholdProvider: { AppConfig.shared.idleThresholdSec },
             onSample: { [weak self] sample in
-                self?.circadian?.handleSample(sample, status: self?.poller?.latestStatus)
+                guard let self else { return }
+                let pres = self.presentationGuard?.snapshot(isCall: sample.isCall) ?? .clear
+                self.circadian?.handlePresentation(pres)
+                self.circadian?.handleSample(sample, status: self.poller?.latestStatus)
             },
             onMorningWake: { [weak self] in
                 self?.handleMorningWake()
@@ -151,6 +196,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 case .journal:
                     self?.mainWindow?.load(path: "/journal")
                 }
+            },
+            onToast: { [weak self] text in
+                self?.toast?.show(text)
             }
         )
         self.ocr = ocr
@@ -234,6 +282,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
         statusItem.applyFocusPillEnabled(config.focusPillEnabled)
+        statusItem.applyMenuBarStyle()
         self.statusItem = statusItem
 
         let hotKeyCenter = HotKeyCenter(
@@ -242,6 +291,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onScreenOCR: { [weak self] in
                 self?.ocr?.captureAndOCR(destination: .vault, targetAppPID: nil)
+            },
+            onBottle: { [weak self] in
+                self?.handleBottleHotKey()
+            },
+            onFocus: { [weak self] in
+                self?.handleFocusHotKey()
             }
         )
         self.hotKeyCenter = hotKeyCenter
@@ -311,6 +366,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                         body: "Diagnostics test notification."
                     )
                 }
+            },
+            onMenuBarStyleChanged: { [weak self] in
+                self?.statusItem?.applyMenuBarStyle()
+            },
+            onHotKeysChanged: { [weak self] in
+                guard let self, let config = self.config, let hotKeyCenter = self.hotKeyCenter else {
+                    return []
+                }
+                return hotKeyCenter.registerAll(enablement: config.hotKeyEnablement)
             }
         )
         self.preferencesWindow = preferencesWindow
@@ -319,7 +383,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         hologram.setVisible(config.hologramVisible)
         activityMonitor.start()
         applyTrackingEnabled(config.trackingEnabled)
-        _ = hotKeyCenter.registerAll()
+        screenLockObserver.start()
+        _ = hotKeyCenter.registerAll(enablement: config.hotKeyEnablement)
         poller.start()
         mainWindow.showMainWindow()
 
@@ -340,10 +405,27 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     public func applicationWillTerminate(_ notification: Notification) {
         activityMonitor?.flushNow()
         hotKeyCenter?.unregisterAll()
+        screenLockObserver?.stop()
         poller?.stop()
         if let activityToken {
             ProcessInfo.processInfo.endActivity(activityToken)
             self.activityToken = nil
+        }
+    }
+
+    public func handleNotificationAction(_ actionID: String) {
+        switch actionID {
+        case NotificationActionID.startFocus:
+            circadian?.notifyFocusNudgeAccepted()
+            Task { @MainActor in
+                await self.startDeepWorkFocusFromShortcut()
+            }
+        case NotificationActionID.resumeFocus:
+            Task { @MainActor in
+                _ = await self.resumePausedFocus(showToast: true)
+            }
+        default:
+            break
         }
     }
 
@@ -379,6 +461,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem?.apply(status: status)
         hologram?.update(status: status)
         circadian?.handleStatus(status)
+        focusLock?.handleStatus(status)
         mirror?.syncToday(dayDate: status.todayDate)
         spotlight?.updateHabits(status.habits.items)
         focusPill?.update(status: status)
@@ -455,6 +538,90 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in
             _ = await dispatcher?.setTrackingPaused(next)
         }
+    }
+
+    private func isPaired() -> Bool {
+        keychain?.hasCredentials() == true
+    }
+
+    private func handleBottleHotKey() {
+        guard isPaired() else {
+            toast?.show(HUDToastCopy.pairFirst)
+            return
+        }
+        Task { @MainActor in
+            let result = await dispatcher?.hydrateBottle()
+            guard case .success(let status) = result else { return }
+            let hydration = status?.hydration ?? poller?.latestStatus?.hydration
+            guard let hydration else { return }
+            toast?.show(
+                HUDToastCopy.bottle(
+                    todayBottles: hydration.todayBottles,
+                    goalBottles: hydration.goalBottles,
+                    half: false
+                )
+            )
+        }
+    }
+
+    private func handleFocusHotKey() {
+        guard isPaired() else {
+            toast?.show(HUDToastCopy.pairFirst)
+            return
+        }
+        Task { @MainActor in
+            switch HUDTitleFormatter.nextFocusHotKeyAction(for: poller?.latestStatus?.focus.active) {
+            case .start:
+                await startDeepWorkFocusFromShortcut()
+            case .pause:
+                _ = await pauseRunningFocus(showToast: true)
+            case .resume:
+                _ = await resumePausedFocus(showToast: true)
+            }
+        }
+    }
+
+    private func startDeepWorkFocusFromShortcut() async {
+        guard isPaired() else {
+            toast?.show(HUDToastCopy.pairFirst)
+            return
+        }
+        if poller?.latestStatus?.focus.active != nil {
+            return
+        }
+        let result = await dispatcher?.startFocus(
+            subject: "Deep work",
+            kind: "deep_work",
+            mode: "stopwatch"
+        )
+        guard case .success = result else { return }
+        toast?.show(HUDToastCopy.focusStarted(subject: "Deep work"))
+    }
+
+    @discardableResult
+    private func pauseRunningFocus(showToast: Bool = false) async -> Bool {
+        guard let active = poller?.latestStatus?.focus.active, active.pausedAt == nil else {
+            return false
+        }
+        let result = await dispatcher?.pauseOrResumeFocus(currentStatus: poller?.latestStatus)
+        guard case .success = result else { return false }
+        if showToast {
+            toast?.show(HUDToastCopy.focusPaused)
+        }
+        return true
+    }
+
+    @discardableResult
+    private func resumePausedFocus(showToast: Bool = false) async -> Bool {
+        guard let active = poller?.latestStatus?.focus.active, active.pausedAt != nil else {
+            return false
+        }
+        let result = await dispatcher?.pauseOrResumeFocus(currentStatus: poller?.latestStatus)
+        guard case .success = result else { return false }
+        if showToast {
+            toast?.show(HUDToastCopy.focusResumed)
+        }
+        return true
     }
 
     private func installMainMenu() {

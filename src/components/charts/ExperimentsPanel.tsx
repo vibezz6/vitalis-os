@@ -9,6 +9,7 @@ import {
   getRecoveryColorClass,
 } from '@/lib/format';
 import type {
+  DesktopDayRollup,
   Experiment,
   ExperimentDay,
   ExperimentPhaseStats,
@@ -105,6 +106,149 @@ function adherenceRatio(report: ExperimentReport, experiment: Experiment): strin
   const denom = Math.max(experiment.duration_days, report.intervention.days);
   if (denom <= 0) return '—';
   return `${report.intervention.adheredDays}/${denom}`;
+}
+
+export interface ExperimentMacPhaseStats {
+  days: number;
+  avgDeepWorkMin: number | null;
+  avgLateNightMin: number | null;
+}
+
+export interface ExperimentMacComparison {
+  hasMacTelemetry: boolean;
+  baseline: ExperimentMacPhaseStats;
+  intervention: ExperimentMacPhaseStats;
+  deltaDeepWorkMin: number | null;
+  deltaLateNightMin: number | null;
+}
+
+function round1(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function datesInWindow(startDate: string, endDate: string, todayDate: string): string[] {
+  if (!startDate || !endDate || startDate > endDate) return [];
+  const cappedEnd = endDate < todayDate ? endDate : todayDate;
+  if (startDate > cappedEnd) return [];
+  const dates: string[] = [];
+  let cursor = startDate;
+  while (cursor <= cappedEnd) {
+    dates.push(cursor);
+    cursor = shiftDayDate(cursor, 1);
+  }
+  return dates;
+}
+
+function macPhaseStats(dates: string[], byDate: Map<string, DesktopDayRollup>): ExperimentMacPhaseStats {
+  const days: DesktopDayRollup[] = [];
+  for (const date of dates) {
+    const rollup = byDate.get(date);
+    if (rollup != null && rollup.blockCount > 0) days.push(rollup);
+  }
+  if (days.length === 0) {
+    return { days: 0, avgDeepWorkMin: null, avgLateNightMin: null };
+  }
+  const deep = days.reduce((sum, day) => sum + day.deepWorkMin, 0) / days.length;
+  const late = days.reduce((sum, day) => sum + day.lateNightScreenMin, 0) / days.length;
+  return {
+    days: days.length,
+    avgDeepWorkMin: deep,
+    avgLateNightMin: late,
+  };
+}
+
+export function computeExperimentMacComparison(
+  experiment: Experiment,
+  experimentDays: ExperimentDay[],
+  desktopDays: DesktopDayRollup[],
+  todayDate: string,
+): ExperimentMacComparison {
+  const baselineStart = shiftDayDate(experiment.start_date, -experiment.baseline_days);
+  const baselineEnd = shiftDayDate(experiment.start_date, -1);
+  const end = interventionEnd(experiment);
+  const baselineDates = datesInWindow(baselineStart, baselineEnd, todayDate);
+  const interventionCalendarDays = datesInWindow(experiment.start_date, end, todayDate);
+
+  const adheredDateSet = new Set(
+    experimentDays
+      .filter(
+        (day) =>
+          day.experiment_id === experiment.id &&
+          day.adhered === true &&
+          day.day_date >= experiment.start_date &&
+          day.day_date <= end &&
+          day.day_date <= todayDate,
+      )
+      .map((day) => day.day_date),
+  );
+  const adheredDays = adheredDateSet.size;
+  const interventionSampleDays =
+    adheredDays >= 7
+      ? interventionCalendarDays.filter((day) => adheredDateSet.has(day))
+      : interventionCalendarDays;
+
+  const byDate = new Map<string, DesktopDayRollup>();
+  for (const day of desktopDays) {
+    if (!byDate.has(day.dayDate)) byDate.set(day.dayDate, day);
+  }
+
+  const baseline = macPhaseStats(baselineDates, byDate);
+  const intervention = macPhaseStats(interventionSampleDays, byDate);
+  const windowHasMac = [...baselineDates, ...interventionCalendarDays].some((date) => {
+    const rollup = byDate.get(date);
+    return rollup != null && rollup.blockCount > 0;
+  });
+
+  const bothPhasesReady = baseline.days >= MIN_PHASE_N && intervention.days >= MIN_PHASE_N;
+  const deltaDeepWorkMin =
+    bothPhasesReady && baseline.avgDeepWorkMin != null && intervention.avgDeepWorkMin != null
+      ? round1(intervention.avgDeepWorkMin - baseline.avgDeepWorkMin)
+      : null;
+  const deltaLateNightMin =
+    bothPhasesReady && baseline.avgLateNightMin != null && intervention.avgLateNightMin != null
+      ? round1(intervention.avgLateNightMin - baseline.avgLateNightMin)
+      : null;
+
+  return {
+    hasMacTelemetry: windowHasMac,
+    baseline,
+    intervention,
+    deltaDeepWorkMin,
+    deltaLateNightMin,
+  };
+}
+
+function macMetricCell(days: number, value: number | null): string {
+  if (days < MIN_PHASE_N || value == null) return '—';
+  return value.toFixed(1);
+}
+
+function MacComparisonRows({ comparison }: { comparison: ExperimentMacComparison }) {
+  if (!comparison.hasMacTelemetry) return null;
+  const rows = [
+    {
+      label: 'Mac deep work min',
+      baseline: macMetricCell(comparison.baseline.days, comparison.baseline.avgDeepWorkMin),
+      intervention: macMetricCell(comparison.intervention.days, comparison.intervention.avgDeepWorkMin),
+      delta: comparison.deltaDeepWorkMin != null ? signed(comparison.deltaDeepWorkMin, 1) : '—',
+    },
+    {
+      label: 'Late-night screen min',
+      baseline: macMetricCell(comparison.baseline.days, comparison.baseline.avgLateNightMin),
+      intervention: macMetricCell(comparison.intervention.days, comparison.intervention.avgLateNightMin),
+      delta: comparison.deltaLateNightMin != null ? signed(comparison.deltaLateNightMin, 1) : '—',
+    },
+  ];
+
+  return (
+    <div className="flex flex-col gap-1">
+      {rows.map((row) => (
+        <p key={row.label} className={`${METRIC} text-on-surface-variant`}>
+          {row.label} · Baseline {row.baseline} · Intervention {row.intervention} · Delta {row.delta}
+        </p>
+      ))}
+    </div>
+  );
 }
 
 interface FormState {
@@ -383,6 +527,12 @@ export function ExperimentsPanel() {
           <ul className="flex flex-col gap-3">
             {past.map((experiment) => {
               const report = computeExperimentReport(experiment, experimentDays, data);
+              const macComparison = computeExperimentMacComparison(
+                experiment,
+                experimentDays,
+                data.desktopActivity?.days ?? [],
+                data.todayDate,
+              );
               return (
                 <li key={experiment.id} className={`${PANEL} flex flex-col gap-2 p-5`}>
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -414,6 +564,7 @@ export function ExperimentsPanel() {
                     {' · '}
                     Focus {report.deltas.focusMin != null ? signed(report.deltas.focusMin, 0, 'm') : '—'}
                   </p>
+                  <MacComparisonRows comparison={macComparison} />
                   <p className="font-body text-[12px] leading-4 text-on-surface-muted">
                     Personal log, not causal proof.
                   </p>
@@ -451,6 +602,12 @@ function ActiveExperimentCard({
 }) {
   const uid = useId();
   const report = computeExperimentReport(experiment, experimentDays, data);
+  const macComparison = computeExperimentMacComparison(
+    experiment,
+    experimentDays,
+    data.desktopActivity?.days ?? [],
+    data.todayDate,
+  );
   const log = todayLog(experimentDays, experiment.id, data.todayDate);
   const canLogToday = inIntervention(experiment, data.todayDate);
   const [completeOpen, setCompleteOpen] = useState(false);
@@ -767,6 +924,8 @@ function ActiveExperimentCard({
           </tbody>
         </table>
       </div>
+
+      <MacComparisonRows comparison={macComparison} />
 
       {completeOpen ? (
         <div className={`${INNER} flex flex-col gap-3 p-4`}>

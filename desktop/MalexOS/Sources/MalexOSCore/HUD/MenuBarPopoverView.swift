@@ -96,6 +96,8 @@ struct MenuBarPopoverView: View {
                     .foregroundStyle(muted)
             }
 
+            recoverySparkline
+
             HStack(spacing: 10) {
                 metric(label: "HRV", value: formatHRV(vitals?.hrvMs))
                 metric(label: "RHR", value: formatRHR(vitals?.rhrBpm))
@@ -128,6 +130,42 @@ struct MenuBarPopoverView: View {
                 .stroke(hairline, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var recoverySparkline: some View {
+        let dots = HUDTitleFormatter.sparklineDots(from: model.status?.recentRecoveries)
+        return HStack(spacing: 6) {
+            ForEach(Array(dots.enumerated()), id: \.offset) { _, recovery in
+                Circle()
+                    .fill(Color(nsColor: HUDTitleFormatter.color(
+                        hex: HUDTitleFormatter.dotHex(zone: recovery.zone, score: recovery.score)
+                    )))
+                    .frame(width: 7, height: 7)
+                    .help(sparklineTooltip(recovery))
+            }
+        }
+        .accessibilityLabel("7-day WHOOP recovery")
+    }
+
+    private func sparklineTooltip(_ recovery: RecentRecovery) -> String {
+        guard let score = recovery.score else { return "No score" }
+        let day = sparklineDayLabel(recovery.dayDate)
+        return "\(day) · \(HUDTitleFormatter.recoveryText(score))"
+    }
+
+    private func sparklineDayLabel(_ dayDate: String) -> String {
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.timeZone = TimeZone(secondsFromGMT: 0)
+        parser.dateFormat = "yyyy-MM-dd"
+        guard let date = parser.date(from: dayDate) else {
+            return dayDate.isEmpty ? "No score" : dayDate
+        }
+        let display = DateFormatter()
+        display.locale = Locale(identifier: "en_US_POSIX")
+        display.timeZone = TimeZone(secondsFromGMT: 0)
+        display.dateFormat = "MMM d"
+        return display.string(from: date)
     }
 
     private var syncedAgoLabel: String {

@@ -10,9 +10,10 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { ConsistencyHeatmap } from '@/components/charts/ConsistencyHeatmap';
+import { DayTelemetryDrawer } from '@/components/charts/DayTelemetryDrawer';
 import { MacFocusPhysiologyCard } from '@/components/charts/MacFocusPhysiologyCard';
 import { useOS } from '@/components/OSProvider';
 import {
@@ -21,6 +22,14 @@ import {
   isSubstantiveWhoopDay,
   shiftDayDate,
 } from '@/lib/analytics/insights';
+import {
+  computeHrvTrendBand,
+  computeStrainAcwr,
+  type HrvTrendBandLabel,
+  type HrvTrendBandSummary,
+  type StrainAcwrBand,
+  type StrainAcwrSummary,
+} from '@/lib/analytics/physiology';
 import {
   formatBottleCount,
   formatBottlesLabel,
@@ -461,6 +470,20 @@ function CalendarChart({
     if (event.key === 'End') {
       event.preventDefault();
       moveSelection(count - 1);
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      const day = days[current];
+      if (day && day.date !== selection.date) selection.select(day.date);
+      const focusHeading = () => {
+        document.getElementById('charts-day-telemetry-heading')?.focus();
+      };
+      if (day && day.date !== selection.date) {
+        requestAnimationFrame(focusHeading);
+      } else {
+        focusHeading();
+      }
     }
   };
 
@@ -779,25 +802,15 @@ function ChartsContent({
     syncedDates[syncedDates.length - 1] ?? navigableDates[navigableDates.length - 1] ?? todayDate;
   const selectedDate = chosenDate ?? initialDate ?? defaultDate;
   const selectedIndex = days.findIndex((d) => d.date === selectedDate);
-  const selectedDay: CalendarDay =
-    selectedIndex >= 0
-      ? days[selectedIndex]
-      : {
-          date: selectedDate,
-          metric:
-            allHistoryMetrics.find(
-              (metric) => metric.day_date === selectedDate && isSubstantiveWhoopDay(metric),
-            ) ?? null,
-        };
   const selection: DaySelection = { date: selectedDate, index: selectedIndex, select: setChosenDate };
 
   return (
     <div className="mt-6 flex flex-col gap-6">
       <VitalsStrip data={data} />
+      <SportsScienceBandStrip data={data} />
       {insights.calibration.isBaselineReady ? null : <CalibrationBar calibration={insights.calibration} />}
-      <SelectedDayBar
+      <DayTelemetryDrawer
         data={data}
-        day={selectedDay}
         selectedDate={selectedDate}
         syncedDates={navigableDates}
         onSelect={setChosenDate}
@@ -939,111 +952,72 @@ function CalibrationBar({ calibration }: { calibration: CalibrationProgress }) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Shared selected-day readout                                         */
+/* Sports-science band strip                                           */
 /* ------------------------------------------------------------------ */
 
-function Readout({ label, value, tone = 'text-on-surface' }: { label: string; value: string; tone?: string }) {
-  return (
-    <div className="flex shrink-0 items-baseline gap-1.5">
-      <dt className="text-on-surface-muted">{label}</dt>
-      <dd className={tone}>{value}</dd>
-    </div>
-  );
+function hrvBandWord(band: HrvTrendBandLabel): string {
+  if (band === 'adapting') return 'Adapting';
+  if (band === 'fatiguing') return 'Fatiguing';
+  return 'Stable';
 }
 
-function SelectedDayBar({
-  data,
-  day,
-  selectedDate,
-  syncedDates,
-  onSelect,
-}: {
-  data: OSPayload;
-  day: CalendarDay;
-  selectedDate: string;
-  syncedDates: string[];
-  onSelect: (date: string) => void;
-}) {
-  const m = day.metric;
-  const recovery = num(m?.recovery_score);
-  const hrv = num(m?.hrv_rmssd_milli);
-  const rhr = num(m?.resting_heart_rate);
-  const sleep = num(m?.sleep_duration_min);
-  const strain = num(m?.strain);
-  const steps = num(m?.step_count);
-  const napMin = num(m?.nap_total_min);
-  const { byDay, goalBottles, bottleSizeMl } = data.hydration;
-  const waterMl = byDay[selectedDate] ?? 0;
-  const showWater = waterMl > 0 || selectedDate === data.todayDate;
+function acwrBandWord(band: StrainAcwrBand): string {
+  if (band === 'building') return 'Building';
+  if (band === 'overreaching') return 'Overreaching';
+  if (band === 'detraining') return 'Detraining';
+  return 'Watch';
+}
 
-  const prevDate = [...syncedDates].reverse().find((d) => d < selectedDate) ?? null;
-  const nextDate = syncedDates.find((d) => d > selectedDate) ?? null;
-  const stepClass =
-    `inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-outline-subtle text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:cursor-not-allowed disabled:opacity-35 ${FOCUS}`;
+function formatHrvBandChip(summary: HrvTrendBandSummary): string {
+  if (summary.state === 'locked' || summary.band == null) {
+    return summary.label;
+  }
+  if (
+    summary.rolling7dMs == null ||
+    summary.baseline30dMs == null ||
+    summary.swcMs == null
+  ) {
+    return summary.state === 'provisional' ? `${summary.label} · Early` : summary.label;
+  }
+  const chip = `HRV 7d ${fmt(summary.rolling7dMs, 0)} · 30d ${fmt(summary.baseline30dMs, 1)} · SWC ±${fmt(summary.swcMs, 1)} · ${hrvBandWord(summary.band)} · n=${summary.sampleDays7d}/${summary.sampleDays30d}`;
+  return summary.state === 'provisional' ? `${chip} · Early` : chip;
+}
+
+function formatAcwrChip(summary: StrainAcwrSummary): string {
+  if (summary.state === 'locked' || summary.band == null || summary.ratio == null) {
+    return summary.label;
+  }
+  const chip = `ACWR ${summary.ratio.toFixed(2)} · ${acwrBandWord(summary.band)} · 7d ${fmt(summary.avg7d, 1)} / 28d ${fmt(summary.avg28d, 1)}`;
+  return summary.state === 'provisional' ? `${chip} · Early` : chip;
+}
+
+function SportsScienceBandStrip({ data }: { data: OSPayload }) {
+  const hrvBand = useMemo(
+    () => computeHrvTrendBand(data.allHistoryMetrics, data.todayDate),
+    [data.allHistoryMetrics, data.todayDate],
+  );
+  const acwr = useMemo(
+    () => computeStrainAcwr(data.allHistoryMetrics, data.todayDate),
+    [data.allHistoryMetrics, data.todayDate],
+  );
 
   return (
     <section
-      aria-label="Selected day"
-      className="flex flex-col gap-3 rounded-2xl border border-outline-subtle bg-surface px-4 py-3"
+      aria-label="Sports-science bands"
+      className={`${PANEL} flex flex-wrap items-center gap-2 px-4 py-3`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => prevDate && onSelect(prevDate)}
-            disabled={!prevDate}
-            aria-label="Previous synced day"
-            className={stepClass}
-          >
-            <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-          </button>
-          <time
-            dateTime={selectedDate}
-            className="min-w-0 text-center font-body text-[14px] font-medium text-on-surface sm:min-w-[8.5rem]"
-          >
-            {formatDateLong(selectedDate)}
-          </time>
-          <button
-            type="button"
-            onClick={() => nextDate && onSelect(nextDate)}
-            disabled={!nextDate}
-            aria-label="Next synced day"
-            className={stepClass}
-          >
-            <ChevronRight className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
-        <Link href={`/journal?date=${selectedDate}`} className={`${TEXT_LINK} min-h-11`}>
-          Open in Journal →
-        </Link>
-      </div>
-
-      <dl className={`${METRIC_SM} flex min-w-0 flex-wrap items-baseline gap-x-4 gap-y-2`}>
-        {m == null ? <Readout label="WHOOP" value="Not synced" tone="text-on-surface-muted" /> : null}
-        {m != null && recovery == null && hrv == null && rhr == null && sleep == null && strain == null ? (
-          <Readout label="WHOOP" value="Pending score" tone="text-on-surface-muted" />
-        ) : null}
-        {recovery != null ? (
-          <Readout label="Rec" value={fmt(recovery, 0, '%')} tone={getRecoveryColorClass(recovery)} />
-        ) : null}
-        {hrv != null ? <Readout label="HRV" value={fmt(hrv, 0, ' ms')} /> : null}
-        {rhr != null ? <Readout label="RHR" value={fmt(rhr, 0, ' bpm')} tone="text-on-surface-variant" /> : null}
-        {sleep != null ? <Readout label="Sleep" value={formatMinutes(sleep)} tone="text-sleep-indigo" /> : null}
-        {napMin != null && napMin > 0 ? (
-          <Readout label="Nap" value={`+${Math.round(napMin)}m`} tone="text-on-surface-variant" />
-        ) : null}
-        {strain != null ? <Readout label="Strain" value={fmt(strain, 1)} tone="text-on-surface-variant" /> : null}
-        {steps != null && steps > 0 ? (
-          <Readout label="Steps" value={`${Math.round(steps).toLocaleString()} steps`} />
-        ) : null}
-        {showWater ? (
-          <Readout
-            label="Water"
-            value={formatBottlesLabel(waterMl, goalBottles, bottleSizeMl)}
-            tone="text-water-cyan"
-          />
-        ) : null}
-      </dl>
+      <span
+        className={`${CHIP} ${hrvBand.state === 'locked' ? 'text-on-surface-muted' : 'text-on-surface-variant'}`}
+        title={hrvBand.label}
+      >
+        {formatHrvBandChip(hrvBand)}
+      </span>
+      <span
+        className={`${CHIP} ${acwr.state === 'locked' ? 'text-on-surface-muted' : 'text-on-surface-variant'}`}
+        title={acwr.label}
+      >
+        {formatAcwrChip(acwr)}
+      </span>
     </section>
   );
 }

@@ -10,6 +10,12 @@ import {
   shiftDayDate,
 } from '@/lib/analytics/insights';
 import {
+  appendWeeklyDigestToNotes,
+  compileWeeklyDigest,
+  formatWeeklyDigestMarkdown,
+  type WeeklyDigest,
+} from '@/lib/analytics/weekly-digest';
+import {
   formatDateInTimeZone,
   formatDateShort,
   formatMinutes,
@@ -297,6 +303,109 @@ function MetricCell({
   );
 }
 
+function formatHourClock(hour: number): string {
+  return `${String(hour).padStart(2, '0')}:00`;
+}
+
+function TelemetryDigestStrip({
+  digest,
+  onInsert,
+}: {
+  digest: WeeklyDigest;
+  onInsert: () => void;
+}) {
+  const showMac = digest.macDays > 0;
+  const cells: Array<{ key: string; label: string; value: string; detail?: string }> = [];
+
+  if (digest.hrvDays > 0 && digest.avgHrvMs != null) {
+    cells.push({
+      key: 'hrv',
+      label: 'HRV',
+      value: `${digest.avgHrvMs.toFixed(1)} ms`,
+      detail: `n=${digest.hrvDays}`,
+    });
+  }
+  if (showMac && digest.avgDeepWorkMin != null) {
+    cells.push({
+      key: 'deep',
+      label: 'Mac deep work',
+      value: formatMinutes(digest.avgDeepWorkMin),
+      detail: `n=${digest.macDays}`,
+    });
+  }
+  if (showMac && digest.avgLateNightMin != null) {
+    cells.push({
+      key: 'late',
+      label: 'Mac late night',
+      value: formatMinutes(digest.avgLateNightMin),
+      detail: `n=${digest.macDays}`,
+    });
+  }
+  if (showMac && digest.peakHour != null) {
+    cells.push({
+      key: 'peak',
+      label: 'Peak hour',
+      value: formatHourClock(digest.peakHour),
+    });
+  }
+  if (digest.gymSessions > 0) {
+    cells.push({
+      key: 'volume',
+      label: 'Gym volume',
+      value: `${digest.gymVolumeLb.toFixed(1)} lb`,
+      detail: `${digest.gymSessions} session${digest.gymSessions === 1 ? '' : 's'}`,
+    });
+  }
+  if (digest.prCount > 0) {
+    cells.push({
+      key: 'prs',
+      label: 'PRs',
+      value: String(digest.prCount),
+      detail: digest.prNames.length > 0 ? digest.prNames.join(', ') : undefined,
+    });
+  }
+  if (digest.habitEligible > 0 && digest.habitRate != null) {
+    cells.push({
+      key: 'habits',
+      label: 'Habit adherence',
+      value: `${Math.round(digest.habitRate * 100)}%`,
+      detail: `${digest.habitCompleted}/${digest.habitEligible}`,
+    });
+  }
+
+  return (
+    <div className="mt-5 border-t border-outline-subtle pt-4">
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+        <p className={LABEL}>7-day telemetry digest</p>
+        <p className={DETAIL}>
+          {digest.weekStart} → {digest.windowEnd}
+        </p>
+      </div>
+      {cells.length > 0 ? (
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-4 sm:grid-cols-4">
+          {cells.map((cell) => (
+            <MetricCell
+              key={cell.key}
+              label={cell.label}
+              value={cell.value}
+              detail={cell.detail}
+            />
+          ))}
+        </dl>
+      ) : (
+        <p className="font-body text-[13px] leading-6 text-on-surface-muted">
+          No scored telemetry in this window yet.
+        </p>
+      )}
+      <div className="mt-4">
+        <button type="button" onClick={onInsert} className={QUIET_BUTTON}>
+          Insert 7-day telemetry summary
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function MetricsGrid({ metrics }: { metrics: WeeklyReviewMetrics }) {
   const recovery = metrics.avgRecovery;
   const sleep = metrics.avgSleepMin;
@@ -474,6 +583,25 @@ function ReviewForm({
 }) {
   const uid = useId();
   const liveMetrics = useMemo(() => compileLiveMetrics(data, weekStart), [data, weekStart]);
+  const digest = useMemo(
+    () =>
+      compileWeeklyDigest({
+        weekStart,
+        todayDate: data.todayDate,
+        timezone: data.timezone,
+        allMetrics: data.allHistoryMetrics,
+        desktopDays: data.desktopActivity?.days ?? [],
+        desktopBlocks: data.desktopActivity?.blocks ?? [],
+        whoopWorkouts: data.whoopWorkouts,
+        workoutSessions: data.workoutSessions,
+        personalRecords: data.personalRecords,
+        habits: data.habits,
+        habitLogs: data.habitLogs,
+        travelFrom: data.profile.travel_from,
+        travelUntil: data.profile.travel_until,
+      }),
+    [data, weekStart],
+  );
   const [useLiveMetrics, setUseLiveMetrics] = useState(!savedReview);
   const [biggestWin, setBiggestWin] = useState(savedReview?.biggest_win ?? '');
   const [friction, setFriction] = useState(savedReview?.friction ?? '');
@@ -527,6 +655,15 @@ function ReviewForm({
           )}
         </div>
         <MetricsGrid metrics={activeMetrics} />
+        <TelemetryDigestStrip
+          digest={digest}
+          onInsert={() => {
+            setBiggestWin((current) =>
+              appendWeeklyDigestToNotes(current, formatWeeklyDigestMarkdown(digest)),
+            );
+            if (saveError) setSaveError(null);
+          }}
+        />
       </section>
 
       <section className="flex flex-col gap-4 rounded-2xl border border-outline-subtle bg-surface p-5 sm:p-6">

@@ -9,16 +9,19 @@ public final class ScreenOCRService: ScreenOCRControlling {
     private let api: DesktopAPIClienting
     private let permissions: PermissionChecking
     private let onSaved: (OCRDestination, String) -> Void
+    private let onToast: (String) -> Void
     private var inFlight = false
 
     public init(
         api: DesktopAPIClienting,
         permissions: PermissionChecking,
-        onSaved: @escaping (OCRDestination, String) -> Void = { _, _ in }
+        onSaved: @escaping (OCRDestination, String) -> Void = { _, _ in },
+        onToast: @escaping (String) -> Void = { _ in }
     ) {
         self.api = api
         self.permissions = permissions
         self.onSaved = onSaved
+        self.onToast = onToast
     }
 
     public func captureAndOCR(destination: OCRDestination) {
@@ -89,6 +92,7 @@ public final class ScreenOCRService: ScreenOCRControlling {
                     title: "MalexOS",
                     body: "Saved OCR snap from \(sourceApp) to Vault"
                 )
+                onToast(HUDToastCopy.ocrSaved(destination: .vault))
             case .journal:
                 guard let bullet = OCRTextSanitizer.journalBullet(from: sanitized) else { return }
                 let response = try await api.postQuickAction(
@@ -106,6 +110,7 @@ public final class ScreenOCRService: ScreenOCRControlling {
                     title: "MalexOS",
                     body: "Saved OCR snap from \(sourceApp) to Journal"
                 )
+                onToast(HUDToastCopy.ocrSaved(destination: .journal))
             }
             onSaved(destination, savedText)
         } catch {

@@ -21,6 +21,7 @@ import {
   getRecoveryStatusLabel,
   splitInlineTags,
 } from '@/lib/format';
+import { computeHrvTrendBand } from '@/lib/analytics/physiology';
 import type { DailyEntry, OSPayload, PersonalInsights, QuickNoteItem } from '@/types/os';
 
 const GRID_CLASS = 'grid grid-cols-1 lg:grid-cols-12 gap-6 items-start pt-2';
@@ -319,6 +320,15 @@ function RecoveryCard({ data, insights }: { data: OSPayload; insights: PersonalI
     hrv != null
       ? formatBaselineDelta(insights.baselines.hrv.delta, 'ms')
       : null;
+  const hrvBand = useMemo(
+    () => computeHrvTrendBand(data.allHistoryMetrics, data.todayDate),
+    [data.allHistoryMetrics, data.todayDate],
+  );
+  const showHrvBandPill = hrvBand.state !== 'locked' && hrvBand.band != null;
+  const hrvBandPillLabel =
+    hrvBand.band != null
+      ? `HRV ${hrvBand.band}${hrvBand.state === 'provisional' ? ' · early' : ''}`
+      : null;
   const rhrDelta =
     insights != null &&
     insights.baselines.rhr.state !== 'locked' &&
@@ -420,7 +430,7 @@ function RecoveryCard({ data, insights }: { data: OSPayload; insights: PersonalI
         </div>
       ) : null}
 
-      {hrv != null || rhr != null ? (
+      {hrv != null || rhr != null || showHrvBandPill ? (
         <dl className="grid grid-cols-2 gap-3 pt-0.5">
           <div className="flex flex-col gap-0.5">
             <dt className="font-body text-[12px] text-on-surface-muted">HRV</dt>
@@ -432,6 +442,15 @@ function RecoveryCard({ data, insights }: { data: OSPayload; insights: PersonalI
                 <span title="vs your 30-day rolling HRV baseline" className={DELTA_CLASS}>
                   {hrvDelta}
                 </span>
+              ) : null}
+              {showHrvBandPill && hrvBandPillLabel ? (
+                <Link
+                  href="/charts"
+                  title={hrvBand.label}
+                  className={`${CHIP_CLASS} ${FOCUS_CLASS} transition-colors duration-100 hover:text-on-surface`}
+                >
+                  {hrvBandPillLabel}
+                </Link>
               ) : null}
             </dd>
           </div>

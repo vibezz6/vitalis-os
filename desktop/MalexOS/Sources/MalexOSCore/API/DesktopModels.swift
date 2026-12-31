@@ -248,8 +248,9 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
     public let todayMac: TodayMacRollup?
     public let circadian: CircadianInfo
     public let wakeBriefing: WakeBriefingInfo
+    public let recentRecoveries: [RecentRecovery]?
 
-    public init(ok: Bool, serverTime: String, todayDate: String, timezone: String, displayName: String, desktop: DesktopInfo, whoop: WhoopInfo, vitals: VitalsInfo, hydration: HydrationInfo, focus: FocusInfo, tasks: TasksInfo, habits: HabitsInfo, todayMac: TodayMacRollup? = nil, circadian: CircadianInfo, wakeBriefing: WakeBriefingInfo) {
+    public init(ok: Bool, serverTime: String, todayDate: String, timezone: String, displayName: String, desktop: DesktopInfo, whoop: WhoopInfo, vitals: VitalsInfo, hydration: HydrationInfo, focus: FocusInfo, tasks: TasksInfo, habits: HabitsInfo, todayMac: TodayMacRollup? = nil, circadian: CircadianInfo, wakeBriefing: WakeBriefingInfo, recentRecoveries: [RecentRecovery]? = nil) {
         self.ok = ok
         self.serverTime = serverTime
         self.todayDate = todayDate
@@ -265,6 +266,7 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         self.todayMac = todayMac
         self.circadian = circadian
         self.wakeBriefing = wakeBriefing
+        self.recentRecoveries = recentRecoveries
     }
 }
 
@@ -494,4 +496,88 @@ public struct DesktopDiagnosticsSnapshot: Equatable, Sendable {
         self.lastPolledAt = lastPolledAt
         self.currentSample = currentSample
     }
+}
+
+public struct RecentRecovery: Codable, Equatable, Sendable {
+    public let dayDate: String
+    public let score: Double?
+    public let zone: RecoveryZone
+
+    public init(dayDate: String, score: Double?, zone: RecoveryZone) {
+        self.dayDate = dayDate
+        self.score = score
+        self.zone = zone
+    }
+}
+
+public enum MenuBarStyle: String, Codable, CaseIterable, Sendable {
+    case full
+    case compact
+    case minimal
+}
+
+public enum HotKeySlot: String, Codable, CaseIterable, Sendable {
+    case spotlight
+    case ocr
+    case bottle
+    case focus
+}
+
+public struct HotKeyEnablement: Equatable, Sendable {
+    public var masterEnabled: Bool
+    public var spotlight: Bool
+    public var ocr: Bool
+    public var bottle: Bool
+    public var focus: Bool
+
+    public static let allEnabled = HotKeyEnablement(
+        masterEnabled: true,
+        spotlight: true,
+        ocr: true,
+        bottle: true,
+        focus: true
+    )
+
+    public init(masterEnabled: Bool, spotlight: Bool, ocr: Bool, bottle: Bool, focus: Bool) {
+        self.masterEnabled = masterEnabled
+        self.spotlight = spotlight
+        self.ocr = ocr
+        self.bottle = bottle
+        self.focus = focus
+    }
+
+    public func isEnabled(_ slot: HotKeySlot) -> Bool {
+        guard masterEnabled else { return false }
+        switch slot {
+        case .spotlight: return spotlight
+        case .ocr: return ocr
+        case .bottle: return bottle
+        case .focus: return focus
+        }
+    }
+}
+
+public struct PresentationSnapshot: Equatable, Sendable {
+    public let isFullscreen: Bool
+    public let isScreenSharing: Bool
+    public let isCall: Bool
+    public let isScreenLocked: Bool
+
+    public var shouldSuppressInterruptions: Bool {
+        isFullscreen || isScreenSharing || isCall || isScreenLocked
+    }
+
+    public init(isFullscreen: Bool, isScreenSharing: Bool, isCall: Bool, isScreenLocked: Bool) {
+        self.isFullscreen = isFullscreen
+        self.isScreenSharing = isScreenSharing
+        self.isCall = isCall
+        self.isScreenLocked = isScreenLocked
+    }
+
+    public static let clear = PresentationSnapshot(
+        isFullscreen: false,
+        isScreenSharing: false,
+        isCall: false,
+        isScreenLocked: false
+    )
 }

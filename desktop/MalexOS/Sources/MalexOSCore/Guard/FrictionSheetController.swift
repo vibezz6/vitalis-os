@@ -5,12 +5,20 @@ import SwiftUI
 public final class FrictionSheetController {
     private let onReturnToMalexOS: () -> Void
     private var panel: NSPanel?
+    public var isSuppressed: Bool = false {
+        didSet {
+            if isSuppressed {
+                dismiss()
+            }
+        }
+    }
 
     public init(onReturnToMalexOS: @escaping () -> Void = {}) {
         self.onReturnToMalexOS = onReturnToMalexOS
     }
 
     public func present(appName: String) {
+        guard !isSuppressed else { return }
         dismiss()
 
         let panel = NSPanel(

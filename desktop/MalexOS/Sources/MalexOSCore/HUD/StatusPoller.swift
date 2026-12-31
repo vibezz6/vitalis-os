@@ -13,6 +13,7 @@ public final class StatusPoller {
     private var pollTask: Task<Void, Never>?
     private var isRunning = false
     private var isPolling = false
+    private var generation: UInt64 = 0
 
     public init(
         api: DesktopAPIClienting,
@@ -48,12 +49,14 @@ public final class StatusPoller {
         guard !isPolling else { return }
 
         isPolling = true
+        generation &+= 1
+        let requestGeneration = generation
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let status = try await self.api.fetchStatus()
-                guard !Task.isCancelled else {
+                guard !Task.isCancelled, self.generation == requestGeneration else {
                     self.isPolling = false
                     return
                 }
@@ -64,7 +67,7 @@ public final class StatusPoller {
                 self.isPolling = false
             } catch {
                 self.isPolling = false
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.generation == requestGeneration else { return }
                 self.onOffline(error.localizedDescription)
             }
         }
@@ -74,6 +77,7 @@ public final class StatusPoller {
     /// stays current without waiting for the next 30s poll.
     /// Callers (AppDelegate) fan the same payload out to HUD, hologram, and circadian guard.
     public func applyExternalStatus(_ status: DesktopStatus) {
+        generation &+= 1
         latestStatus = status
     }
 

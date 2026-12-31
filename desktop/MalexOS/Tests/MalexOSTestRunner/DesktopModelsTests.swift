@@ -199,6 +199,186 @@ enum DesktopModelsTests {
             try t.expectEqual(status.todayMac?.contextSwitches, 22)
         }
 
+        t.test("DesktopStatus decodes recentRecoveries with mixed scores and null") {
+            let json = """
+            {
+              "ok": true,
+              "serverTime": "2026-12-31T18:00:00.000Z",
+              "todayDate": "2026-12-31",
+              "timezone": "America/New_York",
+              "displayName": "Alex",
+              "desktop": {
+                "connected": true,
+                "deviceId": "11111111-1111-4111-8111-111111111111",
+                "label": "MacBook",
+                "lastSeenAt": "2026-12-31T17:59:00.000Z",
+                "activeDeviceCount": 1,
+                "trackingPaused": false,
+                "presence": "active"
+              },
+              "whoop": {
+                "connected": true,
+                "isStale": false,
+                "lastSyncedAt": "2026-12-31T12:00:00.000Z",
+                "lastSyncErrorCode": null
+              },
+              "vitals": {
+                "dayDate": "2026-12-31",
+                "recoveryScore": 84,
+                "recoveryZone": "green",
+                "hrvMs": 62.5,
+                "rhrBpm": 51,
+                "sleepMin": 431,
+                "sleepNeedMin": 480,
+                "sleepDebtMin": 22,
+                "deepMin": 88,
+                "sleepStart": "2026-12-30T04:10:00.000Z",
+                "sleepEnd": "2026-12-30T11:21:00.000Z",
+                "strain": 8.4,
+                "illnessActive": false,
+                "isHistorical": false
+              },
+              "hydration": {
+                "todayMl": 1750,
+                "goalMl": 3500,
+                "bottleSizeMl": 500,
+                "todayBottles": 3.5,
+                "goalBottles": 7
+              },
+              "focus": {
+                "active": null,
+                "elapsedSec": 0,
+                "displayClock": null
+              },
+              "tasks": {
+                "openMitCount": 0,
+                "openMitTitles": [],
+                "mitPlanned": 0,
+                "mitCompleted": 0
+              },
+              "habits": {
+                "remaining": 0,
+                "items": []
+              },
+              "todayMac": null,
+              "circadian": {
+                "localHour": 13,
+                "isLateNight": false,
+                "sleepNeedMin": 480,
+                "suggestedWindDownAt": "2026-12-31T02:30:00.000Z",
+                "lateNightScreenMin": 0,
+                "guard": "unknown"
+              },
+              "wakeBriefing": {
+                "ready": true,
+                "firstMorningSyncNeeded": false
+              },
+              "recentRecoveries": [
+                { "dayDate": "2026-12-25", "score": 71, "zone": "green" },
+                { "dayDate": "2026-12-26", "score": 52, "zone": "amber" },
+                { "dayDate": "2026-12-27", "score": 28, "zone": "red" },
+                { "dayDate": "2026-12-28", "score": null, "zone": "unknown" },
+                { "dayDate": "2026-12-29", "score": 66, "zone": "amber" },
+                { "dayDate": "2026-12-30", "score": 80, "zone": "green" },
+                { "dayDate": "2026-12-31", "score": 84, "zone": "green" }
+              ]
+            }
+            """.data(using: .utf8)!
+
+            let status = try JSONDecoder().decode(DesktopStatus.self, from: json)
+            try t.expect(status.recentRecoveries != nil, "recentRecoveries should decode when present")
+            try t.expectEqual(status.recentRecoveries?.count, 7)
+            try t.expectEqual(status.recentRecoveries?[0].dayDate, "2026-12-25")
+            try t.expectEqual(status.recentRecoveries?[0].score, 71)
+            try t.expectEqual(status.recentRecoveries?[0].zone, .green)
+            try t.expectEqual(status.recentRecoveries?[1].zone, .amber)
+            try t.expectEqual(status.recentRecoveries?[2].zone, .red)
+            try t.expect(status.recentRecoveries?[3].score == nil, "null score should stay nil")
+            try t.expectEqual(status.recentRecoveries?[3].zone, .unknown)
+            try t.expectEqual(status.recentRecoveries?[6].score, 84)
+        }
+
+        t.test("DesktopStatus decoding payload omitting recentRecoveries yields nil") {
+            let json = """
+            {
+              "ok": true,
+              "serverTime": "2026-12-31T18:00:00.000Z",
+              "todayDate": "2026-12-31",
+              "timezone": "America/New_York",
+              "displayName": "Alex",
+              "desktop": {
+                "connected": true,
+                "deviceId": "11111111-1111-4111-8111-111111111111",
+                "label": "MacBook",
+                "lastSeenAt": "2026-12-31T17:59:00.000Z",
+                "activeDeviceCount": 1,
+                "trackingPaused": false,
+                "presence": "active"
+              },
+              "whoop": {
+                "connected": true,
+                "isStale": false,
+                "lastSyncedAt": "2026-12-31T12:00:00.000Z",
+                "lastSyncErrorCode": null
+              },
+              "vitals": {
+                "dayDate": "2026-12-31",
+                "recoveryScore": 84,
+                "recoveryZone": "green",
+                "hrvMs": 62.5,
+                "rhrBpm": 51,
+                "sleepMin": 431,
+                "sleepNeedMin": 480,
+                "sleepDebtMin": 22,
+                "deepMin": 88,
+                "sleepStart": null,
+                "sleepEnd": null,
+                "strain": 8.4,
+                "illnessActive": false,
+                "isHistorical": false
+              },
+              "hydration": {
+                "todayMl": 750,
+                "goalMl": 3000,
+                "bottleSizeMl": 750,
+                "todayBottles": 1,
+                "goalBottles": 4
+              },
+              "focus": {
+                "active": null,
+                "elapsedSec": 0,
+                "displayClock": null
+              },
+              "tasks": {
+                "openMitCount": 0,
+                "openMitTitles": [],
+                "mitPlanned": 0,
+                "mitCompleted": 0
+              },
+              "habits": {
+                "remaining": 0,
+                "items": []
+              },
+              "todayMac": null,
+              "circadian": {
+                "localHour": 13,
+                "isLateNight": false,
+                "sleepNeedMin": 480,
+                "suggestedWindDownAt": null,
+                "lateNightScreenMin": 0,
+                "guard": "unknown"
+              },
+              "wakeBriefing": {
+                "ready": true,
+                "firstMorningSyncNeeded": false
+              }
+            }
+            """.data(using: .utf8)!
+
+            let status = try JSONDecoder().decode(DesktopStatus.self, from: json)
+            try t.expect(status.recentRecoveries == nil, "omitted recentRecoveries should stay nil")
+        }
+
         t.test("QuickActionRequest encodes habitId and focusRating") {
             let habit = QuickActionRequest(
                 action: "toggle_habit",

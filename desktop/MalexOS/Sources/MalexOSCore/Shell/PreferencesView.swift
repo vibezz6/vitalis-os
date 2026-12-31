@@ -36,6 +36,7 @@ public final class PreferencesViewModel: ObservableObject {
 
 private enum PreferencesTab: String, CaseIterable, Identifiable {
     case general = "General"
+    case shortcuts = "Shortcuts"
     case categoryRules = "Category Rules"
     case diagnostics = "Diagnostics"
 
@@ -58,10 +59,13 @@ public struct PreferencesView: View {
     var onSyncWhoopNow: () -> Void
     var onTestNotification: () -> Void
     var onRefreshDiagnostics: () -> Void
+    var onMenuBarStyleChanged: () -> Void
+    var onHotKeysChanged: () -> [String]
 
     @State private var selectedTab: PreferencesTab = .general
     @State private var rulePattern: String = ""
     @State private var ruleCategory: DesktopActivityCategory = .deepWork
+    @State private var hotKeyWarnings: [String] = []
 
     private let ruleCategories: [DesktopActivityCategory] = [
         .deepWork, .shallow, .comms, .distraction, .private
@@ -81,7 +85,9 @@ public struct PreferencesView: View {
         onFlushQueue: @escaping () -> Void = {},
         onSyncWhoopNow: @escaping () -> Void = {},
         onTestNotification: @escaping () -> Void = {},
-        onRefreshDiagnostics: @escaping () -> Void = {}
+        onRefreshDiagnostics: @escaping () -> Void = {},
+        onMenuBarStyleChanged: @escaping () -> Void = {},
+        onHotKeysChanged: @escaping () -> [String] = { [] }
     ) {
         self.config = config
         self.model = model
@@ -97,6 +103,8 @@ public struct PreferencesView: View {
         self.onSyncWhoopNow = onSyncWhoopNow
         self.onTestNotification = onTestNotification
         self.onRefreshDiagnostics = onRefreshDiagnostics
+        self.onMenuBarStyleChanged = onMenuBarStyleChanged
+        self.onHotKeysChanged = onHotKeysChanged
     }
 
     public var body: some View {
@@ -115,6 +123,8 @@ public struct PreferencesView: View {
                     switch selectedTab {
                     case .general:
                         generalTab
+                    case .shortcuts:
+                        shortcutsTab
                     case .categoryRules:
                         categoryRulesTab
                     case .diagnostics:
@@ -125,7 +135,7 @@ public struct PreferencesView: View {
             }
         }
         .padding(24)
-        .frame(minWidth: 600, minHeight: 680)
+        .frame(minWidth: 600, minHeight: 760)
         .background(ObsidianTokens.background)
         .foregroundStyle(ObsidianTokens.primaryText)
     }
@@ -224,6 +234,97 @@ public struct PreferencesView: View {
             section("Permissions") {
                 Button("Permissions Checklist…", action: onPermissions)
                     .buttonStyle(ObsidianButtonStyle())
+            }
+        }
+    }
+
+    private var shortcutsTab: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            section("Menu Bar Density") {
+                Picker("Menu Bar Density", selection: Binding(
+                    get: { config.menuBarStyle },
+                    set: { newValue in
+                        config.menuBarStyle = newValue
+                        onMenuBarStyleChanged()
+                    }
+                )) {
+                    Text("Full").tag(MenuBarStyle.full)
+                    Text("Compact").tag(MenuBarStyle.compact)
+                    Text("Minimal").tag(MenuBarStyle.minimal)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+
+            section("Focus Automation") {
+                Toggle("Auto-pause Focus on Screen Lock", isOn: $config.autoPauseFocusOnLock)
+                    .toggleStyle(.switch)
+                Toggle("Resume Focus automatically on Unlock", isOn: $config.autoResumeFocusOnUnlock)
+                    .toggleStyle(.switch)
+                    .disabled(!config.autoPauseFocusOnLock)
+                Toggle("In-the-Zone 15m Focus Nudge", isOn: $config.autoFocusNudgeEnabled)
+                    .toggleStyle(.switch)
+            }
+
+            section("Global Hotkeys") {
+                Toggle("Enable Global Hotkeys", isOn: Binding(
+                    get: { config.hotkeysEnabled },
+                    set: { newValue in
+                        config.hotkeysEnabled = newValue
+                        refreshHotKeyWarnings()
+                    }
+                ))
+                .toggleStyle(.switch)
+
+                Toggle("⌥Space · Spotlight", isOn: Binding(
+                    get: { config.hotkeySpotlightEnabled },
+                    set: { newValue in
+                        config.hotkeySpotlightEnabled = newValue
+                        refreshHotKeyWarnings()
+                    }
+                ))
+                .toggleStyle(.switch)
+                .disabled(!config.hotkeysEnabled)
+
+                Toggle("⌘⇧V · Screen Snap OCR", isOn: Binding(
+                    get: { config.hotkeyOCREnabled },
+                    set: { newValue in
+                        config.hotkeyOCREnabled = newValue
+                        refreshHotKeyWarnings()
+                    }
+                ))
+                .toggleStyle(.switch)
+                .disabled(!config.hotkeysEnabled)
+
+                Toggle("⌘⇧B · +1 Bottle", isOn: Binding(
+                    get: { config.hotkeyBottleEnabled },
+                    set: { newValue in
+                        config.hotkeyBottleEnabled = newValue
+                        refreshHotKeyWarnings()
+                    }
+                ))
+                .toggleStyle(.switch)
+                .disabled(!config.hotkeysEnabled)
+
+                Toggle("⌘⇧F · Focus Start/Pause/Resume", isOn: Binding(
+                    get: { config.hotkeyFocusEnabled },
+                    set: { newValue in
+                        config.hotkeyFocusEnabled = newValue
+                        refreshHotKeyWarnings()
+                    }
+                ))
+                .toggleStyle(.switch)
+                .disabled(!config.hotkeysEnabled)
+
+                if !hotKeyWarnings.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(hotKeyWarnings, id: \.self) { warning in
+                            Text(warning)
+                                .font(.system(size: 12))
+                                .foregroundStyle(ObsidianTokens.mutedText)
+                        }
+                    }
+                }
             }
         }
     }
@@ -438,6 +539,10 @@ public struct PreferencesView: View {
     private func timestampText(_ date: Date?) -> String {
         guard let date else { return "Never" }
         return Self.diagnosticsStamp.string(from: date)
+    }
+
+    private func refreshHotKeyWarnings() {
+        hotKeyWarnings = onHotKeysChanged()
     }
 
     private func copyDeviceId(_ deviceId: String) {

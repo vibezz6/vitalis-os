@@ -98,6 +98,13 @@ public protocol CircadianGuarding: AnyObject {
     func handleMorningWake(status: DesktopStatus)
     func notifyFocusStarted()
     func notifyFocusStopped()
+    func handlePresentation(_ snapshot: PresentationSnapshot)
+    func notifyFocusNudgeAccepted()
+}
+
+public extension CircadianGuarding {
+    func handlePresentation(_ snapshot: PresentationSnapshot) {}
+    func notifyFocusNudgeAccepted() {}
 }
 
 @MainActor
@@ -105,4 +112,40 @@ public protocol ObsidianMirroring: AnyObject {
     func syncToday(dayDate: String)
     func pickFolder()
     var folderDisplayPath: String? { get }
+}
+
+@MainActor
+public protocol ScreenLockObserving: AnyObject {
+    var isLocked: Bool { get }
+    func start()
+    func stop()
+}
+
+@MainActor
+public protocol PresentationGuarding: AnyObject {
+    func snapshot(isCall: Bool) -> PresentationSnapshot
+}
+
+@MainActor
+public protocol FocusLockControlling: AnyObject {
+    func handleLocked(status: DesktopStatus?)
+    func handleUnlocked(status: DesktopStatus?)
+    func handleStatus(_ status: DesktopStatus)
+}
+
+@MainActor
+public protocol HUDToastPresenting: AnyObject {
+    func show(_ text: String)
+}
+
+public enum NotificationActionID {
+    public static let startFocus = "malexos.action.startFocus"
+    public static let resumeFocus = "malexos.action.resumeFocus"
+    public static let categoryZoneNudge = "malexos.category.zoneNudge"
+    public static let categoryLockResume = "malexos.category.lockResume"
+}
+
+@MainActor
+public protocol NotificationActionHandling: AnyObject {
+    func handleNotificationAction(_ actionID: String)
 }

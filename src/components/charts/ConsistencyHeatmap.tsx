@@ -220,6 +220,7 @@ export function ConsistencyHeatmap({
                   type="button"
                   aria-label={dayAriaLabel(date, day)}
                   aria-pressed={selected}
+                  aria-controls="charts-day-telemetry-drawer"
                   onClick={() => onSelectDate(date)}
                   onMouseEnter={() => setPreviewDate(date)}
                   onFocus={() => setPreviewDate(date)}
