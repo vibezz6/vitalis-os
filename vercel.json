@@ -1,0 +1,14 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "src/app/api/whoop/reconcile/route.ts": {
+      "experimentalTriggers": [{ "type": "schedule/v1beta" }]
+    }
+  },
+  "schedules": {
+    "whoop-reconcile": {
+      "schedule": "*/30 * * * *",
+      "function": "api/whoop/reconcile"
+    }
+  }
+}

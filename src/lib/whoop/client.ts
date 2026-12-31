@@ -10,8 +10,9 @@ import {
 } from '@/lib/format';
 import {
   decryptWhoopToken,
+  decryptWhoopTokenDetailed,
   encryptWhoopToken,
-  isEncryptedWhoopToken,
+  isUsingFallbackEncryptionKey,
 } from '@/lib/whoop/crypto';
 import type { TimeOfDay, WhoopErrorCode } from '@/types/os';
 
@@ -537,7 +538,20 @@ function dayDateForRecord(
 const msToMin = (ms?: number | null) =>
   typeof ms === 'number' && Number.isFinite(ms) ? Math.round(ms / 60000) : null;
 
-function napAsleepMinutes(nap: WhoopSleepRecord): number | null {
+export interface WhoopNapDurationInput {
+  start: string;
+  end?: string | null;
+  score?: {
+    stage_summary?: {
+      total_light_sleep_time_milli?: number;
+      total_slow_wave_sleep_time_milli?: number;
+      total_rem_sleep_time_milli?: number;
+      total_awake_time_milli?: number;
+    };
+  } | null;
+}
+
+export function computeNapDurationMin(nap: WhoopNapDurationInput): number | null {
   const stages = nap.score?.stage_summary;
   if (stages) {
     const light = msToMin(stages.total_light_sleep_time_milli) ?? 0;
@@ -554,6 +568,71 @@ function napAsleepMinutes(nap: WhoopSleepRecord): number | null {
   const awakeMin = msToMin(nap.score?.stage_summary?.total_awake_time_milli) ?? 0;
   const asleep = durationMin - awakeMin;
   return asleep >= 1 ? asleep : null;
+}
+
+export interface WhoopWakeDayCycleInput {
+  start: string;
+  end?: string | null;
+  timezone_offset?: string | null;
+  score_state?: string | null;
+  score?: { strain?: number | null } | null;
+}
+
+export interface WhoopWakeDaySleepInput {
+  end?: string | null;
+  timezone_offset?: string | null;
+}
+
+export interface WhoopWakeDayRecoveryInput {
+  score_state?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  score?: {
+    recovery_score?: number | null;
+    hrv_rmssd_milli?: number | null;
+  } | null;
+}
+
+/** Canonical wake-day attribution: never date a cycle by sleep onset (`cycle.start`). */
+export function computeWakeDayDate(
+  cycle: WhoopWakeDayCycleInput,
+  linkedSleep?: WhoopWakeDaySleepInput | null,
+  linkedRecovery?: WhoopWakeDayRecoveryInput | null,
+  fallbackTimeZone = 'America/New_York',
+): string | null {
+  const tzOffset = linkedSleep?.timezone_offset || cycle.timezone_offset || null;
+  const hasRecoveryScore =
+    linkedRecovery?.score_state !== 'UNSCORABLE' &&
+    (linkedRecovery?.score?.recovery_score != null ||
+      linkedRecovery?.score?.hrv_rmssd_milli != null);
+
+  if (linkedSleep) {
+    if (!linkedSleep.end) {
+      return null;
+    }
+    return toLocalDateAndHour(linkedSleep.end, tzOffset, fallbackTimeZone).dayDate;
+  }
+
+  if (hasRecoveryScore && linkedRecovery) {
+    return toLocalDateAndHour(
+      linkedRecovery.created_at ||
+        linkedRecovery.updated_at ||
+        cycle.end ||
+        cycle.start,
+      tzOffset,
+      fallbackTimeZone,
+    ).dayDate;
+  }
+
+  if (!cycle.end) {
+    return null;
+  }
+
+  const strainVal = cycle.score?.strain ?? 0;
+  if (cycle.score_state === 'UNSCORABLE' || strainVal <= 0) {
+    return null;
+  }
+  return toLocalDateAndHour(cycle.end, tzOffset, fallbackTimeZone).dayDate;
 }
 
 type DailyInsert = Database['public']['Tables']['whoop_daily_metrics']['Insert'];
@@ -749,14 +828,21 @@ export async function syncWhoopDataForUser(
       ? currentProfile.timezone
       : 'America/New_York';
 
+    if (isUsingFallbackEncryptionKey()) {
+      metric('whoop.crypto.key_fallback', 1);
+    }
+
+    const accessDetailed = decryptWhoopTokenDetailed(conn.access_token);
+    const refreshDetailed = conn.refresh_token
+      ? decryptWhoopTokenDetailed(conn.refresh_token)
+      : null;
     const needsTokenEncryptionUpgrade =
-      !isEncryptedWhoopToken(conn.access_token) ||
-      (Boolean(conn.refresh_token) && !isEncryptedWhoopToken(conn.refresh_token));
+      accessDetailed.needsReencrypt || Boolean(refreshDetailed?.needsReencrypt);
 
     conn = {
       ...conn,
-      access_token: decryptWhoopToken(conn.access_token),
-      refresh_token: conn.refresh_token ? decryptWhoopToken(conn.refresh_token) : null,
+      access_token: accessDetailed.plaintext,
+      refresh_token: refreshDetailed?.plaintext ?? null,
     };
 
     let accessToken = conn.access_token;
@@ -819,30 +905,91 @@ export async function syncWhoopDataForUser(
           }
         : undefined;
 
-    const fetchBatch = async (token: string) =>
-      Promise.all([
-        whoopGetPaginated<WhoopCycleRecord>(token, '/cycle', { startIso, limit, maxPages, onPage }),
-        whoopGetPaginated<WhoopRecoveryRecord>(token, '/recovery', {
-          startIso,
-          limit,
-          maxPages,
-          onPage,
-        }),
-        whoopGetPaginated<WhoopSleepRecord>(token, '/activity/sleep', {
-          startIso,
-          limit,
-          maxPages,
-          onPage,
-        }),
-        whoopGetPaginated<WhoopWorkoutRecord>(token, '/activity/workout', {
-          startIso,
-          limit,
-          maxPages,
-          onPage,
-        }),
+    const fetchBatch = async (token: string) => {
+      const [settled, profileRes, bodyRes] = await Promise.all([
+        Promise.allSettled([
+          whoopGetPaginated<WhoopCycleRecord>(token, '/cycle', { startIso, limit, maxPages, onPage }),
+          whoopGetPaginated<WhoopRecoveryRecord>(token, '/recovery', {
+            startIso,
+            limit,
+            maxPages,
+            onPage,
+          }),
+          whoopGetPaginated<WhoopSleepRecord>(token, '/activity/sleep', {
+            startIso,
+            limit,
+            maxPages,
+            onPage,
+          }),
+          whoopGetPaginated<WhoopWorkoutRecord>(token, '/activity/workout', {
+            startIso,
+            limit,
+            maxPages,
+            onPage,
+          }),
+        ]),
         whoopGet<WhoopProfileBasic>(token, '/user/profile/basic').catch(() => null),
         whoopGet<WhoopBodyMeasurement>(token, '/user/measurement/body').catch(() => null),
       ]);
+
+      const emptyCycles = { records: [] as WhoopCycleRecord[], truncated: false };
+      const emptyRecoveries = { records: [] as WhoopRecoveryRecord[], truncated: false };
+      const emptySleeps = { records: [] as WhoopSleepRecord[], truncated: false };
+      const emptyWorkouts = { records: [] as WhoopWorkoutRecord[], truncated: false };
+      const failedEndpoints: Array<'cycle' | 'recovery' | 'sleep' | 'workout'> = [];
+      const rejectedReasons: unknown[] = [];
+
+      const takePage = <T,>(
+        result: PromiseSettledResult<{ records: T[]; truncated: boolean }>,
+        endpoint: 'cycle' | 'recovery' | 'sleep' | 'workout',
+        empty: { records: T[]; truncated: boolean },
+      ): { records: T[]; truncated: boolean } => {
+        if (result.status === 'fulfilled') {
+          return result.value;
+        }
+        const reason: unknown = result.reason;
+        if (
+          reason instanceof WhoopSyncError &&
+          (reason.code === 'reconnect_required' || reason.code === 'rate_limited')
+        ) {
+          throw reason;
+        }
+        failedEndpoints.push(endpoint);
+        rejectedReasons.push(reason);
+        return empty;
+      };
+
+      const cyclesPage = takePage(settled[0], 'cycle', emptyCycles);
+      const recoveriesPage = takePage(settled[1], 'recovery', emptyRecoveries);
+      const sleepsPage = takePage(settled[2], 'sleep', emptySleeps);
+      const workoutsPage = takePage(settled[3], 'workout', emptyWorkouts);
+
+      if (failedEndpoints.length === 4) {
+        const reason = rejectedReasons[0];
+        if (reason instanceof Error) {
+          throw reason;
+        }
+        throw new WhoopSyncError(
+          'unknown',
+          'WHOOP sync could not complete.',
+          'All WHOOP endpoints failed.',
+        );
+      }
+
+      for (const endpoint of failedEndpoints) {
+        metric('whoop.sync.partial_failure', 1, { endpoint });
+      }
+
+      return {
+        cyclesPage,
+        recoveriesPage,
+        sleepsPage,
+        workoutsPage,
+        profileRes,
+        bodyRes,
+        failedEndpoints,
+      };
+    };
 
     let batchResult: Awaited<ReturnType<typeof fetchBatch>>;
     try {
@@ -864,11 +1011,24 @@ export async function syncWhoopDataForUser(
       }
     }
 
-    const [cyclesPage, recoveriesPage, sleepsPage, workoutsPage, profileRes, bodyRes] = batchResult;
+    const {
+      cyclesPage,
+      recoveriesPage,
+      sleepsPage,
+      workoutsPage,
+      profileRes,
+      bodyRes,
+      failedEndpoints,
+    } = batchResult;
     const cyclesRaw = cyclesPage.records;
     const recoveriesRaw = recoveriesPage.records;
     const sleepsRaw = sleepsPage.records;
     const workouts = workoutsPage.records;
+    const sleepEndpointFailed = failedEndpoints.includes('sleep');
+    const partialSyncSummary =
+      failedEndpoints.length > 0
+        ? `Partial sync: ${failedEndpoints.join(', ')} unavailable`.slice(0, 160)
+        : null;
 
     const truncatedEndpoints: string[] = [];
     if (cyclesPage.truncated) truncatedEndpoints.push('cycle');
@@ -989,38 +1149,7 @@ export async function syncWhoopDataForUser(
       const cKey = String(c.id);
       const linkedSleep = sleepByCycleId.get(cKey);
       const linkedRecovery = recoveryByCycleId.get(cKey);
-      const hasRecoveryScore =
-        linkedRecovery?.score_state !== 'UNSCORABLE' &&
-        (linkedRecovery?.score?.recovery_score != null ||
-          linkedRecovery?.score?.hrv_rmssd_milli != null);
-      const tzOffset = linkedSleep?.timezone_offset || c.timezone_offset || null;
-
-      let dayDate: string | null = null;
-      if (linkedSleep) {
-        if (!linkedSleep.end) {
-          // Still asleep / unfinished sleep — wait until wake so yesterday is untouched
-          continue;
-        }
-        dayDate = toLocalDateAndHour(linkedSleep.end, tzOffset, fallbackTimeZone).dayDate;
-      } else if (hasRecoveryScore && linkedRecovery) {
-        // Wake-time recovery exists even without a linked sleep record
-        dayDate = toLocalDateAndHour(
-          linkedRecovery.created_at || linkedRecovery.updated_at || c.end || c.start,
-          tzOffset,
-          fallbackTimeZone,
-        ).dayDate;
-      } else if (!c.end) {
-        // Open overnight cycle before sleep/recovery finishes scoring — skip to protect yesterday!
-        continue;
-      } else {
-        // Closed cycle with no sleep and no recovery:
-        // Skip empty 0-strain onboarding stubs; keep genuine daytime wear (> 0 strain) on wake/end day
-        const strainVal = c.score?.strain ?? 0;
-        if (c.score_state === 'UNSCORABLE' || strainVal <= 0) {
-          continue;
-        }
-        dayDate = toLocalDateAndHour(c.end, tzOffset, fallbackTimeZone).dayDate;
-      }
+      const dayDate = computeWakeDayDate(c, linkedSleep, linkedRecovery, fallbackTimeZone);
 
       if (!dayDate) continue;
       cycleDayMap.set(cKey, dayDate);
@@ -1194,7 +1323,7 @@ export async function syncWhoopDataForUser(
     const napCountByDay = new Map<string, number>();
     const napTotalMinByDay = new Map<string, number>();
     for (const nap of naps) {
-      const asleepMin = napAsleepMinutes(nap);
+      const asleepMin = computeNapDurationMin(nap);
       if (asleepMin == null) continue;
       const dayDate = dayDateForRecord(nap.end || nap.start, nap.timezone_offset, fallbackTimeZone);
       napCountByDay.set(dayDate, (napCountByDay.get(dayDate) ?? 0) + 1);
@@ -1204,13 +1333,16 @@ export async function syncWhoopDataForUser(
 
     // Overwrite nap totals only for days covered by this sync window so partial
     // syncs never wipe older nap history that was not re-fetched.
-    const napOverwriteFromDay = new Date(Date.now() - (daysBack + 1) * 86_400_000)
-      .toISOString()
-      .slice(0, 10);
-    for (const [dayDate, row] of dayMap) {
-      if (dayDate >= napOverwriteFromDay || napCountByDay.has(dayDate)) {
-        row.nap_count = napCountByDay.get(dayDate) ?? 0;
-        row.nap_total_min = napTotalMinByDay.get(dayDate) ?? 0;
+    // Skip entirely when the sleep endpoint failed so a partial sync cannot zero naps.
+    if (!sleepEndpointFailed) {
+      const napOverwriteFromDay = new Date(Date.now() - (daysBack + 1) * 86_400_000)
+        .toISOString()
+        .slice(0, 10);
+      for (const [dayDate, row] of dayMap) {
+        if (dayDate >= napOverwriteFromDay || napCountByDay.has(dayDate)) {
+          row.nap_count = napCountByDay.get(dayDate) ?? 0;
+          row.nap_total_min = napTotalMinByDay.get(dayDate) ?? 0;
+        }
       }
     }
 
@@ -1366,7 +1498,7 @@ export async function syncWhoopDataForUser(
       last_synced_at: doneIso,
       last_sync_error: anyTruncated
         ? 'WHOOP returned more records than one sync window. Run Backfill 90 Days in Settings.'
-        : null,
+        : partialSyncSummary,
       last_sync_error_code: anyTruncated ? 'truncated' : null,
       sync_locked_until: null,
       updated_at: doneIso,
@@ -1411,4 +1543,137 @@ export async function syncWhoopDataForUser(
 
     throw syncErr;
   }
+}
+
+const RECONCILE_ATTEMPT_LIMIT = 5;
+const DEFAULT_RECONCILE_LIMIT = 20;
+const LAST_ERROR_MAX_CHARS = 400;
+
+function truncateWebhookError(message: string): string {
+  return message.slice(0, LAST_ERROR_MAX_CHARS);
+}
+
+export async function reconcileUnsyncedWhoopWebhooks(
+  admin: SupabaseClient<Database>,
+  options?: { userId?: string; limit?: number },
+): Promise<{ processedUsers: number; syncedEvents: number; failedEvents: number }> {
+  const limit = Math.min(100, Math.max(1, options?.limit ?? DEFAULT_RECONCILE_LIMIT));
+  const { data: events, error } = await admin
+    .from('whoop_webhook_events')
+    .select('event_key, whoop_user_id, attempts')
+    .eq('synced', false)
+    .lt('attempts', RECONCILE_ATTEMPT_LIMIT)
+    .order('received_at', { ascending: true })
+    .limit(limit);
+
+  if (error || !events || events.length === 0) {
+    return { processedUsers: 0, syncedEvents: 0, failedEvents: 0 };
+  }
+
+  const grouped = new Map<string, Array<{ event_key: string; attempts: number }>>();
+  const orphanKeys: Array<{ event_key: string; attempts: number }> = [];
+
+  for (const event of events) {
+    if (!event.whoop_user_id) {
+      orphanKeys.push({ event_key: event.event_key, attempts: event.attempts });
+      continue;
+    }
+    const list = grouped.get(event.whoop_user_id) ?? [];
+    list.push({ event_key: event.event_key, attempts: event.attempts });
+    grouped.set(event.whoop_user_id, list);
+  }
+
+  const markFailed = async (
+    rows: Array<{ event_key: string; attempts: number }>,
+    lastError: string,
+  ) => {
+    const nowIso = new Date().toISOString();
+    for (const row of rows) {
+      await admin
+        .from('whoop_webhook_events')
+        .update({
+          attempts: row.attempts + 1,
+          processed_at: nowIso,
+          last_error: truncateWebhookError(lastError),
+        })
+        .eq('event_key', row.event_key)
+        .eq('synced', false);
+    }
+  };
+
+  let processedUsers = 0;
+  let syncedEvents = 0;
+  let failedEvents = 0;
+
+  if (orphanKeys.length > 0) {
+    await markFailed(orphanKeys, 'missing_whoop_user_id');
+    failedEvents += orphanKeys.length;
+  }
+
+  for (const [whoopUserId, pending] of grouped) {
+    let connQuery = admin
+      .from('whoop_connections')
+      .select('user_id, whoop_user_id')
+      .eq('whoop_user_id', whoopUserId);
+    if (options?.userId) {
+      connQuery = connQuery.eq('user_id', options.userId);
+    }
+    const { data: conn } = await connQuery.maybeSingle();
+
+    if (!conn) {
+      if (options?.userId) {
+        const { data: otherConn } = await admin
+          .from('whoop_connections')
+          .select('user_id')
+          .eq('whoop_user_id', whoopUserId)
+          .maybeSingle();
+        if (otherConn && otherConn.user_id !== options.userId) {
+          continue;
+        }
+      }
+      await markFailed(pending, 'no_whoop_connection');
+      failedEvents += pending.length;
+      continue;
+    }
+
+    processedUsers += 1;
+    const nowIso = new Date().toISOString();
+
+    try {
+      await syncWhoopDataForUser(admin, conn.user_id, 'incremental');
+      const { data: marked } = await admin
+        .from('whoop_webhook_events')
+        .update({
+          synced: true,
+          synced_at: nowIso,
+          processed_at: nowIso,
+          last_error: null,
+        })
+        .eq('whoop_user_id', whoopUserId)
+        .eq('synced', false)
+        .select('event_key');
+      syncedEvents += marked?.length ?? pending.length;
+    } catch (err) {
+      if (err instanceof WhoopSyncError && err.code === 'sync_in_progress') {
+        await admin
+          .from('whoop_webhook_events')
+          .update({ processed_at: nowIso })
+          .eq('whoop_user_id', whoopUserId)
+          .eq('synced', false)
+          .lt('attempts', RECONCILE_ATTEMPT_LIMIT);
+        continue;
+      }
+
+      const lastError =
+        err instanceof WhoopSyncError
+          ? `${err.code}: ${err.technicalDetail || err.message}`
+          : err instanceof Error
+            ? err.message
+            : 'unknown';
+      await markFailed(pending, lastError);
+      failedEvents += pending.length;
+    }
+  }
+
+  return { processedUsers, syncedEvents, failedEvents };
 }

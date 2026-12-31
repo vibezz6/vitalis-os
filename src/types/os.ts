@@ -574,6 +574,8 @@ export interface OSPayload {
     isStale: boolean;
     lastSyncError: string | null;
     lastSyncErrorCode: WhoopErrorCode | null;
+    usingFallbackEncryptionKey?: boolean;
+    unsyncedWebhookCount?: number;
   };
   currentVitals: CurrentVitals;
   allHistoryMetrics: WhoopDailyMetric[];

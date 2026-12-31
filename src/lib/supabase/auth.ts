@@ -1,3 +1,4 @@
+import { cache } from 'react';
 import { createClient } from './server';
 
 export function isAllowedOwnerEmail(email: string | undefined | null): boolean {
@@ -7,7 +8,7 @@ export function isAllowedOwnerEmail(email: string | undefined | null): boolean {
   return email.trim().toLowerCase() === allowed;
 }
 
-export async function getAuthenticatedOwner() {
+export const getAuthenticatedOwner = cache(async () => {
   const supabase = await createClient();
   const {
     data: { user },
@@ -24,4 +25,4 @@ export async function getAuthenticatedOwner() {
   }
 
   return { supabase, user, forbidden: false };
-}
+});

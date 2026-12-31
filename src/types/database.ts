@@ -1215,25 +1215,37 @@ export type Database = {
       }
       whoop_webhook_events: {
         Row: {
+          attempts: number
           event_key: string
           event_type: string
+          last_error: string | null
+          processed_at: string | null
           received_at: string
           synced: boolean
+          synced_at: string | null
           whoop_user_id: string | null
         }
         ComputedFields: never
         Insert: {
+          attempts?: number
           event_key: string
           event_type: string
+          last_error?: string | null
+          processed_at?: string | null
           received_at?: string
           synced?: boolean
+          synced_at?: string | null
           whoop_user_id?: string | null
         }
         Update: {
+          attempts?: number
           event_key?: string
           event_type?: string
+          last_error?: string | null
+          processed_at?: string | null
           received_at?: string
           synced?: boolean
+          synced_at?: string | null
           whoop_user_id?: string | null
         }
         Relationships: []

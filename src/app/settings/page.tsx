@@ -26,6 +26,7 @@ import {
   Target,
   Timer,
   Trash,
+  Upload,
   X,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
@@ -175,6 +176,37 @@ function backupCaption(iso: string | null): string {
 
 function clipperBookmarklet(origin: string): string {
   return `javascript:void(window.open('${origin}/capture?url='+encodeURIComponent(location.href)+'&title='+encodeURIComponent(document.title),'_blank'))`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readCountRows(value: unknown): Array<{ table: string; count: number }> {
+  if (!isRecord(value)) return [];
+  return Object.entries(value)
+    .flatMap(([table, count]) =>
+      typeof count === 'number' && Number.isFinite(count) && count > 0 ? [{ table, count }] : [],
+    )
+    .sort((a, b) => a.table.localeCompare(b.table));
+}
+
+function readTotalRows(value: unknown, rows: Array<{ table: string; count: number }>): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  return rows.reduce((sum, row) => sum + row.count, 0);
+}
+
+function readWarnings(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === 'string' && item.trim() !== '');
+}
+
+function whoopUsesFallbackEncryptionKey(whoop: OSPayload['whoop']): boolean {
+  return (whoop as { usingFallbackEncryptionKey?: boolean }).usingFallbackEncryptionKey === true;
+}
+
+async function refreshOS(refresh: () => Promise<void>): Promise<void> {
+  await (refresh as (force?: boolean) => Promise<void>)(true);
 }
 
 const LAST_EXPORT_EVENT = 'malexos:last-export-at';
@@ -359,6 +391,13 @@ function WhoopCard({ data, whoopParam }: { data: OSPayload; whoopParam: string |
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const { connected, lastSyncedAt, lastWebhookAt, lastSyncError, lastSyncErrorCode } = data.whoop;
+  const usingFallbackEncryptionKey = whoopUsesFallbackEncryptionKey(data.whoop);
+  const syncHealthStatus =
+    lastSyncErrorCode === 'truncated'
+      ? 'Truncated'
+      : lastSyncError
+        ? 'Sync issue'
+        : 'Healthy';
   const oauth =
     whoopParam && Object.prototype.hasOwnProperty.call(OAUTH_MESSAGES, whoopParam)
       ? OAUTH_MESSAGES[whoopParam]
@@ -467,6 +506,18 @@ function WhoopCard({ data, whoopParam }: { data: OSPayload; whoopParam: string |
           </span>
           {lastWebhookAt ? (
             <span className={MONO}>Last webhook · {formatRelativeTime(lastWebhookAt)}</span>
+          ) : null}
+          <span className={MONO}>
+            Last sync · {lastSyncedAt ? formatLastSynced(lastSyncedAt, data.timezone) : 'None yet'}
+            {' · '}
+            Last webhook · {lastWebhookAt ? formatLastSynced(lastWebhookAt, data.timezone) : 'None yet'}
+            {' · '}
+            {syncHealthStatus}
+          </span>
+          {usingFallbackEncryptionKey ? (
+            <span className="font-body text-[12px] leading-4 text-on-surface-muted">
+              Using client-secret fallback key — set WHOOP_TOKEN_ENCRYPTION_KEY for rotation safety
+            </span>
           ) : null}
         </div>
         <button
@@ -659,6 +710,143 @@ function Field({
           {hint}
         </p>
       ) : null}
+    </div>
+  );
+}
+
+function WeighInCard({ data }: { data: OSPayload }) {
+  const { logBodyMetric } = useOS();
+  const [weight, setWeight] = useState('');
+  const [bodyFat, setBodyFat] = useState('');
+  const [note, setNote] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState<Feedback | null>(null);
+
+  const recent = [...(data.bodyMetrics ?? [])]
+    .sort((a, b) => (a.day_date < b.day_date ? 1 : a.day_date > b.day_date ? -1 : 0))
+    .slice(0, 3);
+
+  async function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (saving) return;
+    const weightValue = weight.trim() === '' ? null : Number(weight);
+    const fatValue = bodyFat.trim() === '' ? null : Number(bodyFat);
+    if (weightValue == null && fatValue == null) {
+      setFeedback({ ok: false, text: 'Enter weight or body fat.' });
+      return;
+    }
+    if (weightValue != null && (!Number.isFinite(weightValue) || weightValue <= 40 || weightValue >= 700)) {
+      setFeedback({ ok: false, text: 'Weight must be between 40 and 700 lb.' });
+      return;
+    }
+    if (fatValue != null && (!Number.isFinite(fatValue) || fatValue < 2 || fatValue > 70)) {
+      setFeedback({ ok: false, text: 'Body fat must be between 2 and 70%.' });
+      return;
+    }
+    const cleanNote = note.trim();
+    if (cleanNote.length > 300) {
+      setFeedback({ ok: false, text: 'Note must be 300 characters or fewer.' });
+      return;
+    }
+
+    setSaving(true);
+    setFeedback(null);
+    const result = await logBodyMetric({
+      day_date: data.todayDate,
+      ...(weightValue != null ? { weight_lb: weightValue } : {}),
+      ...(fatValue != null ? { body_fat_pct: fatValue } : {}),
+      notes: cleanNote || null,
+    });
+    setSaving(false);
+    if (!result.ok) {
+      setFeedback({ ok: false, text: result.error || 'Could not log weigh-in.' });
+      return;
+    }
+    setWeight('');
+    setBodyFat('');
+    setNote('');
+    setFeedback({ ok: true, text: 'Weigh-in logged.' });
+  }
+
+  return (
+    <div className="flex flex-col gap-4 rounded-xl border border-outline-subtle bg-surface-container-lowest/60 px-4 py-3.5">
+      <div className="flex flex-col gap-1">
+        <h3 className={BLOCK_TITLE}>Weigh-in</h3>
+        <p className={CARD_DESC}>Log today&apos;s weight. Body fat and a short note are optional.</p>
+      </div>
+      <form onSubmit={(event) => void handleSubmit(event)} noValidate className="flex flex-col gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <Field id="settings-weigh-weight" label="Weight (lb)">
+            <input
+              id="settings-weigh-weight"
+              name="weight_lb"
+              type="number"
+              inputMode="decimal"
+              step="0.1"
+              min="40.1"
+              max="699.9"
+              autoComplete="off"
+              value={weight}
+              onChange={(event) => setWeight(event.target.value)}
+              className={INPUT_NUM}
+            />
+          </Field>
+          <Field id="settings-weigh-fat" label="Body fat (%)">
+            <input
+              id="settings-weigh-fat"
+              name="body_fat_pct"
+              type="number"
+              inputMode="decimal"
+              step="0.1"
+              min="2"
+              max="70"
+              autoComplete="off"
+              placeholder="Optional"
+              value={bodyFat}
+              onChange={(event) => setBodyFat(event.target.value)}
+              className={INPUT_NUM}
+            />
+          </Field>
+          <Field id="settings-weigh-note" label="Note">
+            <input
+              id="settings-weigh-note"
+              name="notes"
+              type="text"
+              maxLength={300}
+              autoComplete="off"
+              placeholder="Optional"
+              value={note}
+              onChange={(event) => setNote(event.target.value)}
+              className={INPUT}
+            />
+          </Field>
+        </div>
+        <button type="submit" disabled={saving} className={`${BTN_PRIMARY} self-start`}>
+          {saving ? 'Logging…' : 'Log weigh-in'}
+        </button>
+        <FeedbackLine feedback={feedback} />
+      </form>
+      {recent.length > 0 ? (
+        <ul className="flex flex-col divide-y divide-outline-subtle rounded-xl border border-outline-subtle bg-surface">
+          {recent.map((row) => {
+            const rowWeight = row.weight_lb != null ? Number(row.weight_lb) : null;
+            const rowFat = row.body_fat_pct != null ? Number(row.body_fat_pct) : null;
+            const source = row.source === 'whoop' ? 'whoop' : 'manual';
+            return (
+              <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+                <span className="font-mono text-[12px] leading-4 text-on-surface-variant tabular-nums">
+                  {formatDateShort(row.day_date)}
+                  {rowWeight != null && Number.isFinite(rowWeight) ? ` · ${rowWeight.toFixed(1)} lb` : ''}
+                  {rowFat != null && Number.isFinite(rowFat) ? ` · ${rowFat.toFixed(1)}%` : ''}
+                </span>
+                <span className={MONO}>{source}</span>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className={CARD_DESC}>No weigh-ins logged yet.</p>
+      )}
     </div>
   );
 }
@@ -971,6 +1159,8 @@ function ProfileCard({ data }: { data: OSPayload }) {
           </div>
         </div>
       </form>
+
+      <WeighInCard data={data} />
     </section>
   );
 }
@@ -1806,6 +1996,13 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  const [restoreBackup, setRestoreBackup] = useState<Record<string, unknown> | null>(null);
+  const [restoreCounts, setRestoreCounts] = useState<Array<{ table: string; count: number }>>([]);
+  const [restoreTotalRows, setRestoreTotalRows] = useState(0);
+  const [restoreWarnings, setRestoreWarnings] = useState<string[]>([]);
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [restoreFeedback, setRestoreFeedback] = useState<Feedback | null>(null);
   const lastExportRaw = useSyncExternalStore(
     subscribeLastExport,
     getLastExportSnapshot,
@@ -1912,6 +2109,92 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
     } finally {
       setDeletingId(null);
       setConfirmId(null);
+    }
+  }
+
+  function resetRestore() {
+    setRestoreBackup(null);
+    setRestoreCounts([]);
+    setRestoreTotalRows(0);
+    setRestoreWarnings([]);
+    setRestoreFeedback(null);
+  }
+
+  async function handleRestoreFile(file: File | undefined) {
+    if (!file || restoreBusy) return;
+    resetRestore();
+    setRestoreBusy(true);
+    try {
+      const text = await file.text();
+      const parsed: unknown = JSON.parse(text);
+      if (!isRecord(parsed)) {
+        setRestoreFeedback({ ok: false, text: 'Choose a MalexOS JSON backup file.' });
+        return;
+      }
+      const res = await fetch('/api/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: true, backup: parsed }),
+      });
+      const json: unknown = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const message =
+          isRecord(json) && typeof json.error === 'string' ? json.error : 'Could not read this backup.';
+        setRestoreFeedback({ ok: false, text: message });
+        return;
+      }
+      const counts = readCountRows(isRecord(json) ? (json.counts ?? json.tables) : null);
+      const totalRows = readTotalRows(isRecord(json) ? json.totalRows : null, counts);
+      setRestoreBackup(parsed);
+      setRestoreCounts(counts);
+      setRestoreTotalRows(totalRows);
+      setRestoreFeedback({
+        ok: true,
+        text: `Dry run · ${totalRows} ${plural(totalRows, 'row', 'rows')} ready to restore.`,
+      });
+    } catch (err) {
+      setRestoreFeedback({
+        ok: false,
+        text: err instanceof SyntaxError ? 'That file is not valid JSON.' : errorText(err, 'Could not read this backup.'),
+      });
+    } finally {
+      setRestoreBusy(false);
+    }
+  }
+
+  async function handleConfirmRestore() {
+    if (!restoreBackup || restoreBusy) return;
+    setRestoreBusy(true);
+    setRestoreFeedback(null);
+    try {
+      const res = await fetch('/api/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: false, backup: restoreBackup }),
+      });
+      const json: unknown = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const message =
+          isRecord(json) && typeof json.error === 'string' ? json.error : 'Could not restore this backup.';
+        setRestoreFeedback({ ok: false, text: message });
+        return;
+      }
+      const restored = readCountRows(isRecord(json) ? json.restored : null);
+      const restoredTotal = restored.reduce((sum, row) => sum + row.count, 0);
+      const warnings = readWarnings(isRecord(json) ? json.warnings : null);
+      setRestoreCounts(restored);
+      setRestoreTotalRows(restoredTotal);
+      setRestoreWarnings(warnings);
+      setRestoreBackup(null);
+      await refreshOS(refresh);
+      setRestoreFeedback({
+        ok: true,
+        text: `Restored ${restoredTotal} ${plural(restoredTotal, 'row', 'rows')}.`,
+      });
+    } catch (err) {
+      setRestoreFeedback({ ok: false, text: errorText(err, 'Could not restore this backup.') });
+    } finally {
+      setRestoreBusy(false);
     }
   }
 
@@ -2193,6 +2476,103 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
           </a>
         </div>
         <p className={MONO}>{backupCaption(lastExportAt)}</p>
+
+        <div className="flex flex-col gap-3 pt-2">
+          <button
+            type="button"
+            onClick={() => {
+              setRestoreOpen((current) => !current);
+              if (restoreOpen) resetRestore();
+            }}
+            aria-expanded={restoreOpen}
+            aria-controls="json-restore-panel"
+            className={`${BTN_SECONDARY} self-start`}
+          >
+            <Upload className="h-4 w-4" aria-hidden="true" />
+            Restore from JSON backup
+            <ChevronDown
+              className={`h-4 w-4 transition-transform duration-200 ${restoreOpen ? 'rotate-180' : ''}`}
+              aria-hidden="true"
+            />
+          </button>
+
+          <div
+            id="json-restore-panel"
+            hidden={!restoreOpen}
+            className="flex flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-low/60 p-4"
+          >
+            <p className={CARD_DESC}>
+              Choose a MalexOS JSON backup. Restore previews row counts first, then writes after you confirm.
+            </p>
+            <label htmlFor="json-restore-file" className={LABEL}>
+              Backup file
+            </label>
+            <input
+              id="json-restore-file"
+              type="file"
+              accept="application/json,.json"
+              disabled={restoreBusy}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                void handleRestoreFile(file);
+              }}
+              className={`block w-full font-body text-[13px] text-on-surface-muted file:mr-3 file:min-h-11 file:rounded-full file:border file:border-outline-subtle file:bg-surface file:px-4 file:font-body file:text-[13px] file:text-on-surface ${FOCUS}`}
+            />
+
+            {restoreBackup || restoreCounts.length > 0 || restoreTotalRows > 0 ? (
+              <div className="flex flex-col gap-2">
+                <p className={MONO}>
+                  {restoreBackup ? 'Dry run' : 'Restored'} · {restoreTotalRows}{' '}
+                  {plural(restoreTotalRows, 'row', 'rows')}
+                </p>
+                {restoreCounts.length > 0 ? (
+                  <ul className="flex flex-col gap-1">
+                    {restoreCounts.map((row) => (
+                      <li key={row.table} className={`${MONO} flex items-center justify-between gap-3`}>
+                        <span>{row.table}</span>
+                        <span>{row.count}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            ) : null}
+
+            {restoreWarnings.length > 0 ? (
+              <ul className="flex flex-col gap-1">
+                {restoreWarnings.map((warning) => (
+                  <li key={warning} className="font-body text-[12px] leading-4 text-on-surface-muted">
+                    {warning}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+
+            {restoreBackup ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmRestore()}
+                  disabled={restoreBusy}
+                  className={BTN_PRIMARY}
+                >
+                  {restoreBusy ? 'Restoring…' : 'Confirm restore'}
+                </button>
+                <button
+                  type="button"
+                  onClick={resetRestore}
+                  disabled={restoreBusy}
+                  className={BTN_QUIET}
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : null}
+
+            <FeedbackLine feedback={restoreFeedback} />
+          </div>
+        </div>
       </footer>
     </section>
   );

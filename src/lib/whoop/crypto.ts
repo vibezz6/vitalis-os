@@ -1,27 +1,92 @@
 import crypto from 'node:crypto';
 
 const PREFIX = 'enc:v1:';
+const HKDF_SALT = Buffer.from('malexos-whoop-tokens-v1', 'utf8');
+const HKDF_INFO = Buffer.from('aes-256-gcm', 'utf8');
 
-function getEncryptionKey(): Buffer {
-  const secret =
-    process.env.WHOOP_TOKEN_ENCRYPTION_KEY?.trim() || process.env.WHOOP_CLIENT_SECRET?.trim();
+function dedicatedEncryptionKey(): string {
+  return process.env.WHOOP_TOKEN_ENCRYPTION_KEY?.trim() ?? '';
+}
+
+function clientSecretKey(): string {
+  return process.env.WHOOP_CLIENT_SECRET?.trim() ?? '';
+}
+
+function assertDedicatedKeyIfRequired(): void {
+  if (
+    process.env.WHOOP_REQUIRE_DEDICATED_ENCRYPTION_KEY === 'true' &&
+    !dedicatedEncryptionKey()
+  ) {
+    throw new Error(
+      'WHOOP_TOKEN_ENCRYPTION_KEY is required when WHOOP_REQUIRE_DEDICATED_ENCRYPTION_KEY is true.',
+    );
+  }
+}
+
+function deriveKeyFromSecret(secret: string): Buffer {
+  return Buffer.from(crypto.hkdfSync('sha256', Buffer.from(secret, 'utf8'), HKDF_SALT, HKDF_INFO, 32));
+}
+
+function getPrimaryEncryptionSecret(): string {
+  assertDedicatedKeyIfRequired();
+  const secret = dedicatedEncryptionKey() || clientSecretKey();
   if (!secret) {
     throw new Error('WHOOP token encryption secret is not configured.');
   }
+  return secret;
+}
 
-  return Buffer.from(
-    crypto.hkdfSync(
-      'sha256',
-      Buffer.from(secret, 'utf8'),
-      Buffer.from('malexos-whoop-tokens-v1', 'utf8'),
-      Buffer.from('aes-256-gcm', 'utf8'),
-      32,
-    ),
-  );
+function getEncryptionKey(): Buffer {
+  return deriveKeyFromSecret(getPrimaryEncryptionSecret());
+}
+
+function parseCiphertext(stored: string): { iv: Buffer; tag: Buffer; ciphertext: Buffer } {
+  const parts = stored.slice(PREFIX.length).split(':');
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    throw new Error('WHOOP token ciphertext is malformed.');
+  }
+  return {
+    iv: Buffer.from(parts[0], 'base64url'),
+    tag: Buffer.from(parts[1], 'base64url'),
+    ciphertext: Buffer.from(parts[2], 'base64url'),
+  };
+}
+
+function decryptWithSecret(stored: string, secret: string): string {
+  const { iv, tag, ciphertext } = parseCiphertext(stored);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', deriveKeyFromSecret(secret), iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+}
+
+function getOAuthStateSecret(): string {
+  const secret = clientSecretKey() || dedicatedEncryptionKey();
+  if (!secret) {
+    throw new Error('WHOOP OAuth state secret is not configured.');
+  }
+  return secret;
+}
+
+function hmacOAuthState(userId: string, nonce: string): string {
+  return crypto
+    .createHmac('sha256', getOAuthStateSecret())
+    .update(`${userId}.${nonce}`)
+    .digest('base64url');
+}
+
+function timingSafeEqualString(left: string, right: string): boolean {
+  const leftBuf = Buffer.from(left, 'utf8');
+  const rightBuf = Buffer.from(right, 'utf8');
+  if (leftBuf.length !== rightBuf.length) return false;
+  return crypto.timingSafeEqual(leftBuf, rightBuf);
 }
 
 export function isEncryptedWhoopToken(value: string | null | undefined): boolean {
   return typeof value === 'string' && value.startsWith(PREFIX);
+}
+
+export function isUsingFallbackEncryptionKey(): boolean {
+  return !dedicatedEncryptionKey() && Boolean(clientSecretKey());
 }
 
 export function encryptWhoopToken(plaintext: string): string {
@@ -38,28 +103,63 @@ export function encryptWhoopToken(plaintext: string): string {
   return `${PREFIX}${iv.toString('base64url')}:${tag.toString('base64url')}:${ciphertext.toString('base64url')}`;
 }
 
-export function decryptWhoopToken(stored: string): string {
+export function decryptWhoopTokenDetailed(stored: string): {
+  plaintext: string;
+  needsReencrypt: boolean;
+} {
   if (!isEncryptedWhoopToken(stored)) {
-    return stored;
+    return { plaintext: stored, needsReencrypt: true };
   }
 
-  const parts = stored.slice(PREFIX.length).split(':');
-  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
-    throw new Error('WHOOP token ciphertext is malformed.');
-  }
-
+  const primary = getPrimaryEncryptionSecret();
   try {
-    const key = getEncryptionKey();
-    const iv = Buffer.from(parts[0], 'base64url');
-    const tag = Buffer.from(parts[1], 'base64url');
-    const ciphertext = Buffer.from(parts[2], 'base64url');
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-    decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    return { plaintext: decryptWithSecret(stored, primary), needsReencrypt: false };
   } catch (err) {
-    if (err instanceof Error && err.message === 'WHOOP token encryption secret is not configured.') {
+    if (err instanceof Error && err.message === 'WHOOP token ciphertext is malformed.') {
       throw err;
     }
+
+    const dedicated = dedicatedEncryptionKey();
+    const legacy = clientSecretKey();
+    if (dedicated && legacy && dedicated !== legacy) {
+      try {
+        return { plaintext: decryptWithSecret(stored, legacy), needsReencrypt: true };
+      } catch (legacyErr) {
+        if (legacyErr instanceof Error && legacyErr.message === 'WHOOP token ciphertext is malformed.') {
+          throw legacyErr;
+        }
+      }
+    }
+
     throw new Error('WHOOP token could not be decrypted.');
+  }
+}
+
+export function decryptWhoopToken(stored: string): string {
+  return decryptWhoopTokenDetailed(stored).plaintext;
+}
+
+export function createSignedOAuthState(userId: string): string {
+  const nonce = crypto.randomBytes(24).toString('base64url');
+  return `${nonce}.${hmacOAuthState(userId, nonce)}`;
+}
+
+export function verifySignedOAuthState(
+  cookieValue: string,
+  paramState: string,
+  userId: string,
+): boolean {
+  if (!cookieValue || !paramState || !userId) return false;
+  if (!timingSafeEqualString(cookieValue, paramState)) return false;
+
+  const dot = cookieValue.lastIndexOf('.');
+  if (dot <= 0 || dot === cookieValue.length - 1) return false;
+
+  const nonce = cookieValue.slice(0, dot);
+  const signature = cookieValue.slice(dot + 1);
+  try {
+    return timingSafeEqualString(signature, hmacOAuthState(userId, nonce));
+  } catch {
+    return false;
   }
 }

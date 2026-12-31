@@ -1,14 +1,21 @@
 import crypto from 'node:crypto';
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
 import { createAdminClient } from '@/lib/supabase/admin';
 import {
+  reconcileUnsyncedWhoopWebhooks,
   syncWhoopDataForUser,
   verifyWhoopWebhookSignature,
   WhoopSyncError,
 } from '@/lib/whoop/client';
 
 export const maxDuration = 60;
+
+const WEBHOOK_RETRY_DELAY_MS = 12_000;
+
+function truncateWebhookError(message: string): string {
+  return message.slice(0, 400);
+}
 
 export async function POST(request: Request) {
   const startedAt = performance.now();
@@ -110,7 +117,16 @@ export async function POST(request: Request) {
 
     try {
       const result = await syncWhoopDataForUser(admin, conn.user_id, 'incremental');
-      await admin.from('whoop_webhook_events').update({ synced: true }).eq('event_key', eventKey);
+      const nowIso = new Date().toISOString();
+      await admin
+        .from('whoop_webhook_events')
+        .update({
+          synced: true,
+          synced_at: nowIso,
+          processed_at: nowIso,
+          last_error: null,
+        })
+        .eq('event_key', eventKey);
       metric('whoop.webhook.synced', 1, { outcome: 'success', event_type: eventType });
       return NextResponse.json({
         received: true,
@@ -120,8 +136,31 @@ export async function POST(request: Request) {
         syncedWorkouts: result.syncedWorkouts,
       });
     } catch (err) {
+      const nowIso = new Date().toISOString();
+      const lastError =
+        err instanceof WhoopSyncError
+          ? truncateWebhookError(err.code)
+          : truncateWebhookError(err instanceof Error ? err.message : 'unknown');
+
+      await admin
+        .from('whoop_webhook_events')
+        .update({
+          attempts: 1,
+          processed_at: nowIso,
+          last_error: lastError,
+        })
+        .eq('event_key', eventKey);
+
       if (err instanceof WhoopSyncError) {
         if (err.code === 'sync_in_progress') {
+          after(async () => {
+            await new Promise((resolve) => setTimeout(resolve, WEBHOOK_RETRY_DELAY_MS));
+            try {
+              await reconcileUnsyncedWhoopWebhooks(admin, { userId: conn.user_id });
+            } catch {
+              // Overlapping webhook bursts self-heal on the next reconcile pass.
+            }
+          });
           metric('whoop.webhook.synced', 1, {
             outcome: 'sync_in_progress',
             event_type: eventType,

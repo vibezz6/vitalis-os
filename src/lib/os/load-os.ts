@@ -16,7 +16,10 @@ import {
   shiftDayDate,
 } from '@/lib/analytics/insights';
 import { formatDateInTimeZone, isValidTimeZone } from '@/lib/format';
+import { fetchAllPages } from '@/lib/os/backup';
 import type {
+  HabitLog,
+  HydrationLog,
   OSPayload,
   TemplateExerciseItem,
   WhoopErrorCode,
@@ -163,13 +166,17 @@ export async function loadOSPayloadForUser(
       .select('*')
       .eq('user_id', user.id)
       .order('best_est_1rm', { ascending: false }),
-    supabase
-      .from('hydration_logs')
-      .select('*')
-      .eq('user_id', user.id)
-      .gte('day_date', ninetyFiveDaysAgo)
-      .order('logged_at', { ascending: false })
-      .limit(1000),
+    fetchAllPages<HydrationLog>(
+      () =>
+        supabase
+          .from('hydration_logs')
+          .select('*')
+          .eq('user_id', user.id)
+          .gte('day_date', ninetyFiveDaysAgo)
+          .order('logged_at', { ascending: false })
+          .order('id', { ascending: true }),
+      { maxPages: 10 },
+    ),
     supabase
       .from('daily_entries')
       .select('*')
@@ -202,13 +209,17 @@ export async function loadOSPayloadForUser(
       .order('sort_order', { ascending: true })
       .order('created_at', { ascending: true })
       .limit(80),
-    supabase
-      .from('habit_logs')
-      .select('*')
-      .eq('user_id', user.id)
-      .gte('day_date', ninetyFiveDaysAgo)
-      .order('day_date', { ascending: false })
-      .limit(4000),
+    fetchAllPages<HabitLog>(
+      () =>
+        supabase
+          .from('habit_logs')
+          .select('*')
+          .eq('user_id', user.id)
+          .gte('day_date', ninetyFiveDaysAgo)
+          .order('day_date', { ascending: false })
+          .order('id', { ascending: true }),
+      { maxPages: 10 },
+    ),
     supabase
       .from('goals')
       .select('*')
@@ -489,6 +500,9 @@ export async function loadOSPayloadForUser(
       isStale,
       lastSyncError: conn?.last_sync_error ?? null,
       lastSyncErrorCode: (conn?.last_sync_error_code as WhoopErrorCode | null) ?? null,
+      usingFallbackEncryptionKey:
+        !process.env.WHOOP_TOKEN_ENCRYPTION_KEY?.trim() &&
+        Boolean(process.env.WHOOP_CLIENT_SECRET?.trim()),
     },
     currentVitals,
     allHistoryMetrics,

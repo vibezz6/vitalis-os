@@ -1,7 +1,7 @@
-import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
 import { buildWhoopAuthUrl, getWhoopConfig } from '@/lib/whoop/client';
+import { createSignedOAuthState } from '@/lib/whoop/crypto';
 
 export async function GET(request: Request) {
   const { user } = await getAuthenticatedOwner();
@@ -15,7 +15,7 @@ export async function GET(request: Request) {
     return NextResponse.redirect(new URL('/settings?whoop=error', request.url));
   }
 
-  const state = crypto.randomBytes(24).toString('hex');
+  const state = createSignedOAuthState(user.id);
   const authUrl = buildWhoopAuthUrl(state, origin);
 
   const response = NextResponse.redirect(authUrl);

@@ -3,17 +3,38 @@ import { NextResponse, type NextRequest } from 'next/server';
 
 const PUBLIC_PATHS = ['/login', '/privacy', '/auth/callback', '/api/whoop/webhook', '/api/auth/setup'];
 const METADATA_PATHS = new Set(['/manifest.webmanifest', '/icon', '/apple-icon', '/robots.txt', '/sitemap.xml']);
+const SCHEDULE_CE_TYPE = 'com.vercel.schedule.v1beta';
 
 function isPublicPath(pathname: string): boolean {
   return PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
 
+function isScheduleReconcile(request: NextRequest, pathname: string): boolean {
+  return pathname === '/api/whoop/reconcile' && request.headers.get('ce-type') === SCHEDULE_CE_TYPE;
+}
+
+function requestHeadersWithPathname(request: NextRequest, pathname: string): Headers {
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set('x-malex-pathname', pathname);
+  return requestHeaders;
+}
+
+function nextWithPathname(request: NextRequest, pathname: string) {
+  return NextResponse.next({
+    request: {
+      headers: requestHeadersWithPathname(request, pathname),
+    },
+  });
+}
+
 export async function proxy(request: NextRequest) {
-  if (METADATA_PATHS.has(request.nextUrl.pathname)) {
+  const pathname = request.nextUrl.pathname;
+
+  if (METADATA_PATHS.has(pathname)) {
     return NextResponse.next();
   }
 
-  let supabaseResponse = NextResponse.next({ request });
+  let supabaseResponse = nextWithPathname(request, pathname);
 
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -35,7 +56,7 @@ export async function proxy(request: NextRequest) {
       },
       setAll(cookiesToSet) {
         cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
-        supabaseResponse = NextResponse.next({ request });
+        supabaseResponse = nextWithPathname(request, pathname);
         cookiesToSet.forEach(({ name, value, options }) =>
           supabaseResponse.cookies.set(name, value, options),
         );
@@ -47,7 +68,6 @@ export async function proxy(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  const pathname = request.nextUrl.pathname;
   const allowedEmail = process.env.ALLOWED_OWNER_EMAIL?.trim().toLowerCase();
   const emailAuthorized = !user
     ? true
@@ -63,7 +83,9 @@ export async function proxy(request: NextRequest) {
     return NextResponse.redirect(loginUrl);
   }
 
-  if (!user && !isPublicPath(pathname)) {
+  const scheduleReconcile = isScheduleReconcile(request, pathname);
+
+  if (!user && !isPublicPath(pathname) && !scheduleReconcile) {
     if (pathname.startsWith('/api/')) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
