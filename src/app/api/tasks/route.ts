@@ -1,0 +1,314 @@
+import { NextResponse } from 'next/server';
+import { z } from 'zod';
+import { metric } from '@vercel/functions';
+import { getAuthenticatedOwner } from '@/lib/supabase/auth';
+import { formatDateInTimeZone, isValidTimeZone } from '@/lib/format';
+import { shiftDayDate } from '@/lib/analytics/insights';
+
+const DateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const UuidString = z.string().uuid();
+const PrioritySlot = z.union([z.literal(1), z.literal(2), z.literal(3)]);
+
+const CreateTaskSchema = z.object({
+  id: UuidString.optional(),
+  title: z.string().trim().min(1).max(200),
+  notes: z.string().max(4000).nullable().optional(),
+  scheduled_date: DateString.nullable().optional(),
+  due_date: DateString.nullable().optional(),
+  is_priority: z.boolean().optional(),
+  priority_slot: PrioritySlot.nullable().optional(),
+  goal_id: UuidString.nullable().optional(),
+  category: z.string().trim().max(40).nullable().optional(),
+  tags: z.array(z.string().trim().min(1).max(40)).max(12).optional(),
+  sort_order: z.number().int().optional(),
+  estimate_min: z.number().int().min(1).max(720).nullable().optional(),
+});
+
+const PatchTaskSchema = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('update'),
+    id: UuidString,
+    title: z.string().trim().min(1).max(200).optional(),
+    notes: z.string().max(4000).nullable().optional(),
+    scheduled_date: DateString.nullable().optional(),
+    due_date: DateString.nullable().optional(),
+    goal_id: UuidString.nullable().optional(),
+    category: z.string().trim().max(40).nullable().optional(),
+    tags: z.array(z.string().trim().min(1).max(40)).max(12).optional(),
+    estimate_min: z.number().int().min(1).max(720).nullable().optional(),
+    status: z.enum(['todo', 'archived']).optional(),
+  }),
+  z.object({
+    action: z.literal('complete'),
+    id: UuidString,
+    done: z.boolean(),
+    completed_day_date: DateString,
+  }),
+  z.object({
+    action: z.literal('priority'),
+    id: UuidString,
+    slot: PrioritySlot.nullable(),
+    scheduled_date: DateString.nullable(),
+  }),
+  z.object({
+    action: z.literal('reorder'),
+    ids: z.array(UuidString).min(1).max(200),
+  }),
+  z.object({
+    action: z.literal('rollover'),
+    today: DateString,
+  }),
+]);
+
+function statusForDbError(code: string | undefined): number {
+  if (code === 'P0002') return 404;
+  if (code === '22023') return 400;
+  if (code === '23505') return 409;
+  return 500;
+}
+
+function normalizePriority(input: {
+  is_priority?: boolean;
+  priority_slot?: 1 | 2 | 3 | null;
+}): { is_priority: boolean; priority_slot: 1 | 2 | 3 | null } {
+  let isPriority = input.is_priority ?? false;
+  let slot = input.priority_slot ?? null;
+  if (slot != null) isPriority = true;
+  if (isPriority && slot == null) slot = 1;
+  if (!isPriority) slot = null;
+  return { is_priority: isPriority, priority_slot: slot };
+}
+
+export async function GET() {
+  const { supabase, user } = await getAuthenticatedOwner();
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('timezone')
+    .eq('id', user.id)
+    .maybeSingle();
+  const tz = isValidTimeZone(profile?.timezone) ? profile.timezone : 'America/New_York';
+  const cutoff = shiftDayDate(formatDateInTimeZone(new Date(), tz), -95);
+
+  const { data, error } = await supabase
+    .from('tasks')
+    .select('*')
+    .eq('user_id', user.id)
+    .or(`status.neq.done,completed_day_date.gte.${cutoff}`)
+    .order('sort_order', { ascending: true })
+    .order('created_at', { ascending: false })
+    .limit(400);
+
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  return NextResponse.json({ tasks: data ?? [] });
+}
+
+export async function POST(request: Request) {
+  const { supabase, user } = await getAuthenticatedOwner();
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+  const body = await request.json().catch(() => null);
+  const parsed = CreateTaskSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: 'Invalid task fields' }, { status: 400 });
+  }
+
+  if (parsed.data.id) {
+    const { data: existing } = await supabase
+      .from('tasks')
+      .select('*')
+      .eq('id', parsed.data.id)
+      .eq('user_id', user.id)
+      .maybeSingle();
+    if (existing) {
+      return NextResponse.json({ task: existing }, { status: 200 });
+    }
+  }
+
+  const { is_priority, priority_slot } = normalizePriority(parsed.data);
+  const scheduledDate = parsed.data.scheduled_date ?? null;
+  const wantsPriority = is_priority && priority_slot != null;
+
+  const { data, error } = await supabase
+    .from('tasks')
+    .insert({
+      ...(parsed.data.id ? { id: parsed.data.id } : {}),
+      user_id: user.id,
+      title: parsed.data.title,
+      notes: parsed.data.notes ?? null,
+      scheduled_date: scheduledDate,
+      due_date: parsed.data.due_date ?? null,
+      is_priority: wantsPriority ? false : is_priority,
+      priority_slot: wantsPriority ? null : priority_slot,
+      goal_id: parsed.data.goal_id ?? null,
+      category: parsed.data.category ?? null,
+      tags: parsed.data.tags ?? [],
+      sort_order: parsed.data.sort_order ?? 0,
+      estimate_min: parsed.data.estimate_min ?? null,
+    })
+    .select('*')
+    .single();
+
+  if (error) {
+    if (error.code === '23505' && parsed.data.id) {
+      const { data: raced } = await supabase
+        .from('tasks')
+        .select('*')
+        .eq('id', parsed.data.id)
+        .eq('user_id', user.id)
+        .maybeSingle();
+      if (raced) {
+        return NextResponse.json({ task: raced }, { status: 200 });
+      }
+    }
+    metric('tasks.created', 1, { outcome: 'error' });
+    return NextResponse.json(
+      { error: error.message },
+      { status: statusForDbError(error.code) },
+    );
+  }
+
+  if (!wantsPriority) {
+    metric('tasks.created', 1, { outcome: 'success' });
+    return NextResponse.json({ task: data }, { status: 201 });
+  }
+
+  const { data: prioritized, error: priorityError } = await supabase.rpc('set_task_priority', {
+    p_task_id: data.id,
+    p_slot: priority_slot,
+    p_scheduled_date: (scheduledDate ?? null) as unknown as string,
+  });
+
+  if (priorityError || !prioritized) {
+    metric('tasks.created', 1, { outcome: 'error' });
+    return NextResponse.json(
+      { error: priorityError?.message || 'Could not set task priority' },
+      { status: statusForDbError(priorityError?.code) },
+    );
+  }
+
+  metric('tasks.created', 1, { outcome: 'success' });
+  return NextResponse.json({ task: prioritized }, { status: 201 });
+}
+
+export async function PATCH(request: Request) {
+  const { supabase, user } = await getAuthenticatedOwner();
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+  const body = await request.json().catch(() => null);
+  const parsed = PatchTaskSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: 'Invalid task patch payload' }, { status: 400 });
+  }
+
+  const payload = parsed.data;
+
+  if (payload.action === 'update') {
+    const { action: _action, id, ...fields } = payload;
+    void _action;
+
+    const { data, error } = await supabase
+      .from('tasks')
+      .update({
+        ...fields,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', id)
+      .eq('user_id', user.id)
+      .select('*')
+      .maybeSingle();
+
+    if (error) {
+      return NextResponse.json(
+        { error: error.message },
+        { status: statusForDbError(error.code) },
+      );
+    }
+    if (!data) return NextResponse.json({ error: 'Task not found' }, { status: 404 });
+    return NextResponse.json({ task: data });
+  }
+
+  if (payload.action === 'complete') {
+    const { data, error } = await supabase.rpc('complete_task', {
+      p_task_id: payload.id,
+      p_done: payload.done,
+      p_completed_day_date: payload.completed_day_date,
+    });
+
+    if (error || !data) {
+      metric('tasks.completed', 1, { outcome: 'error' });
+      return NextResponse.json(
+        { error: error?.message || 'Could not update task completion' },
+        { status: statusForDbError(error?.code) },
+      );
+    }
+
+    metric('tasks.completed', 1, { outcome: 'success' });
+    return NextResponse.json({ task: data });
+  }
+
+  if (payload.action === 'priority') {
+    const { data, error } = await supabase.rpc('set_task_priority', {
+      p_task_id: payload.id,
+      p_slot: payload.slot as unknown as number,
+      p_scheduled_date: payload.scheduled_date as unknown as string,
+    });
+
+    if (error || !data) {
+      return NextResponse.json(
+        { error: error?.message || 'Could not set task priority' },
+        { status: statusForDbError(error?.code) },
+      );
+    }
+    return NextResponse.json({ task: data });
+  }
+
+  if (payload.action === 'reorder') {
+    const { data, error } = await supabase.rpc('reorder_tasks', {
+      p_ids: payload.ids,
+    });
+
+    if (error) {
+      return NextResponse.json(
+        { error: error.message },
+        { status: statusForDbError(error.code) },
+      );
+    }
+    return NextResponse.json({ tasks: data ?? [] });
+  }
+
+  const { data, error } = await supabase.rpc('rollover_open_tasks', {
+    p_today: payload.today,
+  });
+
+  if (error) {
+    return NextResponse.json(
+      { error: error.message },
+      { status: statusForDbError(error.code) },
+    );
+  }
+  return NextResponse.json({ tasks: data ?? [] });
+}
+
+export async function DELETE(request: Request) {
+  const { supabase, user } = await getAuthenticatedOwner();
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+  const id = new URL(request.url).searchParams.get('id');
+  if (!id || !UuidString.safeParse(id).success) {
+    return NextResponse.json({ error: 'Missing or invalid id' }, { status: 400 });
+  }
+
+  const { data, error } = await supabase
+    .from('tasks')
+    .delete()
+    .eq('id', id)
+    .eq('user_id', user.id)
+    .select('id')
+    .maybeSingle();
+
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (!data) return NextResponse.json({ error: 'Task not found' }, { status: 404 });
+  return NextResponse.json({ deleted: true, id });
+}

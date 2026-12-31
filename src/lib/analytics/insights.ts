@@ -1,11 +1,19 @@
-import { getHourInTimeZone, getTimeOfDayFromHour } from '@/lib/format';
+import { formatDateInTimeZone, getHourInTimeZone, getTimeOfDayFromHour } from '@/lib/format';
 import type {
+  ActiveFocusSession,
   BaselineMetric,
   CalibrationProgress,
   CurrentVitals,
   DailyEntry,
   DailyEntryRow,
   DaySummary,
+  ExecutionConsistency,
+  FocusKind,
+  FocusMode,
+  Habit,
+  HabitLog,
+  HabitRecoveryImpact,
+  HabitRecoveryImpactItem,
   HydrationCorrelation,
   HydrationLog,
   InsightReadiness,
@@ -13,12 +21,15 @@ import type {
   PersonalBaselines,
   PersonalInsights,
   QuickNoteItem,
+  RecoveryZoneExecution,
+  RecoveryZoneExecutionRow,
   SleepArchitectureSummary,
   SleepStudyCorrelation,
   StrainLoadSummary,
   StudySession,
   StudySubjectStat,
   StudyTimeOfDayStat,
+  Task,
   TimeOfDay,
   WhoopDailyMetric,
   WhoopWorkout,
@@ -91,6 +102,142 @@ export function normalizeDailyEntry(row: DailyEntryRow): DailyEntry {
   return {
     ...row,
     quick_notes: normalizeQuickNotes(row.quick_notes),
+  };
+}
+
+const FOCUS_MODES: FocusMode[] = ['stopwatch', 'pomodoro', 'countdown'];
+const FOCUS_KINDS: FocusKind[] = ['study', 'deep_work', 'reading', 'building'];
+
+function asObjectRecord(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  return raw as Record<string, unknown>;
+}
+
+/** Validates `profiles.active_focus` jsonb or a localStorage payload into a live focus session. */
+export function parseActiveFocus(raw: unknown): ActiveFocusSession | null {
+  if (raw == null) return null;
+
+  let value: unknown = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      value = JSON.parse(trimmed) as unknown;
+    } catch {
+      return null;
+    }
+  }
+
+  const obj = asObjectRecord(value);
+  if (!obj) return null;
+
+  const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+  const startedAtRaw = obj.startedAt ?? obj.started_at;
+  const startedAt = typeof startedAtRaw === 'string' ? startedAtRaw : '';
+  if (!id || !startedAt || !Number.isFinite(Date.parse(startedAt))) return null;
+
+  const pausedRaw = obj.pausedAt !== undefined ? obj.pausedAt : obj.paused_at;
+  let pausedAt: string | null = null;
+  if (pausedRaw != null) {
+    if (typeof pausedRaw !== 'string' || !Number.isFinite(Date.parse(pausedRaw))) return null;
+    pausedAt = pausedRaw;
+  }
+
+  const accumulatedRaw = obj.accumulatedMs ?? obj.accumulated_ms ?? 0;
+  const accumulatedMs = typeof accumulatedRaw === 'number' ? accumulatedRaw : Number(accumulatedRaw);
+  if (!Number.isFinite(accumulatedMs) || accumulatedMs < 0) return null;
+
+  const modeRaw = obj.mode;
+  if (typeof modeRaw !== 'string' || !FOCUS_MODES.includes(modeRaw as FocusMode)) return null;
+
+  const plannedRaw = obj.plannedMin !== undefined ? obj.plannedMin : obj.planned_min;
+  let plannedMin: number | null = null;
+  if (plannedRaw != null) {
+    const n = typeof plannedRaw === 'number' ? plannedRaw : Number(plannedRaw);
+    if (!Number.isFinite(n)) return null;
+    plannedMin = n;
+  }
+
+  const kindRaw = obj.kind ?? 'study';
+  if (typeof kindRaw !== 'string' || !FOCUS_KINDS.includes(kindRaw as FocusKind)) return null;
+
+  const subject = typeof obj.subject === 'string' ? obj.subject.trim() : '';
+  if (!subject) return null;
+
+  const taskRaw = obj.taskId !== undefined ? obj.taskId : obj.task_id;
+  let taskId: string | null = null;
+  if (taskRaw != null) {
+    if (typeof taskRaw !== 'string' || !taskRaw.trim()) return null;
+    taskId = taskRaw.trim();
+  }
+
+  return {
+    id,
+    startedAt,
+    pausedAt,
+    accumulatedMs,
+    mode: modeRaw as FocusMode,
+    plannedMin,
+    kind: kindRaw as FocusKind,
+    subject,
+    taskId,
+  };
+}
+
+function habitCreatedLocalDay(createdAt: string, timezone?: string): string {
+  if (timezone) return formatDateInTimeZone(createdAt, timezone);
+  const parsed = Date.parse(createdAt);
+  if (Number.isFinite(parsed)) return new Date(parsed).toISOString().slice(0, 10);
+  return createdAt.slice(0, 10);
+}
+
+function eachDayInclusive(startDate: string, endDate: string): string[] {
+  const days: string[] = [];
+  let cursor = startDate;
+  while (cursor <= endDate) {
+    days.push(cursor);
+    cursor = shiftDayDate(cursor, 1);
+    if (days.length > 400) break;
+  }
+  return days;
+}
+
+function getRecoveryZone(score: number): 'green' | 'amber' | 'red' {
+  if (score >= 67) return 'green';
+  if (score >= 34) return 'amber';
+  return 'red';
+}
+
+export function computeHabitAdherenceWindow(params: {
+  habits: Habit[];
+  habitLogs: HabitLog[];
+  startDate: string;
+  endDate: string;
+  timezone?: string;
+}): { completed: number; eligible: number; rate: number | null } {
+  const activeDaily = params.habits.filter((h) => !h.archived && h.cadence === 'daily');
+  const completedKeys = new Set(
+    params.habitLogs
+      .filter((log) => log.completed === true)
+      .map((log) => `${log.habit_id}:${log.day_date}`),
+  );
+
+  let eligible = 0;
+  let completed = 0;
+  const days = eachDayInclusive(params.startDate, params.endDate);
+  for (const habit of activeDaily) {
+    const createdDay = habitCreatedLocalDay(habit.created_at, params.timezone);
+    for (const day of days) {
+      if (createdDay > day || day > params.endDate) continue;
+      eligible += 1;
+      if (completedKeys.has(`${habit.id}:${day}`)) completed += 1;
+    }
+  }
+
+  return {
+    completed,
+    eligible,
+    rate: eligible > 0 ? Math.round((completed / eligible) * 100) / 100 : null,
   };
 }
 
@@ -208,6 +355,9 @@ export function computePersonalInsights(params: {
   studySessions: StudySession[];
   hydrationLogs: HydrationLog[];
   goalMl: number;
+  tasks?: Task[];
+  habits?: Habit[];
+  habitLogs?: HabitLog[];
 }): PersonalInsights {
   const {
     range,
@@ -220,6 +370,9 @@ export function computePersonalInsights(params: {
     studySessions,
     hydrationLogs,
     goalMl,
+    tasks = [],
+    habits = [],
+    habitLogs = [],
   } = params;
 
   const allMetrics = rawMetrics.filter(isSubstantiveWhoopDay);
@@ -719,6 +872,307 @@ export function computePersonalInsights(params: {
     summary: hydrationSummary,
   };
 
+  // 8. Habit completion -> next-day recovery & sleep (explicit logs only)
+  const dailyHabits = habits.filter((h) => !h.archived && h.cadence === 'daily');
+  const habitImpactItems: HabitRecoveryImpactItem[] = dailyHabits.map((habit) => {
+    const completedRec: number[] = [];
+    const skippedRec: number[] = [];
+    const completedSleep: number[] = [];
+    const skippedSleep: number[] = [];
+    let nCompleted = 0;
+    let nSkipped = 0;
+
+    for (const log of habitLogs) {
+      if (log.habit_id !== habit.id) continue;
+      if (log.day_date < cutoffDate || log.day_date > todayDate) continue;
+      if (log.completed !== true && log.completed !== false) continue;
+
+      const nextDay = shiftDayDate(log.day_date, 1);
+      const nextMetrics = metricsByDate.get(nextDay);
+      if (!nextMetrics) continue;
+      const nextRecovery = toNum(nextMetrics.recovery_score);
+      const nextSleep = toNum(nextMetrics.sleep_duration_min);
+      if (nextRecovery == null && nextSleep == null) continue;
+
+      if (log.completed === true) {
+        nCompleted += 1;
+        if (nextRecovery != null) completedRec.push(nextRecovery);
+        if (nextSleep != null) completedSleep.push(nextSleep);
+      } else {
+        nSkipped += 1;
+        if (nextRecovery != null) skippedRec.push(nextRecovery);
+        if (nextSleep != null) skippedSleep.push(nextSleep);
+      }
+    }
+
+    const avgNextRecoveryCompleted = mean(completedRec, 0);
+    const avgNextRecoverySkipped = mean(skippedRec, 0);
+    const avgNextSleepMinCompleted = mean(completedSleep, 0);
+    const avgNextSleepMinSkipped = mean(skippedSleep, 0);
+    const deltaRecovery =
+      avgNextRecoveryCompleted != null && avgNextRecoverySkipped != null
+        ? Math.round(avgNextRecoveryCompleted - avgNextRecoverySkipped)
+        : null;
+    const deltaSleepMin =
+      avgNextSleepMinCompleted != null && avgNextSleepMinSkipped != null
+        ? Math.round(avgNextSleepMinCompleted - avgNextSleepMinSkipped)
+        : null;
+
+    const hasDelta = deltaRecovery != null || deltaSleepMin != null;
+    const state: InsightReadiness =
+      nCompleted >= CORRELATION_READY_N && nSkipped >= CORRELATION_READY_N && hasDelta
+        ? 'ready'
+        : nCompleted >= CORRELATION_PROVISIONAL_N &&
+            nSkipped >= CORRELATION_PROVISIONAL_N &&
+            hasDelta
+          ? 'provisional'
+          : 'locked';
+
+    let summary = `Need 5 completed and 5 skipped paired days for ${habit.name} (${nCompleted} completed / ${nSkipped} skipped).`;
+    if (state !== 'locked') {
+      const prefix = state === 'provisional' ? 'Early signal' : 'Observed difference';
+      if (avgNextRecoveryCompleted != null && avgNextRecoverySkipped != null) {
+        summary = `${prefix}: ${habit.name} preceded ${avgNextRecoveryCompleted}% recovery (n=${nCompleted}) vs ${avgNextRecoverySkipped}% after skips (n=${nSkipped}).`;
+      } else if (avgNextSleepMinCompleted != null && avgNextSleepMinSkipped != null) {
+        summary = `${prefix}: ${habit.name} preceded ${avgNextSleepMinCompleted} min sleep (n=${nCompleted}) vs ${avgNextSleepMinSkipped} min after skips (n=${nSkipped}).`;
+      }
+    }
+
+    return {
+      habitId: habit.id,
+      name: habit.name,
+      state,
+      nCompleted,
+      nSkipped,
+      avgNextRecoveryCompleted,
+      avgNextRecoverySkipped,
+      deltaRecovery,
+      avgNextSleepMinCompleted,
+      avgNextSleepMinSkipped,
+      deltaSleepMin,
+      summary,
+    };
+  });
+
+  const habitRecoveryImpact: HabitRecoveryImpact = {
+    state: habitImpactItems.some((item) => item.state === 'ready')
+      ? 'ready'
+      : habitImpactItems.some((item) => item.state === 'provisional')
+        ? 'provisional'
+        : 'locked',
+    habits: habitImpactItems,
+  };
+
+  // 9. Recovery zone -> same-day execution (focus, tasks, habits)
+  const focusMinByDay = new Map<string, number>();
+  for (const session of studySessions) {
+    focusMinByDay.set(session.day_date, (focusMinByDay.get(session.day_date) ?? 0) + session.duration_min);
+  }
+
+  const tasksDoneByDay = new Map<string, number>();
+  for (const task of tasks) {
+    if (task.status !== 'done' || !task.completed_day_date) continue;
+    tasksDoneByDay.set(
+      task.completed_day_date,
+      (tasksDoneByDay.get(task.completed_day_date) ?? 0) + 1,
+    );
+  }
+
+  const habitLogsByDay = new Map<string, HabitLog[]>();
+  for (const log of habitLogs) {
+    const list = habitLogsByDay.get(log.day_date) ?? [];
+    list.push(log);
+    habitLogsByDay.set(log.day_date, list);
+  }
+
+  const zoneDays: Record<'green' | 'amber' | 'red', string[]> = {
+    green: [],
+    amber: [],
+    red: [],
+  };
+  for (const metric of rangeMetrics) {
+    const score = toNum(metric.recovery_score);
+    if (score == null) continue;
+    zoneDays[getRecoveryZone(score)].push(metric.day_date);
+  }
+
+  const zoneRows: RecoveryZoneExecutionRow[] = (['green', 'amber', 'red'] as const).map((zone) => {
+    const days = zoneDays[zone];
+    const focusVals = days.map((day) => focusMinByDay.get(day) ?? 0);
+    const taskVals = days.map((day) => tasksDoneByDay.get(day) ?? 0);
+    const habitPcts: number[] = [];
+    for (const day of days) {
+      const dayLogs = habitLogsByDay.get(day) ?? [];
+      if (dayLogs.length === 0) continue;
+      const completedCount = dayLogs.filter((log) => log.completed === true).length;
+      habitPcts.push(Math.round((completedCount / dayLogs.length) * 100));
+    }
+    return {
+      zone,
+      days: days.length,
+      avgFocusMin: days.length === 0 ? null : mean(focusVals, 0),
+      avgTasksCompleted: days.length === 0 ? null : mean(taskVals, 1),
+      avgHabitCompletionPct: mean(habitPcts, 0),
+      habitLoggedDays: habitPcts.length,
+    };
+  });
+
+  const readyZones = zoneRows.filter((row) => row.days >= CORRELATION_READY_N);
+  const provisionalZones = zoneRows.filter((row) => row.days >= CORRELATION_PROVISIONAL_N);
+  const recoveryZoneState: InsightReadiness =
+    readyZones.length >= 2 ? 'ready' : provisionalZones.length >= 2 ? 'provisional' : 'locked';
+
+  const zoneCounts = {
+    green: zoneRows.find((row) => row.zone === 'green')?.days ?? 0,
+    amber: zoneRows.find((row) => row.zone === 'amber')?.days ?? 0,
+    red: zoneRows.find((row) => row.zone === 'red')?.days ?? 0,
+  };
+
+  let recoveryZoneSummary = `Need scored recovery days in at least two zones (${zoneCounts.green} green / ${zoneCounts.amber} amber / ${zoneCounts.red} red; ${CORRELATION_READY_N}+ days each) to compare focus, tasks, and habits.`;
+  if (recoveryZoneState !== 'locked') {
+    const qualifying = (recoveryZoneState === 'ready' ? readyZones : provisionalZones).filter(
+      (row) => row.avgFocusMin != null,
+    );
+    if (qualifying.length >= 2) {
+      const sorted = [...qualifying].sort((a, b) => (b.avgFocusMin ?? 0) - (a.avgFocusMin ?? 0));
+      const best = sorted[0];
+      const worst = sorted[sorted.length - 1];
+      const prefix = recoveryZoneState === 'provisional' ? 'Early signal' : 'Observed difference';
+      recoveryZoneSummary = `${prefix}: ${best.zone} recovery days averaged ${best.avgFocusMin} focus min (n=${best.days}) vs ${worst.avgFocusMin} min on ${worst.zone} days (n=${worst.days}).`;
+    }
+  }
+
+  const recoveryZoneExecution: RecoveryZoneExecution = {
+    state: recoveryZoneState,
+    zones: zoneRows,
+    summary: recoveryZoneSummary,
+  };
+
+  // 10. Execution consistency (7d / 30d habit, task, and focus windows)
+  const window7Start = shiftDayDate(todayDate, -6);
+  const window30Start = shiftDayDate(todayDate, -29);
+  const habitAdherence7d = computeHabitAdherenceWindow({
+    habits,
+    habitLogs,
+    startDate: window7Start,
+    endDate: todayDate,
+    timezone,
+  });
+  const habitAdherence30d = computeHabitAdherenceWindow({
+    habits,
+    habitLogs,
+    startDate: window30Start,
+    endDate: todayDate,
+    timezone,
+  });
+
+  const tasksCompleted7d = tasks.filter(
+    (task) =>
+      task.status === 'done' &&
+      task.completed_day_date != null &&
+      task.completed_day_date >= window7Start &&
+      task.completed_day_date <= todayDate,
+  ).length;
+  const tasksCompleted30d = tasks.filter(
+    (task) =>
+      task.status === 'done' &&
+      task.completed_day_date != null &&
+      task.completed_day_date >= window30Start &&
+      task.completed_day_date <= todayDate,
+  ).length;
+
+  const mitPlanned7d = tasks.filter(
+    (task) =>
+      task.is_priority &&
+      task.scheduled_date != null &&
+      task.scheduled_date >= window7Start &&
+      task.scheduled_date <= todayDate,
+  ).length;
+  const mitCompleted7d = tasks.filter(
+    (task) =>
+      task.is_priority &&
+      task.status === 'done' &&
+      task.scheduled_date != null &&
+      task.scheduled_date >= window7Start &&
+      task.scheduled_date <= todayDate,
+  ).length;
+
+  const focusMinutes7d = studySessions
+    .filter((session) => session.day_date >= window7Start && session.day_date <= todayDate)
+    .reduce((acc, session) => acc + session.duration_min, 0);
+  const focusMinutes30d = studySessions
+    .filter((session) => session.day_date >= window30Start && session.day_date <= todayDate)
+    .reduce((acc, session) => acc + session.duration_min, 0);
+
+  const focusByDay7 = new Map<string, number>();
+  for (const session of studySessions) {
+    if (session.day_date < window7Start || session.day_date > todayDate) continue;
+    focusByDay7.set(session.day_date, (focusByDay7.get(session.day_date) ?? 0) + session.duration_min);
+  }
+  const focusDays7d = Array.from(focusByDay7.values()).filter((mins) => mins >= 25).length;
+
+  const openRolloverCount = tasks.filter(
+    (task) =>
+      task.status === 'todo' && task.scheduled_date != null && task.scheduled_date < todayDate,
+  ).length;
+
+  const activeDays30 = new Set<string>();
+  for (const session of studySessions) {
+    if (session.day_date >= window30Start && session.day_date <= todayDate && session.duration_min > 0) {
+      activeDays30.add(session.day_date);
+    }
+  }
+  for (const task of tasks) {
+    if (
+      task.status === 'done' &&
+      task.completed_day_date != null &&
+      task.completed_day_date >= window30Start &&
+      task.completed_day_date <= todayDate
+    ) {
+      activeDays30.add(task.completed_day_date);
+    }
+  }
+  for (const log of habitLogs) {
+    if (log.completed === true && log.day_date >= window30Start && log.day_date <= todayDate) {
+      activeDays30.add(log.day_date);
+    }
+  }
+  const activeDays30d = activeDays30.size;
+
+  const executionState: InsightReadiness =
+    habitAdherence7d.eligible < 7 && tasksCompleted7d === 0 && focusMinutes7d === 0
+      ? 'locked'
+      : habitAdherence30d.eligible >= 21 || (dailyHabits.length === 0 && activeDays30d >= 14)
+        ? 'ready'
+        : 'provisional';
+
+  let executionSummary = `Need more execution history: log daily habits, complete tasks, or record focus time.`;
+  if (executionState !== 'locked') {
+    const habitCopy =
+      habitAdherence7d.rate != null
+        ? `${habitAdherence7d.completed}/${habitAdherence7d.eligible} habit check-ins`
+        : 'no daily habit eligibility yet';
+    executionSummary = `Last 7 days: ${habitCopy}, ${tasksCompleted7d} tasks completed, ${focusMinutes7d} focus min across ${focusDays7d} day${focusDays7d === 1 ? '' : 's'}.`;
+    if (openRolloverCount > 0) {
+      executionSummary += ` ${openRolloverCount} open task${openRolloverCount === 1 ? '' : 's'} still scheduled before today.`;
+    }
+  }
+
+  const executionConsistency: ExecutionConsistency = {
+    state: executionState,
+    habitAdherence7d,
+    habitAdherence30d,
+    tasksCompleted7d,
+    tasksCompleted30d,
+    mitCompleted7d,
+    mitPlanned7d,
+    focusMinutes7d,
+    focusMinutes30d,
+    focusDays7d,
+    openRolloverCount,
+    summary: executionSummary,
+  };
+
   const rangeHrvs = rangeMetrics
     .map((m) => toNum(m.hrv_rmssd_milli))
     .filter((v): v is number => v != null);
@@ -744,6 +1198,9 @@ export function computePersonalInsights(params: {
     },
     sleepToStudy,
     hydrationImpact,
+    habitRecoveryImpact,
+    recoveryZoneExecution,
+    executionConsistency,
     hrvPeak: rangeHrvs.length > 0 ? Math.round(Math.max(...rangeHrvs)) : null,
     rhrFloor: rangeRhrs.length > 0 ? Math.round(Math.min(...rangeRhrs)) : null,
   };
@@ -757,7 +1214,11 @@ export function buildDayArchive(params: {
   hydrationByDay: Record<string, number>;
   dailyEntries: DailyEntry[];
   studySessions: StudySession[];
+  tasks?: Task[];
+  habitLogs?: HabitLog[];
 }): DaySummary[] {
+  const tasks = params.tasks ?? [];
+  const habitLogs = params.habitLogs ?? [];
   const dateSet = new Set<string>([params.todayDate]);
   const whoopByDate = new Map<string, WhoopDailyMetric>();
   for (const m of params.historyMetrics) {
@@ -802,10 +1263,32 @@ export function buildDayArchive(params: {
     studyByDate.set(s.day_date, list);
   }
 
+  const tasksByCompletedDay = new Map<string, Task[]>();
+  for (const task of tasks) {
+    if (task.status !== 'done' || !task.completed_day_date) continue;
+    dateSet.add(task.completed_day_date);
+    const list = tasksByCompletedDay.get(task.completed_day_date) ?? [];
+    list.push(task);
+    tasksByCompletedDay.set(task.completed_day_date, list);
+  }
+
+  const habitLogsByDate = new Map<string, HabitLog[]>();
+  for (const log of habitLogs) {
+    dateSet.add(log.day_date);
+    const list = habitLogsByDate.get(log.day_date) ?? [];
+    list.push(log);
+    habitLogsByDate.set(log.day_date, list);
+  }
+
   const sortedDates = Array.from(dateSet).sort((a, b) => (a < b ? 1 : -1));
 
   return sortedDates.map((dayDate) => {
     const studies = studyByDate.get(dayDate) ?? [];
+    const focusMinutes = studies.reduce((acc, s) => acc + s.duration_min, 0);
+    const tasksCompleted = tasksByCompletedDay.get(dayDate) ?? [];
+    const dayHabitLogs = habitLogsByDate.get(dayDate) ?? [];
+    const habitCompletedCount = dayHabitLogs.filter((log) => log.completed === true).length;
+    const habitLoggedCount = dayHabitLogs.length;
     return {
       dayDate,
       whoop: whoopByDate.get(dayDate) ?? null,
@@ -813,7 +1296,18 @@ export function buildDayArchive(params: {
       workoutSessions: sessionsByDate.get(dayDate) ?? [],
       hydrationMl: params.hydrationByDay[dayDate] ?? 0,
       studySessions: studies,
-      studyMinutes: studies.reduce((acc, s) => acc + s.duration_min, 0),
+      studyMinutes: focusMinutes,
+      focusMinutes,
+      tasksCompleted,
+      tasksCompletedCount: tasksCompleted.length,
+      mitCompletedCount: tasksCompleted.filter((task) => task.is_priority === true).length,
+      habitLogs: dayHabitLogs,
+      habitCompletedCount,
+      habitLoggedCount,
+      habitCompletionRate:
+        habitLoggedCount > 0
+          ? Math.round((habitCompletedCount / habitLoggedCount) * 100) / 100
+          : null,
       entry: entryByDate.get(dayDate) ?? null,
     };
   });

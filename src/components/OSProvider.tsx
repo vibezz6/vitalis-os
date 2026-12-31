@@ -8,27 +8,47 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import {
   buildDayArchive,
+  computeHabitAdherenceWindow,
   computePersonalInsights,
   isSubstantiveWhoopDay,
+  parseActiveFocus,
   resolveCurrentVitals,
   shiftDayDate,
 } from '@/lib/analytics/insights';
-import { getClientTimeZone, getClientTodayDate, msUntilNextMidnight } from '@/lib/format';
+import {
+  getClientTimeZone,
+  getClientTodayDate,
+  getTimeOfDayNow,
+  msUntilNextMidnight,
+} from '@/lib/format';
 import type {
+  ActiveFocusSession,
   DailyEntry,
+  FocusKind,
+  FocusMode,
+  Goal,
+  GoalDomain,
+  GoalMilestone,
+  Habit,
+  HabitCadence,
+  HabitLog,
+  HabitTimeOfDay,
   HydrationLog,
   OSPayload,
   OSRange,
   PersonalInsights,
   Profile,
   QuickNoteItem,
+  Scratchpad,
   StudySession,
+  Task,
   TimeOfDay,
   WhoopErrorCode,
 } from '@/types/os';
@@ -49,6 +69,11 @@ export interface StudySessionInput {
   time_of_day?: TimeOfDay | null;
   focus_rating?: number | null;
   notes?: string | null;
+  kind?: FocusKind;
+  task_id?: string | null;
+  mode?: FocusMode | null;
+  planned_min?: number | null;
+  started_at?: string;
 }
 
 export interface ProfileUpdateInput {
@@ -60,6 +85,72 @@ export interface ProfileUpdateInput {
   height_in?: number | null;
   max_hr?: number;
   manifesto?: string;
+}
+
+export interface CreateTaskInput {
+  title: string;
+  notes?: string | null;
+  scheduled_date?: string | null;
+  due_date?: string | null;
+  is_priority?: boolean;
+  priority_slot?: 1 | 2 | 3 | null;
+  goal_id?: string | null;
+  category?: string | null;
+  estimate_min?: number | null;
+}
+
+export interface UpdateTaskPatch {
+  title?: string;
+  notes?: string | null;
+  scheduled_date?: string | null;
+  due_date?: string | null;
+  goal_id?: string | null;
+  status?: 'todo' | 'archived';
+}
+
+export interface CreateHabitInput {
+  name: string;
+  cadence?: HabitCadence;
+  target_days_per_week?: number;
+  time_of_day?: HabitTimeOfDay | null;
+}
+
+export interface CreateGoalInput {
+  title: string;
+  domain?: GoalDomain;
+  target_date?: string | null;
+  metric_label?: string | null;
+  current_value?: number;
+  target_value?: number | null;
+  unit?: string | null;
+  notes?: string | null;
+}
+
+export interface UpdateGoalPatch {
+  title?: string;
+  domain?: GoalDomain;
+  target_date?: string | null;
+  metric_label?: string | null;
+  current_value?: number;
+  target_value?: number | null;
+  unit?: string | null;
+  status?: Goal['status'];
+  notes?: string | null;
+}
+
+export interface StartFocusInput {
+  subject: string;
+  mode: FocusMode;
+  plannedMin?: number | null;
+  kind?: FocusKind;
+  taskId?: string | null;
+}
+
+export interface CompleteFocusOptions {
+  focusRating?: number | null;
+  notes?: string | null;
+  subjectOverride?: string;
+  minDurationOverride?: number;
 }
 
 interface OSContextValue {
@@ -102,11 +193,74 @@ interface OSContextValue {
   updateProfile: (
     patch: ProfileUpdateInput,
   ) => Promise<{ ok: boolean; profile?: Profile; error?: string }>;
+  createTask: (input: CreateTaskInput) => Promise<{ ok: boolean; task?: Task; error?: string }>;
+  toggleTaskComplete: (
+    taskId: string,
+    done: boolean,
+    completedDayDate?: string,
+  ) => Promise<{ ok: boolean; task?: Task; error?: string }>;
+  setTaskPriority: (
+    taskId: string,
+    slot: 1 | 2 | 3 | null,
+    scheduledDate: string | null,
+  ) => Promise<{ ok: boolean; task?: Task; error?: string }>;
+  updateTask: (
+    taskId: string,
+    patch: UpdateTaskPatch,
+  ) => Promise<{ ok: boolean; task?: Task; error?: string }>;
+  deleteTask: (taskId: string) => Promise<{ ok: boolean; error?: string }>;
+  rolloverOpenTasks: (
+    todayDate?: string,
+  ) => Promise<{ ok: boolean; tasks?: Task[]; error?: string }>;
+  createHabit: (input: CreateHabitInput) => Promise<{ ok: boolean; habit?: Habit; error?: string }>;
+  archiveHabit: (
+    habitId: string,
+    archived?: boolean,
+  ) => Promise<{ ok: boolean; habit?: Habit; error?: string }>;
+  toggleHabit: (
+    habitId: string,
+    dayDate?: string,
+    nextCompleted?: boolean,
+  ) => Promise<{ ok: boolean; log?: HabitLog; error?: string }>;
+  createGoal: (input: CreateGoalInput) => Promise<{ ok: boolean; goal?: Goal; error?: string }>;
+  incrementGoal: (
+    goalId: string,
+    delta: number,
+  ) => Promise<{ ok: boolean; goal?: Goal; error?: string }>;
+  updateGoal: (
+    goalId: string,
+    patch: UpdateGoalPatch,
+  ) => Promise<{ ok: boolean; goal?: Goal; error?: string }>;
+  deleteGoal: (goalId: string) => Promise<{ ok: boolean; error?: string }>;
+  createGoalMilestone: (
+    goalId: string,
+    title: string,
+    targetDate?: string | null,
+  ) => Promise<{ ok: boolean; milestone?: GoalMilestone; error?: string }>;
+  toggleGoalMilestone: (
+    milestoneId: string,
+    done: boolean,
+    doneDayDate?: string,
+  ) => Promise<{ ok: boolean; milestone?: GoalMilestone; error?: string }>;
+  deleteGoalMilestone: (milestoneId: string) => Promise<{ ok: boolean; error?: string }>;
+  saveScratchpad: (
+    body: string,
+  ) => Promise<{ ok: boolean; scratchpad?: Scratchpad; error?: string }>;
+  activeFocus: ActiveFocusSession | null;
+  startFocus: (input: StartFocusInput) => void;
+  pauseFocus: () => void;
+  resumeFocus: () => void;
+  discardFocus: () => void;
+  completeFocus: (
+    options?: CompleteFocusOptions,
+  ) => Promise<{ ok: boolean; session?: StudySession; error?: string }>;
   signOut: () => Promise<void>;
 }
 
 const OSContext = createContext<OSContextValue | null>(null);
 const PUBLIC_ROUTES = ['/login', '/privacy'];
+const ACTIVE_FOCUS_KEY = 'malexos:active-focus:v1';
+const ACTIVE_FOCUS_EVENT = 'malexos:active-focus';
 
 function createClientId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -119,7 +273,113 @@ function createClientId(): string {
   });
 }
 
-function rebuildDerived(base: OSPayload): OSPayload {
+function enqueueKeyed<T>(
+  queues: Map<string, Promise<unknown>>,
+  key: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  const prev = queues.get(key) ?? Promise.resolve();
+  const next = prev.then(task, task);
+  queues.set(
+    key,
+    next.catch(() => undefined),
+  );
+  return next;
+}
+
+function mergeById<T extends { id: string }>(server: T[], upserts: T[], deletes: Set<string>): T[] {
+  const byId = new Map<string, T>();
+  for (const row of server) byId.set(row.id, row);
+  for (const row of upserts) byId.set(row.id, row);
+  return Array.from(byId.values()).filter((row) => !deletes.has(row.id));
+}
+
+function habitLogKey(log: Pick<HabitLog, 'habit_id' | 'day_date'>): string {
+  return `${log.habit_id}:${log.day_date}`;
+}
+
+function mergeHabitLogs(server: HabitLog[], upserts: HabitLog[]): HabitLog[] {
+  const byKey = new Map<string, HabitLog>();
+  for (const log of server) byKey.set(habitLogKey(log), log);
+  for (const log of upserts) byKey.set(habitLogKey(log), log);
+  return Array.from(byKey.values()).sort((a, b) => (a.day_date < b.day_date ? 1 : -1));
+}
+
+function writeLocalActiveFocus(session: ActiveFocusSession | null) {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!session) window.localStorage.removeItem(ACTIVE_FOCUS_KEY);
+    else window.localStorage.setItem(ACTIVE_FOCUS_KEY, JSON.stringify(session));
+  } catch {
+    // Storage can be unavailable in private browsing; in-memory state still works.
+  }
+  try {
+    window.dispatchEvent(new Event(ACTIVE_FOCUS_EVENT));
+  } catch {
+    // Ignore environments where Event dispatch is unavailable.
+  }
+}
+
+function subscribeActiveFocus(onStoreChange: () => void) {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === ACTIVE_FOCUS_KEY || event.key === null) onStoreChange();
+  };
+  window.addEventListener('storage', onStorage);
+  window.addEventListener(ACTIVE_FOCUS_EVENT, onStoreChange);
+  return () => {
+    window.removeEventListener('storage', onStorage);
+    window.removeEventListener(ACTIVE_FOCUS_EVENT, onStoreChange);
+  };
+}
+
+function getActiveFocusSnapshot(): string {
+  try {
+    return window.localStorage.getItem(ACTIVE_FOCUS_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function getActiveFocusServerSnapshot(): string {
+  return '';
+}
+
+function elapsedFocusMs(session: ActiveFocusSession, now = Date.now()): number {
+  if (session.pausedAt) return Math.max(0, session.accumulatedMs);
+  const started = Date.parse(session.startedAt);
+  const extra = Number.isFinite(started) ? Math.max(0, now - started) : 0;
+  return Math.max(0, session.accumulatedMs + extra);
+}
+
+function sameScheduledDate(a: string | null, b: string | null): boolean {
+  return (a ?? null) === (b ?? null);
+}
+
+function isUuid(value: string | null | undefined): value is string {
+  return Boolean(
+    value &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value),
+  );
+}
+
+function sanitizePlannedMin(value: number | null | undefined): number | null {
+  if (value == null || !Number.isFinite(value)) return null;
+  const rounded = Math.round(value);
+  if (rounded < 1 || rounded > 720) return null;
+  return rounded;
+}
+
+function sanitizeFocusSession(session: ActiveFocusSession): ActiveFocusSession {
+  return {
+    ...session,
+    accumulatedMs: Math.min(86_400_000, Math.max(0, session.accumulatedMs)),
+    plannedMin: sanitizePlannedMin(session.plannedMin),
+    subject: session.subject.trim().slice(0, 80),
+    taskId: isUuid(session.taskId) ? session.taskId : null,
+  };
+}
+
+function rebuildDerived(base: OSPayload, liveFocus: ActiveFocusSession | null): OSPayload {
   const byDay: Record<string, number> = {};
   for (const row of base.hydration.logs) {
     byDay[row.day_date] = (byDay[row.day_date] ?? 0) + row.amount_ml;
@@ -130,9 +390,25 @@ function rebuildDerived(base: OSPayload): OSPayload {
   const todayMl = byDay[base.todayDate] ?? 0;
 
   const sevenDaysAgo = shiftDayDate(base.todayDate, -6);
-  const weeklyStudyMinutes = base.studySessions
+  const weeklyFocusMinutes = base.studySessions
     .filter((s) => s.day_date >= sevenDaysAgo)
     .reduce((acc, s) => acc + s.duration_min, 0);
+  const weeklyStudyMinutes = base.studySessions
+    .filter((s) => s.day_date >= sevenDaysAgo && s.kind === 'study')
+    .reduce((acc, s) => acc + s.duration_min, 0);
+  const weeklyTasksCompleted = base.tasks.filter(
+    (task) =>
+      task.status === 'done' &&
+      task.completed_day_date != null &&
+      task.completed_day_date >= sevenDaysAgo,
+  ).length;
+  const habitAdherence7d = computeHabitAdherenceWindow({
+    habits: base.habits,
+    habitLogs: base.habitLogs,
+    startDate: sevenDaysAgo,
+    endDate: base.todayDate,
+    timezone: base.timezone,
+  }).rate;
 
   const dayArchive = buildDayArchive({
     todayDate: base.todayDate,
@@ -142,6 +418,8 @@ function rebuildDerived(base: OSPayload): OSPayload {
     hydrationByDay: byDay,
     dailyEntries: base.dailyEntries,
     studySessions: base.studySessions,
+    tasks: base.tasks,
+    habitLogs: base.habitLogs,
   });
 
   return {
@@ -154,10 +432,14 @@ function rebuildDerived(base: OSPayload): OSPayload {
       todayMl,
       byDay,
     },
+    activeFocus: liveFocus,
     dayArchive,
     stats: {
       ...base.stats,
       weeklyStudyMinutes,
+      weeklyFocusMinutes,
+      weeklyTasksCompleted,
+      habitAdherence7d,
     },
   };
 }
@@ -175,6 +457,16 @@ export function OSProvider({ children }: { children: ReactNode }) {
   const [range, setRangeState] = useState<OSRange>(14);
   const [syncing, setSyncing] = useState(false);
   const [syncMode, setSyncMode] = useState<'incremental' | 'backfill' | null>(null);
+  const [focusDismissed, setFocusDismissed] = useState(false);
+  const storedFocusRaw = useSyncExternalStore(
+    subscribeActiveFocus,
+    getActiveFocusSnapshot,
+    getActiveFocusServerSnapshot,
+  );
+  const storedFocus = useMemo(
+    () => (storedFocusRaw ? parseActiveFocus(storedFocusRaw) : null),
+    [storedFocusRaw],
+  );
 
   // Pending optimistic overlays (preserved across background server refreshes!)
   const [pendingWaterAdds, setPendingWaterAdds] = useState<HydrationLog[]>([]);
@@ -185,6 +477,15 @@ export function OSProvider({ children }: { children: ReactNode }) {
   const [pendingBulletDeletes, setPendingBulletDeletes] = useState<Set<string>>(new Set());
   const [pendingStudyAdds, setPendingStudyAdds] = useState<StudySession[]>([]);
   const [pendingStudyDeletes, setPendingStudyDeletes] = useState<Set<string>>(new Set());
+  const [pendingTaskUpserts, setPendingTaskUpserts] = useState<Task[]>([]);
+  const [pendingTaskDeletes, setPendingTaskDeletes] = useState<Set<string>>(new Set());
+  const [pendingHabitUpserts, setPendingHabitUpserts] = useState<Habit[]>([]);
+  const [pendingHabitLogUpserts, setPendingHabitLogUpserts] = useState<HabitLog[]>([]);
+  const [pendingGoalUpserts, setPendingGoalUpserts] = useState<Goal[]>([]);
+  const [pendingGoalDeletes, setPendingGoalDeletes] = useState<Set<string>>(new Set());
+  const [pendingMilestoneUpserts, setPendingMilestoneUpserts] = useState<GoalMilestone[]>([]);
+  const [pendingMilestoneDeletes, setPendingMilestoneDeletes] = useState<Set<string>>(new Set());
+  const [pendingScratchpad, setPendingScratchpad] = useState<Scratchpad | null>(null);
 
   const fetchSeqRef = useRef(0);
   const hydratedFromServerRef = useRef(false);
@@ -195,6 +496,66 @@ export function OSProvider({ children }: { children: ReactNode }) {
   const waterQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const journalQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const profileQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const studyQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const taskQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
+  const habitQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
+  const goalQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
+  const scratchpadQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const scratchpadSeqRef = useRef(0);
+  const focusQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+
+  const serverFocus = useMemo(
+    () => parseActiveFocus(serverData?.activeFocus ?? null),
+    [serverData?.activeFocus],
+  );
+  const activeFocus = useMemo(
+    () => storedFocus ?? (focusDismissed ? null : serverFocus),
+    [focusDismissed, serverFocus, storedFocus],
+  );
+
+  const upsertPendingTasks = useCallback((rows: Task[]) => {
+    setPendingTaskUpserts((prev) => {
+      const byId = new Map(prev.map((row) => [row.id, row]));
+      for (const row of rows) byId.set(row.id, row);
+      return Array.from(byId.values());
+    });
+  }, []);
+
+  const clearPendingTasks = useCallback((ids: string[]) => {
+    const idSet = new Set(ids);
+    setPendingTaskUpserts((prev) => prev.filter((row) => !idSet.has(row.id)));
+  }, []);
+
+  const persistFocus = useCallback((session: ActiveFocusSession | null) => {
+    const safeSession = session ? sanitizeFocusSession(session) : null;
+    writeLocalActiveFocus(safeSession);
+    const run = async () => {
+      try {
+        if (safeSession) {
+          await fetch('/api/focus', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ activeFocus: safeSession }),
+          });
+        } else {
+          await fetch('/api/focus', { method: 'DELETE' });
+        }
+      } catch {
+        // Focus persistence is quiet; localStorage remains the live source of truth.
+      }
+    };
+    const next = focusQueueRef.current.then(run, run);
+    focusQueueRef.current = next;
+  }, []);
+
+  const applyActiveFocus = useCallback(
+    (session: ActiveFocusSession | null, persist: boolean) => {
+      setFocusDismissed(session == null);
+      if (persist) persistFocus(session);
+      else writeLocalActiveFocus(session);
+    },
+    [persistFocus],
+  );
 
   // Compose live optimistic view on top of latest server snapshot
   const data = useMemo<OSPayload | null>(() => {
@@ -259,15 +620,47 @@ export function OSProvider({ children }: { children: ReactNode }) {
       );
     }
 
-    return rebuildDerived({
-      ...serverData,
-      hydration: {
-        ...serverData.hydration,
-        logs: mergedWaterLogs,
+    const mergedTasks = mergeById(
+      serverData.tasks ?? [],
+      pendingTaskUpserts,
+      pendingTaskDeletes,
+    ).sort((a, b) => a.sort_order - b.sort_order || (a.created_at < b.created_at ? 1 : -1));
+    const mergedHabits = mergeById(serverData.habits ?? [], pendingHabitUpserts, new Set()).sort(
+      (a, b) => a.sort_order - b.sort_order || (a.created_at < b.created_at ? -1 : 1),
+    );
+    const mergedHabitLogs = mergeHabitLogs(serverData.habitLogs ?? [], pendingHabitLogUpserts);
+    const mergedGoals = mergeById(
+      serverData.goals ?? [],
+      pendingGoalUpserts,
+      pendingGoalDeletes,
+    ).sort((a, b) => a.sort_order - b.sort_order || (a.created_at < b.created_at ? 1 : -1));
+    const deletedGoalIds = pendingGoalDeletes;
+    const mergedMilestones = mergeById(
+      serverData.goalMilestones ?? [],
+      pendingMilestoneUpserts,
+      pendingMilestoneDeletes,
+    )
+      .filter((milestone) => !deletedGoalIds.has(milestone.goal_id))
+      .sort((a, b) => a.sort_order - b.sort_order || (a.created_at < b.created_at ? -1 : 1));
+
+    return rebuildDerived(
+      {
+        ...serverData,
+        hydration: {
+          ...serverData.hydration,
+          logs: mergedWaterLogs,
+        },
+        studySessions: mergedStudy,
+        dailyEntries: mergedEntries,
+        tasks: mergedTasks,
+        habits: mergedHabits,
+        habitLogs: mergedHabitLogs,
+        goals: mergedGoals,
+        goalMilestones: mergedMilestones,
+        scratchpad: pendingScratchpad ?? serverData.scratchpad ?? null,
       },
-      studySessions: mergedStudy,
-      dailyEntries: mergedEntries,
-    });
+      activeFocus,
+    );
   }, [
     serverData,
     pendingWaterAdds,
@@ -276,6 +669,16 @@ export function OSProvider({ children }: { children: ReactNode }) {
     pendingBulletDeletes,
     pendingStudyAdds,
     pendingStudyDeletes,
+    pendingTaskUpserts,
+    pendingTaskDeletes,
+    pendingHabitUpserts,
+    pendingHabitLogUpserts,
+    pendingGoalUpserts,
+    pendingGoalDeletes,
+    pendingMilestoneUpserts,
+    pendingMilestoneDeletes,
+    pendingScratchpad,
+    activeFocus,
   ]);
 
   // 0ms client-side insights recomputation when switching 14D / 30D / 90D
@@ -292,6 +695,9 @@ export function OSProvider({ children }: { children: ReactNode }) {
       studySessions: data.studySessions,
       hydrationLogs: data.hydration.logs,
       goalMl: data.hydration.goalMl,
+      tasks: data.tasks,
+      habits: data.habits,
+      habitLogs: data.habitLogs,
     });
   }, [data, range]);
 
@@ -467,6 +873,12 @@ export function OSProvider({ children }: { children: ReactNode }) {
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [fetchOS, isPublicRoute, serverData]);
+
+  // If localStorage is empty, copy the server focus session into localStorage once
+  useEffect(() => {
+    if (isPublicRoute || focusDismissed || storedFocus || !serverFocus) return;
+    writeLocalActiveFocus(sanitizeFocusSession(serverFocus));
+  }, [focusDismissed, isPublicRoute, serverFocus, storedFocus]);
 
   const setRange = useCallback((nextRange: OSRange) => {
     rangeTouchedRef.current = true;
@@ -814,7 +1226,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
     [applyEntryUpdate, enqueueJournalDay],
   );
 
-    // 0ms-optimistic study logging
+  // 0ms-optimistic study logging, serialized so overlapping writes stay ordered
   const logStudySession = useCallback(
     async (input: StudySessionInput) => {
       const clientId = createClientId();
@@ -826,47 +1238,70 @@ export function OSProvider({ children }: { children: ReactNode }) {
         subject: input.subject.trim(),
         topic: input.topic?.trim() || null,
         duration_min: input.duration_min,
-        started_at: nowIso,
+        started_at: input.started_at || nowIso,
         time_of_day: input.time_of_day ?? null,
         focus_rating: input.focus_rating ?? null,
         notes: input.notes?.trim() || null,
         created_at: nowIso,
+        kind: input.kind ?? 'study',
+        task_id: input.task_id ?? null,
+        mode: input.mode ?? null,
+        planned_min: input.planned_min ?? null,
       };
 
       setPendingStudyAdds((prev) => [optimisticSession, ...prev]);
 
-      try {
-        const res = await fetch('/api/study', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: clientId, ...input }),
-        });
-        const json = (await res.json().catch(() => ({}))) as {
-          session?: StudySession;
-          error?: string;
-        };
-        if (!res.ok || !json.session) {
+      const run = async () => {
+        try {
+          const res = await fetch('/api/study', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              id: clientId,
+              ...input,
+              planned_min:
+                input.planned_min === undefined
+                  ? undefined
+                  : sanitizePlannedMin(input.planned_min),
+              task_id:
+                input.task_id == null
+                  ? input.task_id
+                  : isUuid(input.task_id)
+                    ? input.task_id
+                    : null,
+            }),
+          });
+          const json = (await res.json().catch(() => ({}))) as {
+            session?: StudySession;
+            error?: string;
+          };
+          if (!res.ok || !json.session) {
+            setPendingStudyAdds((prev) => prev.filter((s) => s.id !== clientId));
+            return { ok: false, error: json.error || 'Could not save study block.' };
+          }
+          const saved = json.session;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  studySessions: [
+                    saved,
+                    ...prev.studySessions.filter((s) => s.id !== saved.id),
+                  ],
+                }
+              : prev,
+          );
           setPendingStudyAdds((prev) => prev.filter((s) => s.id !== clientId));
-          return { ok: false, error: json.error || 'Could not save study block.' };
+          return { ok: true, session: saved };
+        } catch {
+          setPendingStudyAdds((prev) => prev.filter((s) => s.id !== clientId));
+          return { ok: false, error: 'Network error saving study block.' };
         }
-        const saved = json.session;
-        setServerData((prev) =>
-          prev
-            ? {
-                ...prev,
-                studySessions: [
-                  saved,
-                  ...prev.studySessions.filter((s) => s.id !== saved.id),
-                ],
-              }
-            : prev,
-        );
-        setPendingStudyAdds((prev) => prev.filter((s) => s.id !== clientId));
-        return { ok: true, session: saved };
-      } catch {
-        setPendingStudyAdds((prev) => prev.filter((s) => s.id !== clientId));
-        return { ok: false, error: 'Network error saving study block.' };
-      }
+      };
+
+      const next = studyQueueRef.current.then(run, run);
+      studyQueueRef.current = next;
+      return next;
     },
     [data],
   );
@@ -878,39 +1313,45 @@ export function OSProvider({ children }: { children: ReactNode }) {
       return next;
     });
 
-    try {
-      const res = await fetch(`/api/study?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
-      if (!res.ok) {
+    const run = async () => {
+      try {
+        const res = await fetch(`/api/study?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+        if (!res.ok) {
+          setPendingStudyDeletes((prev) => {
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          });
+          return { ok: false, error: 'Could not delete study session.' };
+        }
+        setServerData((prev) =>
+          prev
+            ? {
+                ...prev,
+                studySessions: prev.studySessions.filter((s) => s.id !== id),
+              }
+            : prev,
+        );
+        setPendingStudyAdds((prev) => prev.filter((s) => s.id !== id));
         setPendingStudyDeletes((prev) => {
           const next = new Set(prev);
           next.delete(id);
           return next;
         });
-        return { ok: false, error: 'Could not delete study session.' };
+        return { ok: true };
+      } catch {
+        setPendingStudyDeletes((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+        return { ok: false, error: 'Network error deleting study session.' };
       }
-      setServerData((prev) =>
-        prev
-          ? {
-              ...prev,
-              studySessions: prev.studySessions.filter((s) => s.id !== id),
-            }
-          : prev,
-      );
-      setPendingStudyAdds((prev) => prev.filter((s) => s.id !== id));
-      setPendingStudyDeletes((prev) => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
-      return { ok: true };
-    } catch {
-      setPendingStudyDeletes((prev) => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
-      return { ok: false, error: 'Network error deleting study session.' };
-    }
+    };
+
+    const next = studyQueueRef.current.then(run, run);
+    studyQueueRef.current = next;
+    return next;
   }, []);
 
   // Serialized profile updates so older writes never overwrite newer values
@@ -953,12 +1394,1089 @@ export function OSProvider({ children }: { children: ReactNode }) {
     return next;
   }, []);
 
+  const createTask = useCallback(
+    async (input: CreateTaskInput) => {
+      const title = input.title.trim();
+      if (!title) return { ok: false, error: 'Enter a task title.' };
+      const clientId = createClientId();
+      const nowIso = new Date().toISOString();
+      const slot = input.priority_slot ?? null;
+      const optimistic: Task = {
+        id: clientId,
+        user_id: data?.user?.id || '',
+        title,
+        notes: input.notes?.trim() || null,
+        status: 'todo',
+        is_priority: Boolean(input.is_priority && slot),
+        priority_slot: input.is_priority && slot ? slot : null,
+        due_date: input.due_date ?? null,
+        scheduled_date: input.scheduled_date ?? null,
+        completed_at: null,
+        completed_day_date: null,
+        goal_id: input.goal_id ?? null,
+        category: input.category ?? null,
+        tags: [],
+        sort_order: 0,
+        estimate_min: input.estimate_min ?? null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      upsertPendingTasks([optimistic]);
+
+      return enqueueKeyed(taskQueuesRef.current, clientId, async () => {
+        try {
+          const res = await fetch('/api/tasks', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: clientId, ...input, title }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            clearPendingTasks([clientId]);
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as { task?: Task; error?: string };
+          if (!res.ok || !json.task) {
+            clearPendingTasks([clientId]);
+            return { ok: false, error: json.error || 'Could not create task.' };
+          }
+          const saved = json.task;
+          setServerData((prev) =>
+            prev
+              ? { ...prev, tasks: [saved, ...prev.tasks.filter((task) => task.id !== saved.id)] }
+              : prev,
+          );
+          clearPendingTasks([clientId]);
+          return { ok: true, task: saved };
+        } catch {
+          clearPendingTasks([clientId]);
+          return { ok: false, error: 'Network error creating task.' };
+        }
+      });
+    },
+    [clearPendingTasks, data?.user?.id, router, upsertPendingTasks],
+  );
+
+  const toggleTaskComplete = useCallback(
+    async (taskId: string, done: boolean, completedDayDate?: string) => {
+      const current = data?.tasks.find((task) => task.id === taskId);
+      if (!current) return { ok: false, error: 'Task not found.' };
+      const dayDate = completedDayDate || getClientTodayDate(serverData?.timezone);
+      const nowIso = new Date().toISOString();
+      const optimistic: Task = done
+        ? {
+            ...current,
+            status: 'done',
+            completed_at: nowIso,
+            completed_day_date: dayDate,
+            updated_at: nowIso,
+          }
+        : {
+            ...current,
+            status: 'todo',
+            completed_at: null,
+            completed_day_date: null,
+            updated_at: nowIso,
+          };
+      upsertPendingTasks([optimistic]);
+
+      return enqueueKeyed(taskQueuesRef.current, taskId, async () => {
+        try {
+          const res = await fetch('/api/tasks', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'complete',
+              id: taskId,
+              done,
+              completed_day_date: dayDate,
+            }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            clearPendingTasks([taskId]);
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as { task?: Task; error?: string };
+          if (!res.ok || !json.task) {
+            clearPendingTasks([taskId]);
+            return { ok: false, error: json.error || 'Could not update task.' };
+          }
+          const saved = json.task;
+          setServerData((prev) =>
+            prev
+              ? { ...prev, tasks: prev.tasks.map((task) => (task.id === saved.id ? saved : task)) }
+              : prev,
+          );
+          clearPendingTasks([taskId]);
+          return { ok: true, task: saved };
+        } catch {
+          clearPendingTasks([taskId]);
+          return { ok: false, error: 'Network error updating task.' };
+        }
+      });
+    },
+    [clearPendingTasks, data?.tasks, router, serverData?.timezone, upsertPendingTasks],
+  );
+
+  const setTaskPriority = useCallback(
+    async (taskId: string, slot: 1 | 2 | 3 | null, scheduledDate: string | null) => {
+      const current = data?.tasks.find((task) => task.id === taskId);
+      if (!current) return { ok: false, error: 'Task not found.' };
+      const nowIso = new Date().toISOString();
+      const displaced =
+        slot == null
+          ? []
+          : (data?.tasks ?? []).filter(
+              (task) =>
+                task.id !== taskId &&
+                task.status === 'todo' &&
+                task.is_priority &&
+                task.priority_slot === slot &&
+                sameScheduledDate(task.scheduled_date, scheduledDate),
+            );
+      const optimistic: Task = {
+        ...current,
+        is_priority: slot != null,
+        priority_slot: slot,
+        scheduled_date: scheduledDate,
+        updated_at: nowIso,
+      };
+      const displacedOptimistic = displaced.map((task) => ({
+        ...task,
+        is_priority: false,
+        priority_slot: null,
+        updated_at: nowIso,
+      }));
+      upsertPendingTasks([optimistic, ...displacedOptimistic]);
+      const touchedIds = [taskId, ...displaced.map((task) => task.id)];
+
+      return enqueueKeyed(taskQueuesRef.current, 'priority', async () => {
+        try {
+          const res = await fetch('/api/tasks', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'priority',
+              id: taskId,
+              slot,
+              scheduled_date: scheduledDate,
+            }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            clearPendingTasks(touchedIds);
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as {
+            task?: Task;
+            tasks?: Task[];
+            error?: string;
+          };
+          if (!res.ok || (!json.task && !json.tasks)) {
+            clearPendingTasks(touchedIds);
+            return { ok: false, error: json.error || 'Could not update task priority.' };
+          }
+          const savedRows = json.tasks ?? (json.task ? [json.task, ...displacedOptimistic] : []);
+          setServerData((prev) => {
+            if (!prev) return prev;
+            const byId = new Map(prev.tasks.map((task) => [task.id, task]));
+            for (const row of savedRows) byId.set(row.id, row);
+            return { ...prev, tasks: Array.from(byId.values()) };
+          });
+          clearPendingTasks(touchedIds);
+          return { ok: true, task: json.task ?? savedRows[0] };
+        } catch {
+          clearPendingTasks(touchedIds);
+          return { ok: false, error: 'Network error updating task priority.' };
+        }
+      });
+    },
+    [clearPendingTasks, data?.tasks, router, upsertPendingTasks],
+  );
+
+  const updateTask = useCallback(
+    async (taskId: string, patch: UpdateTaskPatch) => {
+      const current = data?.tasks.find((task) => task.id === taskId);
+      if (!current) return { ok: false, error: 'Task not found.' };
+      const nowIso = new Date().toISOString();
+      const optimistic: Task = {
+        ...current,
+        ...patch,
+        title: patch.title != null ? patch.title.trim() : current.title,
+        notes: patch.notes !== undefined ? patch.notes : current.notes,
+        updated_at: nowIso,
+      };
+      upsertPendingTasks([optimistic]);
+
+      return enqueueKeyed(taskQueuesRef.current, taskId, async () => {
+        try {
+          const res = await fetch('/api/tasks', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'update', id: taskId, ...patch }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            clearPendingTasks([taskId]);
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as { task?: Task; error?: string };
+          if (!res.ok || !json.task) {
+            clearPendingTasks([taskId]);
+            return { ok: false, error: json.error || 'Could not update task.' };
+          }
+          const saved = json.task;
+          setServerData((prev) =>
+            prev
+              ? { ...prev, tasks: prev.tasks.map((task) => (task.id === saved.id ? saved : task)) }
+              : prev,
+          );
+          clearPendingTasks([taskId]);
+          return { ok: true, task: saved };
+        } catch {
+          clearPendingTasks([taskId]);
+          return { ok: false, error: 'Network error updating task.' };
+        }
+      });
+    },
+    [clearPendingTasks, data?.tasks, router, upsertPendingTasks],
+  );
+
+  const deleteTask = useCallback(
+    async (taskId: string) => {
+      setPendingTaskDeletes((prev) => {
+        const next = new Set(prev);
+        next.add(taskId);
+        return next;
+      });
+
+      return enqueueKeyed(taskQueuesRef.current, taskId, async () => {
+        try {
+          const res = await fetch(`/api/tasks?id=${encodeURIComponent(taskId)}`, {
+            method: 'DELETE',
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingTaskDeletes((prev) => {
+              const next = new Set(prev);
+              next.delete(taskId);
+              return next;
+            });
+            return { ok: false, error: 'Session expired.' };
+          }
+          if (!res.ok) {
+            setPendingTaskDeletes((prev) => {
+              const next = new Set(prev);
+              next.delete(taskId);
+              return next;
+            });
+            return { ok: false, error: 'Could not delete task.' };
+          }
+          setServerData((prev) =>
+            prev ? { ...prev, tasks: prev.tasks.filter((task) => task.id !== taskId) } : prev,
+          );
+          clearPendingTasks([taskId]);
+          setPendingTaskDeletes((prev) => {
+            const next = new Set(prev);
+            next.delete(taskId);
+            return next;
+          });
+          return { ok: true };
+        } catch {
+          setPendingTaskDeletes((prev) => {
+            const next = new Set(prev);
+            next.delete(taskId);
+            return next;
+          });
+          return { ok: false, error: 'Network error deleting task.' };
+        }
+      });
+    },
+    [clearPendingTasks, router],
+  );
+
+  const rolloverOpenTasks = useCallback(
+    async (todayDate?: string) => {
+      const targetDay = todayDate || getClientTodayDate(serverData?.timezone);
+      return enqueueKeyed(taskQueuesRef.current, 'rollover', async () => {
+        try {
+          const res = await fetch('/api/tasks', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'rollover', today: targetDay }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as {
+            tasks?: Task[];
+            error?: string;
+          };
+          if (!res.ok || !json.tasks) {
+            return { ok: false, error: json.error || 'Could not roll over open tasks.' };
+          }
+          const saved = json.tasks;
+          setServerData((prev) => {
+            if (!prev) return prev;
+            const byId = new Map(prev.tasks.map((task) => [task.id, task]));
+            for (const row of saved) byId.set(row.id, row);
+            return { ...prev, tasks: Array.from(byId.values()) };
+          });
+          return { ok: true, tasks: saved };
+        } catch {
+          return { ok: false, error: 'Network error rolling over tasks.' };
+        }
+      });
+    },
+    [router, serverData?.timezone],
+  );
+
+  const createHabit = useCallback(
+    async (input: CreateHabitInput) => {
+      const name = input.name.trim();
+      if (!name) return { ok: false, error: 'Enter a habit name.' };
+      const clientId = createClientId();
+      const nowIso = new Date().toISOString();
+      const cadence = input.cadence ?? 'daily';
+      const optimistic: Habit = {
+        id: clientId,
+        user_id: data?.user?.id || '',
+        name,
+        cadence,
+        target_days_per_week:
+          cadence === 'daily' ? 7 : Math.min(7, Math.max(1, input.target_days_per_week ?? 3)),
+        time_of_day: input.time_of_day ?? null,
+        archived: false,
+        sort_order: 0,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      setPendingHabitUpserts((prev) => [...prev.filter((habit) => habit.id !== clientId), optimistic]);
+
+      return enqueueKeyed(habitQueuesRef.current, clientId, async () => {
+        try {
+          const res = await fetch('/api/habits', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: clientId, ...input, name }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== clientId));
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as { habit?: Habit; error?: string };
+          if (!res.ok || !json.habit) {
+            setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== clientId));
+            return { ok: false, error: json.error || 'Could not create habit.' };
+          }
+          const saved = json.habit;
+          setServerData((prev) =>
+            prev
+              ? { ...prev, habits: [...prev.habits.filter((habit) => habit.id !== saved.id), saved] }
+              : prev,
+          );
+          setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== clientId));
+          return { ok: true, habit: saved };
+        } catch {
+          setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== clientId));
+          return { ok: false, error: 'Network error creating habit.' };
+        }
+      });
+    },
+    [data?.user?.id, router],
+  );
+
+  const archiveHabit = useCallback(
+    async (habitId: string, archived = true) => {
+      const current = data?.habits.find((habit) => habit.id === habitId);
+      if (!current) return { ok: false, error: 'Habit not found.' };
+      const optimistic: Habit = {
+        ...current,
+        archived,
+        updated_at: new Date().toISOString(),
+      };
+      setPendingHabitUpserts((prev) => [...prev.filter((habit) => habit.id !== habitId), optimistic]);
+
+      return enqueueKeyed(habitQueuesRef.current, habitId, async () => {
+        try {
+          const res = await fetch('/api/habits', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: habitId, archived }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== habitId));
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as { habit?: Habit; error?: string };
+          if (!res.ok || !json.habit) {
+            setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== habitId));
+            return { ok: false, error: json.error || 'Could not archive habit.' };
+          }
+          const saved = json.habit;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  habits: prev.habits.map((habit) => (habit.id === saved.id ? saved : habit)),
+                }
+              : prev,
+          );
+          setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== habitId));
+          return { ok: true, habit: saved };
+        } catch {
+          setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== habitId));
+          return { ok: false, error: 'Network error archiving habit.' };
+        }
+      });
+    },
+    [data?.habits, router],
+  );
+
+  const toggleHabit = useCallback(
+    async (habitId: string, dayDate?: string, nextCompleted?: boolean) => {
+      const targetDay = dayDate || getClientTodayDate(serverData?.timezone);
+      const existing = (data?.habitLogs ?? []).find(
+        (log) => log.habit_id === habitId && log.day_date === targetDay,
+      );
+      const currentCompleted = existing?.completed === true;
+      const completed = nextCompleted ?? !currentCompleted;
+      const clientId = existing?.id || createClientId();
+      const nowIso = new Date().toISOString();
+      const optimistic: HabitLog = {
+        id: clientId,
+        user_id: data?.user?.id || '',
+        habit_id: habitId,
+        habit_key: habitId,
+        day_date: targetDay,
+        completed,
+        logged_at: nowIso,
+        note: existing?.note ?? null,
+        updated_at: nowIso,
+      };
+      const key = `${habitId}:${targetDay}`;
+      setPendingHabitLogUpserts((prev) => [
+        ...prev.filter((log) => habitLogKey(log) !== key),
+        optimistic,
+      ]);
+
+      return enqueueKeyed(habitQueuesRef.current, key, async () => {
+        try {
+          const res = await fetch('/api/habits/logs', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              id: clientId,
+              habit_id: habitId,
+              day_date: targetDay,
+              completed,
+            }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingHabitLogUpserts((prev) => prev.filter((log) => habitLogKey(log) !== key));
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as { log?: HabitLog; error?: string };
+          if (!res.ok || !json.log) {
+            setPendingHabitLogUpserts((prev) => prev.filter((log) => habitLogKey(log) !== key));
+            return { ok: false, error: json.error || 'Could not update habit.' };
+          }
+          const saved = json.log;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  habitLogs: [
+                    saved,
+                    ...prev.habitLogs.filter(
+                      (log) => habitLogKey(log) !== habitLogKey(saved) && log.id !== saved.id,
+                    ),
+                  ],
+                }
+              : prev,
+          );
+          setPendingHabitLogUpserts((prev) => prev.filter((log) => habitLogKey(log) !== key));
+          return { ok: true, log: saved };
+        } catch {
+          setPendingHabitLogUpserts((prev) => prev.filter((log) => habitLogKey(log) !== key));
+          return { ok: false, error: 'Network error updating habit.' };
+        }
+      });
+    },
+    [data?.habitLogs, data?.user?.id, router, serverData?.timezone],
+  );
+
+  const createGoal = useCallback(
+    async (input: CreateGoalInput) => {
+      const title = input.title.trim();
+      if (!title) return { ok: false, error: 'Enter a goal title.' };
+      const clientId = createClientId();
+      const nowIso = new Date().toISOString();
+      const optimistic: Goal = {
+        id: clientId,
+        user_id: data?.user?.id || '',
+        title,
+        domain: input.domain ?? 'personal',
+        target_date: input.target_date ?? null,
+        metric_label: input.metric_label ?? null,
+        current_value: input.current_value ?? 0,
+        target_value: input.target_value ?? null,
+        unit: input.unit ?? null,
+        status: 'active',
+        notes: input.notes ?? null,
+        sort_order: 0,
+        completed_at: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      setPendingGoalUpserts((prev) => [...prev.filter((goal) => goal.id !== clientId), optimistic]);
+
+      return enqueueKeyed(goalQueuesRef.current, clientId, async () => {
+        try {
+          const res = await fetch('/api/goals', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: clientId, ...input, title }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== clientId));
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as { goal?: Goal; error?: string };
+          if (!res.ok || !json.goal) {
+            setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== clientId));
+            return { ok: false, error: json.error || 'Could not create goal.' };
+          }
+          const saved = json.goal;
+          setServerData((prev) =>
+            prev
+              ? { ...prev, goals: [saved, ...prev.goals.filter((goal) => goal.id !== saved.id)] }
+              : prev,
+          );
+          setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== clientId));
+          return { ok: true, goal: saved };
+        } catch {
+          setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== clientId));
+          return { ok: false, error: 'Network error creating goal.' };
+        }
+      });
+    },
+    [data?.user?.id, router],
+  );
+
+  const incrementGoal = useCallback(
+    async (goalId: string, delta: number) => {
+      const current = data?.goals.find((goal) => goal.id === goalId);
+      if (!current) return { ok: false, error: 'Goal not found.' };
+      const optimistic: Goal = {
+        ...current,
+        current_value: Number(current.current_value) + delta,
+        updated_at: new Date().toISOString(),
+      };
+      setPendingGoalUpserts((prev) => [...prev.filter((goal) => goal.id !== goalId), optimistic]);
+
+      return enqueueKeyed(goalQueuesRef.current, goalId, async () => {
+        try {
+          const res = await fetch('/api/goals', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'increment_goal', id: goalId, delta }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== goalId));
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as { goal?: Goal; error?: string };
+          if (!res.ok || !json.goal) {
+            setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== goalId));
+            return { ok: false, error: json.error || 'Could not update goal.' };
+          }
+          const saved = json.goal;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  goals: prev.goals.map((goal) => (goal.id === saved.id ? saved : goal)),
+                }
+              : prev,
+          );
+          setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== goalId));
+          return { ok: true, goal: saved };
+        } catch {
+          setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== goalId));
+          return { ok: false, error: 'Network error updating goal.' };
+        }
+      });
+    },
+    [data?.goals, router],
+  );
+
+  const updateGoal = useCallback(
+    async (goalId: string, patch: UpdateGoalPatch) => {
+      const current = data?.goals.find((goal) => goal.id === goalId);
+      if (!current) return { ok: false, error: 'Goal not found.' };
+      const nextStatus = patch.status ?? current.status;
+      const optimistic: Goal = {
+        ...current,
+        ...patch,
+        title: patch.title != null ? patch.title.trim() : current.title,
+        status: nextStatus,
+        completed_at:
+          nextStatus === 'completed' ? current.completed_at || new Date().toISOString() : null,
+        updated_at: new Date().toISOString(),
+      };
+      setPendingGoalUpserts((prev) => [...prev.filter((goal) => goal.id !== goalId), optimistic]);
+
+      return enqueueKeyed(goalQueuesRef.current, goalId, async () => {
+        try {
+          const res = await fetch('/api/goals', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'update_goal', id: goalId, ...patch }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== goalId));
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as { goal?: Goal; error?: string };
+          if (!res.ok || !json.goal) {
+            setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== goalId));
+            return { ok: false, error: json.error || 'Could not update goal.' };
+          }
+          const saved = json.goal;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  goals: prev.goals.map((goal) => (goal.id === saved.id ? saved : goal)),
+                }
+              : prev,
+          );
+          setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== goalId));
+          return { ok: true, goal: saved };
+        } catch {
+          setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== goalId));
+          return { ok: false, error: 'Network error updating goal.' };
+        }
+      });
+    },
+    [data?.goals, router],
+  );
+
+  const deleteGoal = useCallback(
+    async (goalId: string) => {
+      setPendingGoalDeletes((prev) => {
+        const next = new Set(prev);
+        next.add(goalId);
+        return next;
+      });
+
+      return enqueueKeyed(goalQueuesRef.current, goalId, async () => {
+        try {
+          const res = await fetch(`/api/goals?id=${encodeURIComponent(goalId)}`, {
+            method: 'DELETE',
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingGoalDeletes((prev) => {
+              const next = new Set(prev);
+              next.delete(goalId);
+              return next;
+            });
+            return { ok: false, error: 'Session expired.' };
+          }
+          if (!res.ok) {
+            setPendingGoalDeletes((prev) => {
+              const next = new Set(prev);
+              next.delete(goalId);
+              return next;
+            });
+            return { ok: false, error: 'Could not delete goal.' };
+          }
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  goals: prev.goals.filter((goal) => goal.id !== goalId),
+                  goalMilestones: prev.goalMilestones.filter(
+                    (milestone) => milestone.goal_id !== goalId,
+                  ),
+                }
+              : prev,
+          );
+          setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== goalId));
+          setPendingGoalDeletes((prev) => {
+            const next = new Set(prev);
+            next.delete(goalId);
+            return next;
+          });
+          return { ok: true };
+        } catch {
+          setPendingGoalDeletes((prev) => {
+            const next = new Set(prev);
+            next.delete(goalId);
+            return next;
+          });
+          return { ok: false, error: 'Network error deleting goal.' };
+        }
+      });
+    },
+    [router],
+  );
+
+  const createGoalMilestone = useCallback(
+    async (goalId: string, title: string, targetDate?: string | null) => {
+      const cleaned = title.trim();
+      if (!cleaned) return { ok: false, error: 'Enter a milestone title.' };
+      const clientId = createClientId();
+      const nowIso = new Date().toISOString();
+      const optimistic: GoalMilestone = {
+        id: clientId,
+        user_id: data?.user?.id || '',
+        goal_id: goalId,
+        title: cleaned,
+        target_date: targetDate ?? null,
+        done: false,
+        done_at: null,
+        done_day_date: null,
+        sort_order: 0,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      setPendingMilestoneUpserts((prev) => [
+        ...prev.filter((milestone) => milestone.id !== clientId),
+        optimistic,
+      ]);
+
+      return enqueueKeyed(goalQueuesRef.current, clientId, async () => {
+        try {
+          const res = await fetch('/api/goals', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'create_milestone',
+              id: clientId,
+              goal_id: goalId,
+              title: cleaned,
+              target_date: targetDate ?? null,
+            }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingMilestoneUpserts((prev) =>
+              prev.filter((milestone) => milestone.id !== clientId),
+            );
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as {
+            milestone?: GoalMilestone;
+            error?: string;
+          };
+          if (!res.ok || !json.milestone) {
+            setPendingMilestoneUpserts((prev) =>
+              prev.filter((milestone) => milestone.id !== clientId),
+            );
+            return { ok: false, error: json.error || 'Could not create milestone.' };
+          }
+          const saved = json.milestone;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  goalMilestones: [
+                    ...prev.goalMilestones.filter((milestone) => milestone.id !== saved.id),
+                    saved,
+                  ],
+                }
+              : prev,
+          );
+          setPendingMilestoneUpserts((prev) =>
+            prev.filter((milestone) => milestone.id !== clientId),
+          );
+          return { ok: true, milestone: saved };
+        } catch {
+          setPendingMilestoneUpserts((prev) =>
+            prev.filter((milestone) => milestone.id !== clientId),
+          );
+          return { ok: false, error: 'Network error creating milestone.' };
+        }
+      });
+    },
+    [data?.user?.id, router],
+  );
+
+  const toggleGoalMilestone = useCallback(
+    async (milestoneId: string, done: boolean, doneDayDate?: string) => {
+      const current = data?.goalMilestones.find((milestone) => milestone.id === milestoneId);
+      if (!current) return { ok: false, error: 'Milestone not found.' };
+      const dayDate = doneDayDate || getClientTodayDate(serverData?.timezone);
+      const nowIso = new Date().toISOString();
+      const optimistic: GoalMilestone = {
+        ...current,
+        done,
+        done_at: done ? nowIso : null,
+        done_day_date: done ? dayDate : null,
+        updated_at: nowIso,
+      };
+      setPendingMilestoneUpserts((prev) => [
+        ...prev.filter((milestone) => milestone.id !== milestoneId),
+        optimistic,
+      ]);
+
+      return enqueueKeyed(goalQueuesRef.current, milestoneId, async () => {
+        try {
+          const res = await fetch('/api/goals', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'toggle_milestone',
+              id: milestoneId,
+              done,
+              done_day_date: dayDate,
+            }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingMilestoneUpserts((prev) =>
+              prev.filter((milestone) => milestone.id !== milestoneId),
+            );
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as {
+            milestone?: GoalMilestone;
+            error?: string;
+          };
+          if (!res.ok || !json.milestone) {
+            setPendingMilestoneUpserts((prev) =>
+              prev.filter((milestone) => milestone.id !== milestoneId),
+            );
+            return { ok: false, error: json.error || 'Could not update milestone.' };
+          }
+          const saved = json.milestone;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  goalMilestones: prev.goalMilestones.map((milestone) =>
+                    milestone.id === saved.id ? saved : milestone,
+                  ),
+                }
+              : prev,
+          );
+          setPendingMilestoneUpserts((prev) =>
+            prev.filter((milestone) => milestone.id !== milestoneId),
+          );
+          return { ok: true, milestone: saved };
+        } catch {
+          setPendingMilestoneUpserts((prev) =>
+            prev.filter((milestone) => milestone.id !== milestoneId),
+          );
+          return { ok: false, error: 'Network error updating milestone.' };
+        }
+      });
+    },
+    [data?.goalMilestones, router, serverData?.timezone],
+  );
+
+  const deleteGoalMilestone = useCallback(
+    async (milestoneId: string) => {
+      setPendingMilestoneDeletes((prev) => {
+        const next = new Set(prev);
+        next.add(milestoneId);
+        return next;
+      });
+
+      return enqueueKeyed(goalQueuesRef.current, milestoneId, async () => {
+        try {
+          const res = await fetch(
+            `/api/goals?id=${encodeURIComponent(milestoneId)}&type=milestone`,
+            { method: 'DELETE' },
+          );
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingMilestoneDeletes((prev) => {
+              const next = new Set(prev);
+              next.delete(milestoneId);
+              return next;
+            });
+            return { ok: false, error: 'Session expired.' };
+          }
+          if (!res.ok) {
+            setPendingMilestoneDeletes((prev) => {
+              const next = new Set(prev);
+              next.delete(milestoneId);
+              return next;
+            });
+            return { ok: false, error: 'Could not delete milestone.' };
+          }
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  goalMilestones: prev.goalMilestones.filter(
+                    (milestone) => milestone.id !== milestoneId,
+                  ),
+                }
+              : prev,
+          );
+          setPendingMilestoneUpserts((prev) =>
+            prev.filter((milestone) => milestone.id !== milestoneId),
+          );
+          setPendingMilestoneDeletes((prev) => {
+            const next = new Set(prev);
+            next.delete(milestoneId);
+            return next;
+          });
+          return { ok: true };
+        } catch {
+          setPendingMilestoneDeletes((prev) => {
+            const next = new Set(prev);
+            next.delete(milestoneId);
+            return next;
+          });
+          return { ok: false, error: 'Network error deleting milestone.' };
+        }
+      });
+    },
+    [router],
+  );
+
+  const saveScratchpad = useCallback(
+    async (body: string) => {
+      const seq = ++scratchpadSeqRef.current;
+      const optimistic: Scratchpad = {
+        user_id: data?.user?.id || serverData?.user.id || '',
+        body,
+        updated_at: new Date().toISOString(),
+      };
+      setPendingScratchpad(optimistic);
+
+      const run = async () => {
+        try {
+          const res = await fetch('/api/scratchpad', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ body }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            if (scratchpadSeqRef.current === seq) setPendingScratchpad(null);
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as {
+            scratchpad?: Scratchpad;
+            error?: string;
+          };
+          if (!res.ok || !json.scratchpad) {
+            if (scratchpadSeqRef.current === seq) setPendingScratchpad(null);
+            return { ok: false, error: json.error || 'Could not save scratchpad.' };
+          }
+          const saved = json.scratchpad;
+          setServerData((prev) => (prev ? { ...prev, scratchpad: saved } : prev));
+          if (scratchpadSeqRef.current === seq) setPendingScratchpad(null);
+          return { ok: true, scratchpad: saved };
+        } catch {
+          if (scratchpadSeqRef.current === seq) setPendingScratchpad(null);
+          return { ok: false, error: 'Network error saving scratchpad.' };
+        }
+      };
+
+      const next = scratchpadQueueRef.current.then(run, run);
+      scratchpadQueueRef.current = next;
+      return next;
+    },
+    [data?.user?.id, router, serverData?.user.id],
+  );
+
+  const startFocus = useCallback(
+    (input: StartFocusInput) => {
+      const subject = input.subject.trim().slice(0, 80);
+      if (!subject) return;
+      const session: ActiveFocusSession = sanitizeFocusSession({
+        id: createClientId(),
+        startedAt: new Date().toISOString(),
+        pausedAt: null,
+        accumulatedMs: 0,
+        mode: input.mode,
+        plannedMin: input.plannedMin ?? null,
+        kind: input.kind ?? 'study',
+        subject,
+        taskId: input.taskId ?? null,
+      });
+      applyActiveFocus(session, true);
+    },
+    [applyActiveFocus],
+  );
+
+  const pauseFocus = useCallback(() => {
+    if (!activeFocus || activeFocus.pausedAt) return;
+    const next: ActiveFocusSession = {
+      ...activeFocus,
+      accumulatedMs: elapsedFocusMs(activeFocus),
+      pausedAt: new Date().toISOString(),
+    };
+    applyActiveFocus(next, true);
+  }, [activeFocus, applyActiveFocus]);
+
+  const resumeFocus = useCallback(() => {
+    if (!activeFocus || !activeFocus.pausedAt) return;
+    const next: ActiveFocusSession = {
+      ...activeFocus,
+      startedAt: new Date().toISOString(),
+      pausedAt: null,
+    };
+    applyActiveFocus(next, true);
+  }, [activeFocus, applyActiveFocus]);
+
+  const discardFocus = useCallback(() => {
+    applyActiveFocus(null, true);
+  }, [applyActiveFocus]);
+
+  const completeFocus = useCallback(
+    async (options?: CompleteFocusOptions) => {
+      if (!activeFocus) return { ok: false, error: 'No active focus session.' };
+      const totalMs = elapsedFocusMs(activeFocus);
+      const rawMin = options?.minDurationOverride ?? Math.round(totalMs / 60_000);
+      const durationMin = Math.max(1, Math.min(720, rawMin));
+      const timezone = serverData?.timezone;
+      const subject = ((options?.subjectOverride ?? activeFocus.subject).trim() || activeFocus.subject).slice(
+        0,
+        80,
+      );
+      discardFocus();
+      return logStudySession({
+        day_date: getClientTodayDate(timezone),
+        subject,
+        duration_min: durationMin,
+        time_of_day: getTimeOfDayNow(timezone),
+        focus_rating: options?.focusRating ?? null,
+        notes: options?.notes ?? null,
+        kind: activeFocus.kind,
+        mode: activeFocus.mode,
+        planned_min: sanitizePlannedMin(activeFocus.plannedMin),
+        task_id: isUuid(activeFocus.taskId) ? activeFocus.taskId : null,
+        started_at: new Date(Date.now() - totalMs).toISOString(),
+      });
+    },
+    [activeFocus, discardFocus, logStudySession, serverData?.timezone],
+  );
+
   const signOut = useCallback(async () => {
     const supabase = createClient();
     await supabase.auth.signOut().catch(() => null);
     autoSyncTriggeredRef.current = false;
     rangeTouchedRef.current = false;
     hydratedFromServerRef.current = false;
+    writeLocalActiveFocus(null);
+    setFocusDismissed(false);
     setServerData(null);
     router.push('/login');
     router.refresh();
@@ -990,6 +2508,29 @@ export function OSProvider({ children }: { children: ReactNode }) {
       logStudySession,
       deleteStudySession,
       updateProfile,
+      createTask,
+      toggleTaskComplete,
+      setTaskPriority,
+      updateTask,
+      deleteTask,
+      rolloverOpenTasks,
+      createHabit,
+      archiveHabit,
+      toggleHabit,
+      createGoal,
+      incrementGoal,
+      updateGoal,
+      deleteGoal,
+      createGoalMilestone,
+      toggleGoalMilestone,
+      deleteGoalMilestone,
+      saveScratchpad,
+      activeFocus,
+      startFocus,
+      pauseFocus,
+      resumeFocus,
+      discardFocus,
+      completeFocus,
       signOut,
     }),
     [
@@ -1015,6 +2556,29 @@ export function OSProvider({ children }: { children: ReactNode }) {
       logStudySession,
       deleteStudySession,
       updateProfile,
+      createTask,
+      toggleTaskComplete,
+      setTaskPriority,
+      updateTask,
+      deleteTask,
+      rolloverOpenTasks,
+      createHabit,
+      archiveHabit,
+      toggleHabit,
+      createGoal,
+      incrementGoal,
+      updateGoal,
+      deleteGoal,
+      createGoalMilestone,
+      toggleGoalMilestone,
+      deleteGoalMilestone,
+      saveScratchpad,
+      activeFocus,
+      startFocus,
+      pauseFocus,
+      resumeFocus,
+      discardFocus,
+      completeFocus,
       signOut,
     ],
   );

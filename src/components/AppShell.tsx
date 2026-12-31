@@ -9,20 +9,23 @@ import {
   BookOpen,
   Dumbbell,
   Home,
+  ListChecks,
   Plus,
   RefreshCw,
   Settings,
   X,
 } from 'lucide-react';
+import { AmbientTabController } from '@/components/AmbientTabController';
 import { useOS } from '@/components/OSProvider';
 import { QuickCapturePalette } from '@/components/QuickCapturePalette';
 import { formatLastSyncedCompact } from '@/lib/format';
 
 const NAV_ITEMS = [
   { href: '/', label: 'Home', key: '1', Icon: Home },
-  { href: '/workout', label: 'Workout', key: '2', Icon: Dumbbell },
-  { href: '/journal', label: 'Journal', key: '3', Icon: BookOpen },
-  { href: '/charts', label: 'Charts', key: '4', Icon: BarChart3 },
+  { href: '/today', label: 'Today', key: '2', Icon: ListChecks },
+  { href: '/workout', label: 'Workout', key: '3', Icon: Dumbbell },
+  { href: '/journal', label: 'Journal', key: '4', Icon: BookOpen },
+  { href: '/charts', label: 'Charts', key: '5', Icon: BarChart3 },
 ] as const;
 
 export function AppShell({
@@ -59,7 +62,7 @@ export function AppShell({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Safe global navigation shortcuts (1-4), strictly ignored inside inputs
+  // Safe global navigation shortcuts (1-5), strictly ignored inside inputs
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (paletteOpen) return;
@@ -138,7 +141,7 @@ export function AppShell({
                     key={item.href}
                     href={item.href}
                     aria-current={active ? 'page' : undefined}
-                    className={`rounded-full px-4 py-1.5 text-[13px] font-medium transition-colors duration-100 ${
+                    className={`whitespace-nowrap rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors duration-100 lg:px-4 ${
                       active
                         ? 'bg-primary text-on-primary'
                         : 'text-on-surface-muted hover:text-on-surface'
@@ -190,10 +193,11 @@ export function AppShell({
                   onClick={() => setErrorOpen((open) => !open)}
                   aria-expanded={errorOpen}
                   aria-label="WHOOP sync needs attention"
+                  title="WHOOP sync needs attention"
                   className="inline-flex min-h-[38px] items-center gap-2 rounded-full border border-outline bg-surface-container px-3 py-1.5 font-mono text-[12px] text-on-surface transition-colors duration-100 hover:border-primary"
                 >
                   <AlertCircle className="h-3.5 w-3.5 text-recovery-amber" aria-hidden="true" />
-                  <span>Sync issue</span>
+                  <span className="inline sm:hidden lg:inline">Sync issue</span>
                 </button>
               ) : (
                 <button
@@ -205,22 +209,31 @@ export function AppShell({
                       ? 'Syncing WHOOP data'
                       : `WHOOP synced ${lastSyncedCompact}. Click to sync now.`
                   }
+                  title={
+                    syncing
+                      ? 'Syncing WHOOP data'
+                      : `WHOOP synced ${lastSyncedCompact}. Click to sync now.`
+                  }
                   className="inline-flex min-h-[38px] items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 font-mono text-[12px] text-on-surface-muted tabular-nums transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-70"
                 >
                   <RefreshCw
                     className={`h-3 w-3 shrink-0 ${syncing ? 'animate-spin text-on-surface' : 'text-on-surface-muted'}`}
                     aria-hidden="true"
                   />
-                  <span>{syncing ? 'Syncing…' : lastSyncedCompact}</span>
+                  <span className="inline sm:hidden lg:inline">
+                    {syncing ? 'Syncing…' : lastSyncedCompact}
+                  </span>
                 </button>
               )
             ) : (
               <Link
                 href="/settings#whoop-sync"
+                aria-label="Connect WHOOP"
+                title="Connect WHOOP"
                 className="inline-flex min-h-[38px] items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 font-mono text-[12px] text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface"
               >
                 <span className="inline-block h-1.5 w-1.5 rounded-full bg-outline" aria-hidden="true" />
-                <span>Connect WHOOP</span>
+                <span className="inline sm:hidden lg:inline">Connect WHOOP</span>
               </Link>
             )}
 
@@ -286,6 +299,8 @@ export function AppShell({
         </div>
       </header>
 
+      <AmbientTabController />
+
       <main
         id="main-content"
         tabIndex={-1}
@@ -299,7 +314,7 @@ export function AppShell({
         aria-label="Mobile navigation"
         className="fixed inset-x-0 bottom-0 z-30 border-t border-outline-subtle bg-background/95 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-md sm:hidden"
       >
-        <div className="mx-auto grid max-w-md grid-cols-4 gap-1">
+        <div className="mx-auto grid max-w-md grid-cols-5 gap-1">
           {NAV_ITEMS.map(({ href, label, Icon }) => {
             const active = href === '/' ? pathname === '/' : pathname.startsWith(href);
             return (
@@ -307,7 +322,7 @@ export function AppShell({
                 key={href}
                 href={href}
                 aria-current={active ? 'page' : undefined}
-                className={`flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[11px] font-medium transition-colors duration-100 ${
+                className={`flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-medium transition-colors duration-100 ${
                   active
                     ? 'bg-surface-container-high text-on-surface'
                     : 'text-on-surface-muted hover:text-on-surface'

@@ -13,7 +13,7 @@ import {
 import { ChevronDown, X } from 'lucide-react';
 import { useOS } from '@/components/OSProvider';
 import { formatMinutes, getClientTodayDate, getTimeOfDayNow } from '@/lib/format';
-import type { StudySession, TimeOfDay } from '@/types/os';
+import type { FocusKind, StudySession, TimeOfDay } from '@/types/os';
 
 const DURATION_PRESETS = [25, 45, 60, 90] as const;
 const FOCUS_VALUES = [1, 2, 3, 4, 5] as const;
@@ -29,6 +29,20 @@ const TIME_LABEL: Record<string, string> = {
   afternoon: 'Afternoon',
   evening: 'Evening',
   night: 'Night',
+};
+
+const KIND_OPTIONS: ReadonlyArray<{ value: FocusKind; label: string }> = [
+  { value: 'study', label: 'Study' },
+  { value: 'deep_work', label: 'Deep Work' },
+  { value: 'reading', label: 'Reading' },
+  { value: 'building', label: 'Building' },
+];
+
+const KIND_LABEL: Record<string, string> = {
+  study: 'Study',
+  deep_work: 'Deep Work',
+  reading: 'Reading',
+  building: 'Building',
 };
 
 const STUDY_TIMER_KEY = 'malexos:study-timer:v1';
@@ -122,6 +136,7 @@ export function StudyQuickLogger({
     getTimeOfDayNow(data?.timezone),
   );
   const [notes, setNotes] = useState('');
+  const [kind, setKind] = useState<FocusKind>('study');
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState('');
   const storedStartedAt = useSyncExternalStore(
@@ -217,6 +232,7 @@ export function StudyQuickLogger({
     const prevCustomDuration = customDuration;
     const prevFocus = focus;
     const prevShowMore = showMore;
+    const prevKind = kind;
     const targetDay =
       variant === 'card' && data?.timezone ? getClientTodayDate(data.timezone) : dayDate;
 
@@ -228,6 +244,7 @@ export function StudyQuickLogger({
       time_of_day: timeOfDay,
       focus_rating: focus,
       notes: notes.trim() || null,
+      kind,
     };
 
     // Optimistic reset immediately so UI feels 0ms responsive
@@ -245,6 +262,7 @@ export function StudyQuickLogger({
         setCustomDuration(prevCustomDuration);
         setFocus(prevFocus);
         setShowMore(prevShowMore);
+        setKind(prevKind);
         setError(res.error || 'Could not save study block.');
         setOpen(true);
       }
@@ -343,6 +361,30 @@ export function StudyQuickLogger({
                 })}
               </div>
             ) : null}
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <span className="font-body text-[12px] text-on-surface-muted">Type</span>
+            <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="Session type">
+              {KIND_OPTIONS.map((opt) => {
+                const active = kind === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setKind(opt.value)}
+                    className={`min-h-10 rounded-lg border px-1 font-body text-[12px] transition-colors duration-100 ${
+                      active
+                        ? 'border-primary bg-surface-container-high text-on-surface'
+                        : 'border-outline-subtle bg-surface-container-low text-on-surface-muted hover:text-on-surface'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-outline-subtle bg-surface-container-low px-3 py-2">
@@ -538,6 +580,9 @@ export function StudyQuickLogger({
                 </div>
                 <p className="font-mono text-[11px] text-on-surface-muted tabular-nums">
                   {formatMinutes(session.duration_min)}
+                  {session.kind !== 'study'
+                    ? ` · ${KIND_LABEL[session.kind] ?? session.kind}`
+                    : ''}
                   {session.time_of_day ? ` · ${TIME_LABEL[session.time_of_day] ?? session.time_of_day}` : ''}
                   {session.focus_rating != null ? ` · Focus ${session.focus_rating}/5` : ''}
                 </p>

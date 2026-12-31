@@ -109,30 +109,193 @@ export type Database = {
         }
         Relationships: []
       }
+      goal_milestones: {
+        Row: {
+          created_at: string
+          done: boolean
+          done_at: string | null
+          done_day_date: string | null
+          goal_id: string
+          id: string
+          sort_order: number
+          target_date: string | null
+          title: string
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          done?: boolean
+          done_at?: string | null
+          done_day_date?: string | null
+          goal_id: string
+          id?: string
+          sort_order?: number
+          target_date?: string | null
+          title: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          done?: boolean
+          done_at?: string | null
+          done_day_date?: string | null
+          goal_id?: string
+          id?: string
+          sort_order?: number
+          target_date?: string | null
+          title?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "goal_milestones_goal_same_user"
+            columns: ["goal_id", "user_id"]
+            isOneToOne: false
+            referencedRelation: "goals"
+            referencedColumns: ["id", "user_id"]
+          },
+        ]
+      }
+      goals: {
+        Row: {
+          completed_at: string | null
+          created_at: string
+          current_value: number
+          domain: string
+          id: string
+          metric_label: string | null
+          notes: string | null
+          sort_order: number
+          status: string
+          target_date: string | null
+          target_value: number | null
+          title: string
+          unit: string | null
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          completed_at?: string | null
+          created_at?: string
+          current_value?: number
+          domain?: string
+          id?: string
+          metric_label?: string | null
+          notes?: string | null
+          sort_order?: number
+          status?: string
+          target_date?: string | null
+          target_value?: number | null
+          title: string
+          unit?: string | null
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          completed_at?: string | null
+          created_at?: string
+          current_value?: number
+          domain?: string
+          id?: string
+          metric_label?: string | null
+          notes?: string | null
+          sort_order?: number
+          status?: string
+          target_date?: string | null
+          target_value?: number | null
+          title?: string
+          unit?: string | null
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       habit_logs: {
         Row: {
           completed: boolean
           day_date: string
+          habit_id: string
           habit_key: string
           id: string
           logged_at: string
+          note: string | null
+          updated_at: string
           user_id: string
         }
         ComputedFields: never
         Insert: {
           completed?: boolean
           day_date?: string
+          habit_id: string
           habit_key: string
           id?: string
           logged_at?: string
+          note?: string | null
+          updated_at?: string
           user_id: string
         }
         Update: {
           completed?: boolean
           day_date?: string
+          habit_id?: string
           habit_key?: string
           id?: string
           logged_at?: string
+          note?: string | null
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "habit_logs_habit_same_user"
+            columns: ["habit_id", "user_id"]
+            isOneToOne: false
+            referencedRelation: "habits"
+            referencedColumns: ["id", "user_id"]
+          },
+        ]
+      }
+      habits: {
+        Row: {
+          archived: boolean
+          cadence: string
+          created_at: string
+          id: string
+          name: string
+          sort_order: number
+          target_days_per_week: number
+          time_of_day: string | null
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          archived?: boolean
+          cadence?: string
+          created_at?: string
+          id?: string
+          name: string
+          sort_order?: number
+          target_days_per_week?: number
+          time_of_day?: string | null
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          archived?: boolean
+          cadence?: string
+          created_at?: string
+          id?: string
+          name?: string
+          sort_order?: number
+          target_days_per_week?: number
+          time_of_day?: string | null
+          updated_at?: string
           user_id?: string
         }
         Relationships: []
@@ -256,6 +419,7 @@ export type Database = {
       }
       profiles: {
         Row: {
+          active_focus: Json | null
           audio_chime_enabled: boolean
           created_at: string
           daily_water_goal_bottles: number
@@ -274,6 +438,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          active_focus?: Json | null
           audio_chime_enabled?: boolean
           created_at?: string
           daily_water_goal_bottles?: number
@@ -291,6 +456,7 @@ export type Database = {
           weight_lb?: number | null
         }
         Update: {
+          active_focus?: Json | null
           audio_chime_enabled?: boolean
           created_at?: string
           daily_water_goal_bottles?: number
@@ -309,6 +475,25 @@ export type Database = {
         }
         Relationships: []
       }
+      scratchpad: {
+        Row: {
+          body: string
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          body?: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          body?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       study_sessions: {
         Row: {
           created_at: string
@@ -316,9 +501,13 @@ export type Database = {
           duration_min: number
           focus_rating: number | null
           id: string
+          kind: string
+          mode: string | null
           notes: string | null
+          planned_min: number | null
           started_at: string
           subject: string
+          task_id: string | null
           time_of_day: string | null
           topic: string | null
           user_id: string
@@ -330,9 +519,13 @@ export type Database = {
           duration_min: number
           focus_rating?: number | null
           id?: string
+          kind?: string
+          mode?: string | null
           notes?: string | null
+          planned_min?: number | null
           started_at?: string
           subject: string
+          task_id?: string | null
           time_of_day?: string | null
           topic?: string | null
           user_id: string
@@ -343,14 +536,98 @@ export type Database = {
           duration_min?: number
           focus_rating?: number | null
           id?: string
+          kind?: string
+          mode?: string | null
           notes?: string | null
+          planned_min?: number | null
           started_at?: string
           subject?: string
+          task_id?: string | null
           time_of_day?: string | null
           topic?: string | null
           user_id?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "study_sessions_task_same_user"
+            columns: ["task_id", "user_id"]
+            isOneToOne: false
+            referencedRelation: "tasks"
+            referencedColumns: ["id", "user_id"]
+          },
+        ]
+      }
+      tasks: {
+        Row: {
+          category: string | null
+          completed_at: string | null
+          completed_day_date: string | null
+          created_at: string
+          due_date: string | null
+          estimate_min: number | null
+          goal_id: string | null
+          id: string
+          is_priority: boolean
+          notes: string | null
+          priority_slot: number | null
+          scheduled_date: string | null
+          sort_order: number
+          status: string
+          tags: string[]
+          title: string
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          category?: string | null
+          completed_at?: string | null
+          completed_day_date?: string | null
+          created_at?: string
+          due_date?: string | null
+          estimate_min?: number | null
+          goal_id?: string | null
+          id?: string
+          is_priority?: boolean
+          notes?: string | null
+          priority_slot?: number | null
+          scheduled_date?: string | null
+          sort_order?: number
+          status?: string
+          tags?: string[]
+          title: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          category?: string | null
+          completed_at?: string | null
+          completed_day_date?: string | null
+          created_at?: string
+          due_date?: string | null
+          estimate_min?: number | null
+          goal_id?: string | null
+          id?: string
+          is_priority?: boolean
+          notes?: string | null
+          priority_slot?: number | null
+          scheduled_date?: string | null
+          sort_order?: number
+          status?: string
+          tags?: string[]
+          title?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tasks_goal_same_user"
+            columns: ["goal_id", "user_id"]
+            isOneToOne: false
+            referencedRelation: "goals"
+            referencedColumns: ["id", "user_id"]
+          },
+        ]
       }
       whoop_connections: {
         Row: {
@@ -791,6 +1068,39 @@ export type Database = {
           isSetofReturn: false
         }
       }
+      complete_task: {
+        Args: {
+          p_completed_day_date: string
+          p_done: boolean
+          p_task_id: string
+        }
+        Returns: {
+          category: string | null
+          completed_at: string | null
+          completed_day_date: string | null
+          created_at: string
+          due_date: string | null
+          estimate_min: number | null
+          goal_id: string | null
+          id: string
+          is_priority: boolean
+          notes: string | null
+          priority_slot: number | null
+          scheduled_date: string | null
+          sort_order: number
+          status: string
+          tags: string[]
+          title: string
+          updated_at: string
+          user_id: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "tasks"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
       delete_quick_note: {
         Args: { p_bullet_id: string; p_day_date: string }
         Returns: {
@@ -816,6 +1126,32 @@ export type Database = {
           isSetofReturn: false
         }
       }
+      increment_goal_value: {
+        Args: { p_delta: number; p_goal_id: string }
+        Returns: {
+          completed_at: string | null
+          created_at: string
+          current_value: number
+          domain: string
+          id: string
+          metric_label: string | null
+          notes: string | null
+          sort_order: number
+          status: string
+          target_date: string | null
+          target_value: number | null
+          title: string
+          unit: string | null
+          updated_at: string
+          user_id: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "goals"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
       promote_quick_note: {
         Args: {
           p_bullet_id: string
@@ -824,6 +1160,35 @@ export type Database = {
           p_stamp: string
         }
         Returns: Json
+      }
+      reorder_tasks: {
+        Args: { p_ids: string[] }
+        Returns: {
+          category: string | null
+          completed_at: string | null
+          completed_day_date: string | null
+          created_at: string
+          due_date: string | null
+          estimate_min: number | null
+          goal_id: string | null
+          id: string
+          is_priority: boolean
+          notes: string | null
+          priority_slot: number | null
+          scheduled_date: string | null
+          sort_order: number
+          status: string
+          tags: string[]
+          title: string
+          updated_at: string
+          user_id: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "tasks"
+          isOneToOne: false
+          isSetofReturn: true
+        }
       }
       restore_quick_note: {
         Args: {
@@ -852,6 +1217,115 @@ export type Database = {
         SetofOptions: {
           from: "*"
           to: "daily_entries"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      rollover_open_tasks: {
+        Args: { p_today: string }
+        Returns: {
+          category: string | null
+          completed_at: string | null
+          completed_day_date: string | null
+          created_at: string
+          due_date: string | null
+          estimate_min: number | null
+          goal_id: string | null
+          id: string
+          is_priority: boolean
+          notes: string | null
+          priority_slot: number | null
+          scheduled_date: string | null
+          sort_order: number
+          status: string
+          tags: string[]
+          title: string
+          updated_at: string
+          user_id: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "tasks"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
+      set_goal_milestone_done: {
+        Args: {
+          p_done: boolean
+          p_done_day_date: string
+          p_milestone_id: string
+        }
+        Returns: {
+          created_at: string
+          done: boolean
+          done_at: string | null
+          done_day_date: string | null
+          goal_id: string
+          id: string
+          sort_order: number
+          target_date: string | null
+          title: string
+          updated_at: string
+          user_id: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "goal_milestones"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      set_task_priority: {
+        Args: { p_scheduled_date: string; p_slot: number; p_task_id: string }
+        Returns: {
+          category: string | null
+          completed_at: string | null
+          completed_day_date: string | null
+          created_at: string
+          due_date: string | null
+          estimate_min: number | null
+          goal_id: string | null
+          id: string
+          is_priority: boolean
+          notes: string | null
+          priority_slot: number | null
+          scheduled_date: string | null
+          sort_order: number
+          status: string
+          tags: string[]
+          title: string
+          updated_at: string
+          user_id: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "tasks"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      toggle_habit_log: {
+        Args: {
+          p_completed: boolean
+          p_day_date: string
+          p_habit_id: string
+          p_id: string
+        }
+        Returns: {
+          completed: boolean
+          day_date: string
+          habit_id: string
+          habit_key: string
+          id: string
+          logged_at: string
+          note: string | null
+          updated_at: string
+          user_id: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "habit_logs"
           isOneToOne: true
           isSetofReturn: false
         }
@@ -1013,4 +1487,3 @@ export const Constants = {
     Enums: {},
   },
 } as const
-

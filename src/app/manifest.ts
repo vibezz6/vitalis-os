@@ -26,6 +26,7 @@ export default function manifest(): MetadataRoute.Manifest {
     ],
     shortcuts: [
       { name: 'Home', url: '/', description: 'Daily WHOOP vitals, water bottles, and quick notes' },
+      { name: 'Today', url: '/today', description: 'Top 3 priorities, focus timer, daily protocol, and horizons' },
       { name: 'Journal', url: '/journal', description: 'Day-centric archive and quick notes' },
       { name: 'Workout', url: '/workout', description: 'WHOOP workouts and training log' },
       { name: 'Charts', url: '/charts', description: 'Trends and physiological architecture' },

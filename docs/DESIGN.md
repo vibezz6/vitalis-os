@@ -40,7 +40,7 @@ colors:
 
 ## Layout, Surfaces & Motion
 
-- Centered floating top pill navigation (`Home`, `Workout`, `Journal`, `Charts`) + top-right WHOOP Sync status & Settings gear icon (`⚙`).
+- Centered floating top pill navigation (`Home`, `Today`, `Workout`, `Journal`, `Charts`) + top-right WHOOP Sync status & Settings gear icon (`⚙`). Life OS execution surfaces remain strictly monochrome; color is reserved exclusively for biological WHOOP, sleep, and water data.
 - Hierarchy strictly via tonal obsidian steps (`#0E0E0E` → `#141313` → `#1C1B1C` → `#201F20`) + `1px` hairline borders (`#47464B`). No heavy drop shadows, no neon glow clutter.
 - Radii: `8px` inputs/chips, `16px` cards/panels, `9999px` floating pill nav & status pills.
 - Motion: crisp `100ms ease-out` state transitions, `220ms` panel transitions.

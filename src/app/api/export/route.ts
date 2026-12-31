@@ -29,6 +29,12 @@ export async function GET(request: Request) {
     dailyEntries,
     studySessions,
     prs,
+    tasks,
+    habits,
+    habitLogs,
+    goals,
+    goalMilestones,
+    scratchpad,
   ] = await Promise.all([
     supabase.from('profiles').select('*').eq('id', user.id).maybeSingle(),
     supabase
@@ -69,7 +75,59 @@ export async function GET(request: Request) {
       .eq('user_id', user.id)
       .order('started_at', { ascending: false }),
     supabase.from('personal_records').select('*').eq('user_id', user.id),
+    supabase
+      .from('tasks')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('sort_order', { ascending: true })
+      .order('created_at', { ascending: false }),
+    supabase
+      .from('habits')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('sort_order', { ascending: true })
+      .order('created_at', { ascending: true }),
+    supabase
+      .from('habit_logs')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('day_date', { ascending: false }),
+    supabase
+      .from('goals')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('sort_order', { ascending: true })
+      .order('created_at', { ascending: false }),
+    supabase
+      .from('goal_milestones')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('sort_order', { ascending: true })
+      .order('created_at', { ascending: true }),
+    supabase.from('scratchpad').select('*').eq('user_id', user.id).maybeSingle(),
   ]);
+
+  const queryError =
+    profile.error ||
+    daily.error ||
+    whoopWorkouts.error ||
+    sessions.error ||
+    sets.error ||
+    templates.error ||
+    customExercises.error ||
+    hydration.error ||
+    dailyEntries.error ||
+    studySessions.error ||
+    prs.error ||
+    tasks.error ||
+    habits.error ||
+    habitLogs.error ||
+    goals.error ||
+    goalMilestones.error ||
+    scratchpad.error;
+  if (queryError) {
+    return NextResponse.json({ error: queryError.message }, { status: 500 });
+  }
 
   const dateStamp = new Date().toISOString().slice(0, 10);
   const normalizedEntries = (dailyEntries.data ?? []).map(normalizeDailyEntry);
@@ -80,7 +138,12 @@ export async function GET(request: Request) {
     const entryByDate = new Map(normalizedEntries.map((e) => [e.day_date, e]));
     const waterByDate = new Map<string, number>();
     const studyMinByDate = new Map<string, number>();
+    const focusMinByDate = new Map<string, number>();
     const studyFocusByDate = new Map<string, number[]>();
+    const tasksCompletedByDate = new Map<string, number>();
+    const mitCompletedByDate = new Map<string, number>();
+    const habitsCompletedByDate = new Map<string, number>();
+    const habitsLoggedByDate = new Map<string, number>();
 
     for (const r of daily.data ?? []) dateSet.add(r.day_date);
     for (const e of normalizedEntries) dateSet.add(e.day_date);
@@ -90,11 +153,38 @@ export async function GET(request: Request) {
     }
     for (const s of studySessions.data ?? []) {
       dateSet.add(s.day_date);
-      studyMinByDate.set(s.day_date, (studyMinByDate.get(s.day_date) ?? 0) + s.duration_min);
+      focusMinByDate.set(s.day_date, (focusMinByDate.get(s.day_date) ?? 0) + s.duration_min);
+      if ((s.kind ?? 'study') === 'study') {
+        studyMinByDate.set(s.day_date, (studyMinByDate.get(s.day_date) ?? 0) + s.duration_min);
+      }
       if (s.focus_rating != null) {
         const arr = studyFocusByDate.get(s.day_date) ?? [];
         arr.push(s.focus_rating);
         studyFocusByDate.set(s.day_date, arr);
+      }
+    }
+    for (const t of tasks.data ?? []) {
+      if (t.status !== 'done' || !t.completed_day_date) continue;
+      dateSet.add(t.completed_day_date);
+      tasksCompletedByDate.set(
+        t.completed_day_date,
+        (tasksCompletedByDate.get(t.completed_day_date) ?? 0) + 1,
+      );
+      if (t.is_priority) {
+        mitCompletedByDate.set(
+          t.completed_day_date,
+          (mitCompletedByDate.get(t.completed_day_date) ?? 0) + 1,
+        );
+      }
+    }
+    for (const log of habitLogs.data ?? []) {
+      dateSet.add(log.day_date);
+      habitsLoggedByDate.set(log.day_date, (habitsLoggedByDate.get(log.day_date) ?? 0) + 1);
+      if (log.completed) {
+        habitsCompletedByDate.set(
+          log.day_date,
+          (habitsCompletedByDate.get(log.day_date) ?? 0) + 1,
+        );
       }
     }
 
@@ -112,6 +202,12 @@ export async function GET(request: Request) {
       'hydration_ml',
       'study_minutes',
       'study_avg_focus',
+      'focus_minutes',
+      'tasks_completed',
+      'mit_completed',
+      'habits_completed',
+      'habits_logged',
+      'habit_completion_pct',
       'day_rating',
       'mood',
       'quick_notes_count',
@@ -129,6 +225,10 @@ export async function GET(request: Request) {
         focusArr.length > 0
           ? Math.round((focusArr.reduce((a, b) => a + b, 0) / focusArr.length) * 10) / 10
           : '';
+      const habitsLogged = habitsLoggedByDate.get(d) ?? 0;
+      const habitsCompleted = habitsCompletedByDate.get(d) ?? 0;
+      const habitCompletionPct =
+        habitsLogged > 0 ? Math.round((habitsCompleted / habitsLogged) * 1000) / 10 : '';
       lines.push(
         [
           d,
@@ -144,6 +244,12 @@ export async function GET(request: Request) {
           waterByDate.get(d) ?? 0,
           studyMinByDate.get(d) ?? 0,
           avgFocus,
+          focusMinByDate.get(d) ?? 0,
+          tasksCompletedByDate.get(d) ?? 0,
+          mitCompletedByDate.get(d) ?? 0,
+          habitsCompleted,
+          habitsLogged,
+          habitCompletionPct,
           e?.day_rating ?? '',
           e?.mood ?? '',
           e?.quick_notes.length ?? 0,
@@ -177,6 +283,12 @@ export async function GET(request: Request) {
     dailyEntries: normalizedEntries,
     studySessions: studySessions.data ?? [],
     personalRecords: prs.data ?? [],
+    tasks: tasks.data ?? [],
+    habits: habits.data ?? [],
+    habitLogs: habitLogs.data ?? [],
+    goals: goals.data ?? [],
+    goalMilestones: goalMilestones.data ?? [],
+    scratchpad: scratchpad.data ?? null,
   };
 
   return new NextResponse(JSON.stringify(exportPayload, null, 2), {

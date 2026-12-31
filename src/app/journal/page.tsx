@@ -636,6 +636,17 @@ function JournalArchive({
   const fallbackStudy = archivedDay
     ? archivedDay.studySessions
     : data.studySessions.filter((s) => s.day_date === selectedDate);
+  const fallbackFocusMinutes = fallbackStudy.reduce((acc, s) => acc + s.duration_min, 0);
+  const fallbackTasksCompleted = archivedDay
+    ? archivedDay.tasksCompleted
+    : data.tasks.filter(
+        (task) => task.status === 'done' && task.completed_day_date === selectedDate,
+      );
+  const fallbackHabitLogs = archivedDay
+    ? archivedDay.habitLogs
+    : data.habitLogs.filter((log) => log.day_date === selectedDate);
+  const fallbackHabitCompletedCount = fallbackHabitLogs.filter((log) => log.completed === true).length;
+  const fallbackHabitLoggedCount = fallbackHabitLogs.length;
   const day: DaySummary = archivedDay ?? {
     dayDate: selectedDate,
     whoop: data.allHistoryMetrics.find((m) => m.day_date === selectedDate) ?? null,
@@ -643,7 +654,18 @@ function JournalArchive({
     workoutSessions: data.workoutSessions.filter((s) => s.day_date === selectedDate),
     hydrationMl: data.hydration.byDay[selectedDate] ?? 0,
     studySessions: fallbackStudy,
-    studyMinutes: fallbackStudy.reduce((acc, s) => acc + s.duration_min, 0),
+    studyMinutes: fallbackFocusMinutes,
+    focusMinutes: fallbackFocusMinutes,
+    tasksCompleted: fallbackTasksCompleted,
+    tasksCompletedCount: fallbackTasksCompleted.length,
+    mitCompletedCount: fallbackTasksCompleted.filter((task) => task.is_priority === true).length,
+    habitLogs: fallbackHabitLogs,
+    habitCompletedCount: fallbackHabitCompletedCount,
+    habitLoggedCount: fallbackHabitLoggedCount,
+    habitCompletionRate:
+      fallbackHabitLoggedCount > 0
+        ? Math.round((fallbackHabitCompletedCount / fallbackHabitLoggedCount) * 100) / 100
+        : null,
     entry: cachedEntry,
   };
 
@@ -916,7 +938,9 @@ function ArchiveRow({
       sleep != null ||
       day.hydrationMl > 0 ||
       noteCount > 0 ||
-      day.studyMinutes > 0 ||
+      day.focusMinutes > 0 ||
+      day.tasksCompletedCount > 0 ||
+      day.habitCompletedCount > 0 ||
       hasWorkout ? (
         <span className="flex flex-wrap items-center gap-1">
           {recovery != null ? (
@@ -940,9 +964,19 @@ function ArchiveRow({
               {noteCount} note{noteCount === 1 ? '' : 's'}
             </span>
           ) : null}
-          {day.studyMinutes > 0 ? (
+          {day.focusMinutes > 0 ? (
             <span className={`${archivePillClass} text-on-surface-muted`}>
-              {formatMinutes(day.studyMinutes)} study
+              {formatMinutes(day.focusMinutes)} focus
+            </span>
+          ) : null}
+          {day.tasksCompletedCount > 0 ? (
+            <span className={`${archivePillClass} text-on-surface-muted`}>
+              {day.tasksCompletedCount} {day.tasksCompletedCount === 1 ? 'task' : 'tasks'}
+            </span>
+          ) : null}
+          {day.habitCompletedCount > 0 ? (
+            <span className={`${archivePillClass} text-on-surface-muted`}>
+              {day.habitCompletedCount}/{day.habitLoggedCount} protocol
             </span>
           ) : null}
           {hasWorkout ? (
@@ -1613,6 +1647,26 @@ function DayWorkspace({
           </ul>
         ) : null}
 
+        {day.tasksCompletedCount > 0 || day.habitLoggedCount > 0 || day.focusMinutes > 0 ? (
+          <p
+            aria-label="Execution this day"
+            className="flex flex-wrap items-center gap-2 font-mono text-[12px] tabular-nums text-on-surface-variant"
+          >
+            {day.tasksCompletedCount > 0 ? (
+              <span>
+                {day.tasksCompletedCount} tasks done
+                {day.mitCompletedCount > 0 ? ` (${day.mitCompletedCount} MIT)` : ''}
+              </span>
+            ) : null}
+            {day.habitLoggedCount > 0 ? (
+              <span>
+                {day.habitCompletedCount}/{day.habitLoggedCount} protocol
+              </span>
+            ) : null}
+            {day.focusMinutes > 0 ? <span>{formatMinutes(day.focusMinutes)} focus</span> : null}
+          </p>
+        ) : null}
+
         <WaterBottleCard dayDate={selectedDate} variant="inline" />
       </section>
 
@@ -2106,6 +2160,31 @@ function collectTimelineEvents(
       detail: (
         <p className="font-mono text-[12px] tabular-nums text-on-surface-variant">{parts.join(' · ')}</p>
       ),
+    });
+  }
+
+  for (const task of day.tasksCompleted) {
+    if (!task.completed_at) continue;
+    pushTimelineEvent(events, {
+      id: `task-${task.id}`,
+      timestamp: task.completed_at,
+      dotClass: 'bg-on-surface',
+      title: `Completed: ${task.title}`,
+      detail: task.is_priority ? (
+        <p className="font-mono text-[12px] tabular-nums text-on-surface-muted">MIT</p>
+      ) : undefined,
+    });
+  }
+
+  const habitNameById = new Map(data.habits.map((habit) => [habit.id, habit.name]));
+  for (const log of day.habitLogs) {
+    if (log.completed !== true) continue;
+    const habitName = habitNameById.get(log.habit_id) ?? log.habit_key;
+    pushTimelineEvent(events, {
+      id: `habit-${log.id}`,
+      timestamp: log.logged_at,
+      dotClass: 'bg-on-surface-muted',
+      title: `Protocol · ${habitName}`,
     });
   }
 

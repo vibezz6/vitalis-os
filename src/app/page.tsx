@@ -6,7 +6,7 @@ import { RefreshCw } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { HologramMount } from '@/components/HologramMount';
 import { useOS } from '@/components/OSProvider';
-import { StudyQuickLogger } from '@/components/StudyQuickLogger';
+import { TodayGlanceCard } from '@/components/TodayGlanceCard';
 import { WaterBottleCard } from '@/components/WaterBottleCard';
 import {
   formatDateLong,
@@ -693,10 +693,6 @@ function QuickJournalCard({ data }: { data: OSPayload }) {
 
 function HomeDashboard({ data, insights }: { data: OSPayload; insights: PersonalInsights | null }) {
   const manifesto = data.profile.manifesto.trim();
-  const todayStudySessions = useMemo(
-    () => data.studySessions.filter((session) => session.day_date === data.todayDate),
-    [data.studySessions, data.todayDate],
-  );
 
   return (
     <>
@@ -723,8 +719,8 @@ function HomeDashboard({ data, insights }: { data: OSPayload; insights: Personal
 
         <section aria-label="Daily inputs" className="flex min-w-0 flex-col gap-4 lg:col-span-4">
           <WaterBottleCard variant="card" />
+          <TodayGlanceCard />
           <QuickJournalCard data={data} />
-          <StudyQuickLogger dayDate={data.todayDate} sessions={todayStudySessions} variant="card" />
         </section>
       </div>
     </>

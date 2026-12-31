@@ -16,6 +16,14 @@ export type RecoveryZone = 'green' | 'amber' | 'red' | 'unknown';
 
 export type TimeOfDay = 'morning' | 'afternoon' | 'evening' | 'night';
 
+export type FocusKind = 'study' | 'deep_work' | 'reading' | 'building';
+export type FocusMode = 'stopwatch' | 'pomodoro' | 'countdown';
+export type GoalDomain = 'health' | 'work' | 'learning' | 'finance' | 'personal';
+export type GoalStatus = 'active' | 'completed' | 'paused';
+export type HabitCadence = 'daily' | 'weekly';
+export type HabitTimeOfDay = 'morning' | 'afternoon' | 'evening' | 'night' | 'anytime';
+export type TaskStatus = 'todo' | 'done' | 'archived';
+
 export type OSRange = 14 | 30 | 90;
 
 export type InsightReadiness = 'locked' | 'provisional' | 'ready';
@@ -39,6 +47,24 @@ export type CustomExerciseRow = Tables<'custom_exercises'>;
 export type PersonalRecord = Tables<'personal_records'>;
 export type StudySession = Tables<'study_sessions'>;
 export type DailyEntryRow = Tables<'daily_entries'>;
+export type Task = Tables<'tasks'>;
+export type Habit = Tables<'habits'>;
+export type HabitLog = Tables<'habit_logs'>;
+export type Goal = Tables<'goals'>;
+export type GoalMilestone = Tables<'goal_milestones'>;
+export type Scratchpad = Tables<'scratchpad'>;
+
+export interface ActiveFocusSession {
+  id: string;
+  startedAt: string;
+  pausedAt: string | null;
+  accumulatedMs: number;
+  mode: FocusMode;
+  plannedMin: number | null;
+  kind: FocusKind;
+  subject: string;
+  taskId: string | null;
+}
 
 export interface QuickNoteItem {
   id: string;
@@ -125,8 +151,8 @@ export interface CalibrationProgress {
   scoredStrainDays: number;
   isCalibrating: boolean;
   priorBaselineDays: number;
-  baselineTargetDays: number; // 14 prior days
-  provisionalTargetDays: number; // 7 prior days
+  baselineTargetDays: number;
+  provisionalTargetDays: number;
   isBaselineReady: boolean;
 }
 
@@ -208,6 +234,56 @@ export interface HydrationCorrelation {
   summary: string;
 }
 
+export interface HabitRecoveryImpactItem {
+  habitId: string;
+  name: string;
+  state: InsightReadiness;
+  nCompleted: number;
+  nSkipped: number;
+  avgNextRecoveryCompleted: number | null;
+  avgNextRecoverySkipped: number | null;
+  deltaRecovery: number | null;
+  avgNextSleepMinCompleted: number | null;
+  avgNextSleepMinSkipped: number | null;
+  deltaSleepMin: number | null;
+  summary: string;
+}
+
+export interface HabitRecoveryImpact {
+  state: InsightReadiness;
+  habits: HabitRecoveryImpactItem[];
+}
+
+export interface RecoveryZoneExecutionRow {
+  zone: 'green' | 'amber' | 'red';
+  days: number;
+  avgFocusMin: number | null;
+  avgTasksCompleted: number | null;
+  avgHabitCompletionPct: number | null;
+  habitLoggedDays: number;
+}
+
+export interface RecoveryZoneExecution {
+  state: InsightReadiness;
+  zones: RecoveryZoneExecutionRow[];
+  summary: string;
+}
+
+export interface ExecutionConsistency {
+  state: InsightReadiness;
+  habitAdherence7d: { completed: number; eligible: number; rate: number | null };
+  habitAdherence30d: { completed: number; eligible: number; rate: number | null };
+  tasksCompleted7d: number;
+  tasksCompleted30d: number;
+  mitCompleted7d: number;
+  mitPlanned7d: number;
+  focusMinutes7d: number;
+  focusMinutes30d: number;
+  focusDays7d: number;
+  openRolloverCount: number;
+  summary: string;
+}
+
 export interface PersonalInsights {
   range: OSRange;
   syncedDaysInRange: number;
@@ -226,6 +302,9 @@ export interface PersonalInsights {
   };
   sleepToStudy: SleepStudyCorrelation;
   hydrationImpact: HydrationCorrelation;
+  habitRecoveryImpact: HabitRecoveryImpact;
+  recoveryZoneExecution: RecoveryZoneExecution;
+  executionConsistency: ExecutionConsistency;
   hrvPeak: number | null;
   rhrFloor: number | null;
 }
@@ -245,6 +324,14 @@ export interface DaySummary {
   hydrationMl: number;
   studySessions: StudySession[];
   studyMinutes: number;
+  focusMinutes: number;
+  tasksCompleted: Task[];
+  tasksCompletedCount: number;
+  mitCompletedCount: number;
+  habitLogs: HabitLog[];
+  habitCompletedCount: number;
+  habitLoggedCount: number;
+  habitCompletionRate: number | null;
   entry: DailyEntry | null;
 }
 
@@ -284,6 +371,13 @@ export interface OSPayload {
   };
   dailyEntries: DailyEntry[];
   studySessions: StudySession[];
+  tasks: Task[];
+  habits: Habit[];
+  habitLogs: HabitLog[];
+  goals: Goal[];
+  goalMilestones: GoalMilestone[];
+  scratchpad: Scratchpad | null;
+  activeFocus: ActiveFocusSession | null;
   dayArchive: DaySummary[];
   stats: {
     workoutStreakDays: number;
@@ -291,5 +385,8 @@ export interface OSPayload {
     totalSessions: number;
     totalPrs: number;
     weeklyStudyMinutes: number;
+    weeklyFocusMinutes: number;
+    weeklyTasksCompleted: number;
+    habitAdherence7d: number | null;
   };
 }

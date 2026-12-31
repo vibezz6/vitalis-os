@@ -1,0 +1,195 @@
+'use client';
+
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
+import { useCallback, useEffect, useSyncExternalStore } from 'react';
+import { useOS } from '@/components/OSProvider';
+import type { ActiveFocusSession } from '@/types/os';
+
+const FOCUS_CLASS =
+  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
+const STRIP_BTN_CLASS = `inline-flex min-h-8 items-center justify-center rounded-full border border-outline-subtle bg-surface px-2.5 font-body text-[12px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`;
+
+function toNum(value: number | string | null | undefined): number | null {
+  if (value == null) return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+function formatMmSs(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const minutes = Math.floor(safe / 60);
+  const seconds = safe % 60;
+  return `${pad2(minutes)}:${pad2(seconds)}`;
+}
+
+function formatElapsedClock(elapsedMs: number): string {
+  const totalSeconds = Math.max(0, Math.floor(elapsedMs / 1000));
+  if (totalSeconds >= 3600) {
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = totalSeconds % 60;
+    return `${hours}:${pad2(minutes)}:${pad2(seconds)}`;
+  }
+  return formatMmSs(totalSeconds);
+}
+
+export function computeElapsedMs(focus: ActiveFocusSession, nowMs: number): number {
+  if (focus.pausedAt) return focus.accumulatedMs;
+  return focus.accumulatedMs + Math.max(0, nowMs - Date.parse(focus.startedAt));
+}
+
+export function formatFocusClock(focus: ActiveFocusSession, nowMs: number): string {
+  const elapsedMs = computeElapsedMs(focus, nowMs);
+  if ((focus.mode === 'countdown' || focus.mode === 'pomodoro') && focus.plannedMin) {
+    const plannedMs = focus.plannedMin * 60_000;
+    if (elapsedMs > plannedMs) {
+      return `+${formatMmSs((elapsedMs - plannedMs) / 1000)}`;
+    }
+    return formatMmSs(Math.ceil((plannedMs - elapsedMs) / 1000));
+  }
+  return formatElapsedClock(elapsedMs);
+}
+
+function recoveryDotColor(score: number): string {
+  if (score >= 67) return '#1FD66C';
+  if (score >= 34) return '#F59E0B';
+  return '#EF4444';
+}
+
+function getFocusNowSnapshot(): number {
+  return Math.floor(Date.now() / 1000) * 1000;
+}
+
+function getFocusNowServerSnapshot(): number {
+  return 0;
+}
+
+export function useLiveNowMs(live: boolean): number {
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      if (!live) return () => undefined;
+      const id = window.setInterval(onStoreChange, 1000);
+      return () => window.clearInterval(id);
+    },
+    [live],
+  );
+  return useSyncExternalStore(subscribe, getFocusNowSnapshot, getFocusNowServerSnapshot);
+}
+
+function buildFaviconSvg(recoveryScore: number | null): string {
+  const recoveryDot =
+    recoveryScore != null
+      ? `<circle cx="24.5" cy="24.5" r="3.25" fill="${recoveryDotColor(recoveryScore)}"/>`
+      : '';
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" fill="#0E0E0E"/><circle cx="16" cy="16" r="10" fill="none" stroke="#2A292D" stroke-width="1.5"/><circle cx="16" cy="16" r="3.5" fill="#E5E2E1"/>${recoveryDot}</svg>`;
+}
+
+export function AmbientTabController() {
+  const pathname = usePathname();
+  const { data, activeFocus, pauseFocus, resumeFocus, completeFocus } = useOS();
+  const liveFocus = Boolean(activeFocus && !activeFocus.pausedAt);
+  const nowMs = useLiveNowMs(liveFocus);
+
+  const todayDate = data?.todayDate ?? null;
+  const tasks = data?.tasks ?? [];
+  const openMitCount =
+    todayDate == null
+      ? 0
+      : tasks.filter(
+          (task) =>
+            task.status === 'todo' && task.is_priority && task.scheduled_date === todayDate,
+        ).length;
+  const recoveryScore = toNum(data?.currentVitals.primary?.recovery_score);
+  const clockStr = activeFocus ? formatFocusClock(activeFocus, nowMs) : '';
+
+  useEffect(() => {
+    if (activeFocus) {
+      document.title = activeFocus.pausedAt
+        ? `Paused ${clockStr} · ${activeFocus.subject} · MalexOS`
+        : `${clockStr} · ${activeFocus.subject} · MalexOS`;
+      return;
+    }
+    if (recoveryScore != null) {
+      document.title =
+        openMitCount > 0
+          ? `${Math.round(recoveryScore)}% · ${openMitCount} open · MalexOS`
+          : `${Math.round(recoveryScore)}% · MalexOS`;
+      return;
+    }
+    document.title = openMitCount > 0 ? `${openMitCount} open · MalexOS` : 'MalexOS';
+  }, [activeFocus, clockStr, openMitCount, pathname, recoveryScore]);
+
+  useEffect(() => {
+    const href = `data:image/svg+xml,${encodeURIComponent(buildFaviconSvg(recoveryScore))}`;
+    let link = document.querySelector<HTMLLinkElement>(
+      'link[rel="icon"][data-malex-dynamic="1"]',
+    );
+    if (!link) {
+      link = document.createElement('link');
+      link.rel = 'icon';
+      link.type = 'image/svg+xml';
+      link.dataset.malexDynamic = '1';
+      document.head.appendChild(link);
+    }
+    link.type = 'image/svg+xml';
+    link.href = href;
+  }, [recoveryScore]);
+
+  if (!activeFocus || pathname === '/today') return null;
+
+  const paused = Boolean(activeFocus.pausedAt);
+
+  return (
+    <div className="w-full border-b border-outline-subtle bg-surface/90 backdrop-blur-md">
+      <div className="mx-auto flex w-full max-w-[1280px] flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-8">
+        <div className="flex min-w-0 items-center gap-2">
+          {paused ? (
+            <span
+              className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-on-surface-muted"
+              aria-hidden="true"
+            />
+          ) : (
+            <span
+              className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-on-surface motion-safe:animate-pulse"
+              aria-hidden="true"
+            />
+          )}
+          <span className="font-mono text-[13px] tabular-nums text-on-surface">{clockStr}</span>
+          <span className="truncate font-body text-[13px] text-on-surface-variant">
+            {activeFocus.subject}
+          </span>
+          {paused ? (
+            <span className="font-body text-[12px] text-on-surface-muted">Paused</span>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={paused ? resumeFocus : pauseFocus}
+            className={STRIP_BTN_CLASS}
+          >
+            {paused ? 'Resume' : 'Pause'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void completeFocus()}
+            className={STRIP_BTN_CLASS}
+          >
+            End & log
+          </button>
+          <Link
+            href="/today"
+            className={`inline-flex min-h-8 items-center px-1 font-body text-[12px] text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+          >
+            Open Today →
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -7,8 +7,10 @@ import {
 } from '@/lib/gym/catalog';
 import {
   buildDayArchive,
+  computeHabitAdherenceWindow,
   getWorkoutLocalDayDate,
   normalizeDailyEntry,
+  parseActiveFocus,
   resolveCurrentVitals,
   shiftDayDate,
 } from '@/lib/analytics/insights';
@@ -90,6 +92,12 @@ export async function loadOSPayloadForUser(
     hydrationRes,
     entriesRes,
     studyRes,
+    tasksRes,
+    habitsRes,
+    habitLogsRes,
+    goalsRes,
+    goalMilestonesRes,
+    scratchpadRes,
   ] = await Promise.all([
     supabase
       .from('whoop_connections')
@@ -151,7 +159,46 @@ export async function loadOSPayloadForUser(
       .eq('user_id', user.id)
       .gte('day_date', ninetyFiveDaysAgo)
       .order('started_at', { ascending: false })
+      .limit(600),
+    supabase
+      .from('tasks')
+      .select('*')
+      .eq('user_id', user.id)
+      .or(
+        `status.eq.todo,completed_day_date.gte.${ninetyFiveDaysAgo},and(status.eq.archived,updated_at.gte.${ninetyFiveDaysAgo}T00:00:00Z)`,
+      )
+      .order('sort_order', { ascending: true })
+      .order('created_at', { ascending: false })
       .limit(400),
+    supabase
+      .from('habits')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('sort_order', { ascending: true })
+      .order('created_at', { ascending: true })
+      .limit(80),
+    supabase
+      .from('habit_logs')
+      .select('*')
+      .eq('user_id', user.id)
+      .gte('day_date', ninetyFiveDaysAgo)
+      .order('day_date', { ascending: false })
+      .limit(2500),
+    supabase
+      .from('goals')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('sort_order', { ascending: true })
+      .order('created_at', { ascending: false })
+      .limit(50),
+    supabase
+      .from('goal_milestones')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('sort_order', { ascending: true })
+      .order('created_at', { ascending: true })
+      .limit(200),
+    supabase.from('scratchpad').select('*').eq('user_id', user.id).maybeSingle(),
   ]);
 
   const queryError =
@@ -164,7 +211,13 @@ export async function loadOSPayloadForUser(
     prsRes.error ||
     hydrationRes.error ||
     entriesRes.error ||
-    studyRes.error;
+    studyRes.error ||
+    tasksRes.error ||
+    habitsRes.error ||
+    habitLogsRes.error ||
+    goalsRes.error ||
+    goalMilestonesRes.error ||
+    scratchpadRes.error;
   if (queryError) {
     throw new Error(queryError.message || 'Database query failed');
   }
@@ -249,6 +302,13 @@ export async function loadOSPayloadForUser(
   const dailyEntries = (entriesRes.data ?? []).map(normalizeDailyEntry);
   const studySessions = studyRes.data ?? [];
   const personalRecords = prsRes.data ?? [];
+  const tasks = tasksRes.data ?? [];
+  const habits = habitsRes.data ?? [];
+  const habitLogs = habitLogsRes.data ?? [];
+  const goals = goalsRes.data ?? [];
+  const goalMilestones = goalMilestonesRes.data ?? [];
+  const scratchpad = scratchpadRes.data ?? null;
+  const activeFocus = parseActiveFocus(profile.active_focus);
 
   const dayArchive = buildDayArchive({
     todayDate,
@@ -258,6 +318,8 @@ export async function loadOSPayloadForUser(
     hydrationByDay,
     dailyEntries,
     studySessions,
+    tasks,
+    habitLogs,
   });
 
   const sevenDaysAgoDate = shiftDayDate(todayDate, -6);
@@ -267,9 +329,28 @@ export async function loadOSPayloadForUser(
       .reduce((acc, s) => acc + Number(s.total_volume_lb || 0), 0),
   );
 
-  const weeklyStudyMinutes = studySessions
+  const weeklyFocusMinutes = studySessions
     .filter((s) => s.day_date >= sevenDaysAgoDate)
     .reduce((acc, s) => acc + s.duration_min, 0);
+
+  const weeklyStudyMinutes = studySessions
+    .filter((s) => s.day_date >= sevenDaysAgoDate && s.kind === 'study')
+    .reduce((acc, s) => acc + s.duration_min, 0);
+
+  const weeklyTasksCompleted = tasks.filter(
+    (task) =>
+      task.status === 'done' &&
+      task.completed_day_date != null &&
+      task.completed_day_date >= sevenDaysAgoDate,
+  ).length;
+
+  const habitAdherence7d = computeHabitAdherenceWindow({
+    habits,
+    habitLogs,
+    startDate: sevenDaysAgoDate,
+    endDate: todayDate,
+    timezone,
+  }).rate;
 
   const uniqueWorkoutDays = Array.from(
     new Set([
@@ -331,6 +412,13 @@ export async function loadOSPayloadForUser(
     },
     dailyEntries,
     studySessions,
+    tasks,
+    habits,
+    habitLogs,
+    goals,
+    goalMilestones,
+    scratchpad,
+    activeFocus,
     dayArchive,
     stats: {
       workoutStreakDays,
@@ -338,6 +426,9 @@ export async function loadOSPayloadForUser(
       totalSessions: workoutSessions.length,
       totalPrs: personalRecords.length,
       weeklyStudyMinutes,
+      weeklyFocusMinutes,
+      weeklyTasksCompleted,
+      habitAdherence7d,
     },
   };
 }

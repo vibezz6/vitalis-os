@@ -21,13 +21,16 @@ import {
 import type {
   BaselineMetric,
   CalibrationProgress,
+  ExecutionConsistency,
   ExerciseGhost,
+  HabitRecoveryImpact,
   HydrationCorrelation,
   InsightReadiness,
   OSPayload,
   OSRange,
   PersonalInsights,
   PersonalRecord,
+  RecoveryZoneExecution,
   SleepStudyCorrelation,
   StrainLoadSummary,
   WhoopDailyMetric,
@@ -565,7 +568,7 @@ function ChartsContent({
         <HydrationRecordsCard data={data} selection={selection} />
       </div>
 
-      <WeeklySnapshotCard data={data} />
+      <WeeklySnapshotCard data={data} insights={insights} />
 
       <PersonalIntelligence insights={insights} />
     </div>
@@ -1610,7 +1613,16 @@ function SnapshotMetric({
   );
 }
 
-function WeeklySnapshotCard({ data }: { data: OSPayload }) {
+function countCompletedTasks(data: OSPayload, start: string, end: string): number {
+  return data.tasks.filter(
+    (task) =>
+      task.status === 'done' &&
+      task.completed_day_date != null &&
+      inWindow(task.completed_day_date, start, end),
+  ).length;
+}
+
+function WeeklySnapshotCard({ data, insights }: { data: OSPayload; insights: PersonalInsights }) {
   const todayDate = data.todayDate;
   const thisStart = shiftDayDate(todayDate, -6);
   const priorStart = shiftDayDate(todayDate, -13);
@@ -1618,6 +1630,9 @@ function WeeklySnapshotCard({ data }: { data: OSPayload }) {
   const thisDays = daysInclusive(thisStart, todayDate);
   const priorDays = daysInclusive(priorStart, priorEnd);
   const metrics = uniqueMetricsByDay(data.allHistoryMetrics);
+  const execution = insights.executionConsistency;
+  const habitAdherence7d = execution.habitAdherence7d;
+  const priorTasksCompleted = countCompletedTasks(data, priorStart, priorEnd);
 
   const thisRecovery = present(
     metrics
@@ -1670,7 +1685,7 @@ function WeeklySnapshotCard({ data }: { data: OSPayload }) {
         </p>
       </header>
 
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-3">
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-4">
         <SnapshotMetric
           label="Avg Recovery"
           value={avgRecovery != null ? fmt(avgRecovery, 0, '%') : '—'}
@@ -1708,7 +1723,7 @@ function WeeklySnapshotCard({ data }: { data: OSPayload }) {
           delta={priorWorkouts > 0 ? signed(thisWorkouts - priorWorkouts, 0) : null}
         />
         <SnapshotMetric
-          label="Study"
+          label="Focus"
           value={thisStudyMin > 0 ? formatMinutes(thisStudyMin) : '0'}
           detail={`${thisStudy.length} ${plural(thisStudy.length, 'block', 'blocks')}`}
           delta={priorStudy.length > 0 ? signed(thisStudyMin - priorStudyMin, 0, 'm') : null}
@@ -1724,6 +1739,33 @@ function WeeklySnapshotCard({ data }: { data: OSPayload }) {
                 : undefined
           }
           delta={priorNotes.bullets > 0 ? signed(thisNotes.bullets - priorNotes.bullets, 0) : null}
+        />
+        <SnapshotMetric
+          label="Tasks Done"
+          value={String(execution.tasksCompleted7d)}
+          detail={
+            execution.mitPlanned7d > 0
+              ? `${execution.mitCompleted7d}/${execution.mitPlanned7d} MITs`
+              : undefined
+          }
+          delta={
+            priorTasksCompleted > 0
+              ? signed(execution.tasksCompleted7d - priorTasksCompleted, 0)
+              : null
+          }
+        />
+        <SnapshotMetric
+          label="Protocol (7d)"
+          value={
+            habitAdherence7d.eligible > 0 && habitAdherence7d.rate != null
+              ? `${Math.round(habitAdherence7d.rate * 100)}%`
+              : '—'
+          }
+          detail={
+            habitAdherence7d.eligible > 0 && habitAdherence7d.rate != null
+              ? `${habitAdherence7d.completed}/${habitAdherence7d.eligible} incl. today`
+              : 'No habits yet'
+          }
         />
       </dl>
     </section>
@@ -1747,23 +1789,34 @@ function ReadinessBadge({ state }: { state: InsightReadiness }) {
           : 'border-outline-subtle text-on-surface-variant'
       }`}
     >
-      {state === 'ready' ? 'Ready' : 'Provisional'}
+      {state === 'ready' ? 'Ready' : state === 'provisional' ? 'Provisional' : 'Locked'}
     </span>
   );
 }
 
 function PersonalIntelligence({ insights }: { insights: PersonalInsights }) {
-  const { workoutTiming, sleepToStudy, hydrationImpact } = insights;
+  const { workoutTiming, sleepToStudy, hydrationImpact, executionConsistency, recoveryZoneExecution, habitRecoveryImpact } =
+    insights;
   const showTiming = isUnlocked(workoutTiming.state);
   const showStudy = isUnlocked(sleepToStudy.state);
   const showHydration = isUnlocked(hydrationImpact.state);
+  const showExecution = executionConsistency.state !== 'locked';
+  const showRecoveryZone = recoveryZoneExecution.state !== 'locked';
+  const showHabitRecovery = habitRecoveryImpact.state !== 'locked';
   const showStudyBreakdown = !showStudy && sleepToStudy.totalStudySessions > 0;
-  const anyLocked = !showTiming || !showStudy || !showHydration;
+  const anyLocked =
+    !showTiming || !showStudy || !showHydration || !showRecoveryZone || !showHabitRecovery;
 
   const paired: ReactNode[] = [];
   if (showStudy) paired.push(<SleepStudyPanel key="study" study={sleepToStudy} />);
   if (showHydration) paired.push(<HydrationPanel key="hydration" hydration={hydrationImpact} />);
   if (showStudyBreakdown) paired.push(<StudyBreakdownPanel key="breakdown" study={sleepToStudy} />);
+  if (showRecoveryZone) {
+    paired.push(<RecoveryZoneExecutionPanel key="recovery-zone" execution={recoveryZoneExecution} />);
+  }
+  if (showHabitRecovery) {
+    paired.push(<HabitRecoveryPanel key="habit-recovery" impact={habitRecoveryImpact} />);
+  }
   if (anyLocked) paired.push(<UnlockingPanel key="unlocking" insights={insights} />);
 
   return (
@@ -1773,11 +1826,12 @@ function PersonalIntelligence({ insights }: { insights: PersonalInsights }) {
           Personal Intelligence
         </h2>
         <p className="font-body text-[14px] leading-5 text-on-surface-muted">
-          Computed from synced WHOOP history, workouts, hydration, study logs, and journal entries
+          Computed from synced WHOOP history, workouts, hydration, study logs, journal entries, tasks, and habits
         </p>
       </div>
 
       {showTiming ? <WorkoutTimingPanel timing={workoutTiming} /> : null}
+      {showExecution ? <ExecutionConsistencyPanel execution={executionConsistency} /> : null}
 
       {paired.length > 0 ? (
         <div className={`grid grid-cols-1 items-stretch gap-6 ${paired.length > 1 ? 'lg:grid-cols-2' : ''}`}>
@@ -2081,6 +2135,182 @@ function StudyBreakdownPanel({ study }: { study: SleepStudyCorrelation }) {
   );
 }
 
+function adherenceCopy(window: { completed: number; eligible: number; rate: number | null }): string {
+  if (window.eligible <= 0) return '—';
+  return `${window.completed}/${window.eligible}`;
+}
+
+function ExecutionConsistencyPanel({ execution }: { execution: ExecutionConsistency }) {
+  const mitRate =
+    execution.mitPlanned7d > 0 ? `${execution.mitCompleted7d}/${execution.mitPlanned7d}` : '—';
+
+  return (
+    <section aria-labelledby="intel-execution" className={INTEL_PANEL}>
+      <PanelHeader
+        id="intel-execution"
+        title="Protocol & Execution Consistency"
+        summary={execution.summary}
+        state={execution.state}
+      />
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-4">
+        <div className="flex min-w-0 flex-col gap-1">
+          <dt className={LABEL}>Protocol 7d</dt>
+          <dd className={`${METRIC_LG} text-on-surface`}>{adherenceCopy(execution.habitAdherence7d)}</dd>
+          <p className={`${METRIC_SM} text-on-surface-variant`}>
+            {execution.habitAdherence7d.eligible > 0 && execution.habitAdherence7d.rate != null
+              ? `${Math.round(execution.habitAdherence7d.rate * 100)}% · incl. today`
+              : 'No habits yet'}
+          </p>
+        </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <dt className={LABEL}>Protocol 30d</dt>
+          <dd className={`${METRIC_LG} text-on-surface`}>{adherenceCopy(execution.habitAdherence30d)}</dd>
+          <p className={`${METRIC_SM} text-on-surface-variant`}>
+            {execution.habitAdherence30d.eligible > 0 && execution.habitAdherence30d.rate != null
+              ? `${Math.round(execution.habitAdherence30d.rate * 100)}%`
+              : 'No habits yet'}
+          </p>
+        </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <dt className={LABEL}>Tasks Done</dt>
+          <dd className={`${METRIC_LG} text-on-surface`}>{execution.tasksCompleted7d}</dd>
+          <p className={`${METRIC_SM} text-on-surface-variant`}>
+            {execution.tasksCompleted7d} in 7d · {execution.tasksCompleted30d} in 30d
+          </p>
+        </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <dt className={LABEL}>MIT hit rate</dt>
+          <dd className={`${METRIC_LG} text-on-surface`}>{mitRate}</dd>
+          <p className={`${METRIC_SM} text-on-surface-variant`}>
+            {execution.mitPlanned7d > 0
+              ? `${execution.mitCompleted7d}/${execution.mitPlanned7d} planned MITs`
+              : 'No MITs planned'}
+          </p>
+        </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <dt className={LABEL}>Focus 7d</dt>
+          <dd className={`${METRIC_LG} text-on-surface`}>{formatMinutes(execution.focusMinutes7d)}</dd>
+          <p className={`${METRIC_SM} text-on-surface-variant`}>
+            {execution.focusDays7d} {plural(execution.focusDays7d, 'day', 'days')} ≥25m
+          </p>
+        </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <dt className={LABEL}>Focus 30d</dt>
+          <dd className={`${METRIC_LG} text-on-surface`}>{formatMinutes(execution.focusMinutes30d)}</dd>
+        </div>
+        {execution.openRolloverCount > 0 ? (
+          <div className="flex min-w-0 flex-col gap-1">
+            <dt className={LABEL}>Open rollover</dt>
+            <dd className={`${METRIC_LG} text-on-surface`}>{execution.openRolloverCount}</dd>
+            <p className={`${METRIC_SM} text-on-surface-variant`}>
+              {plural(execution.openRolloverCount, 'task', 'tasks')} still scheduled before today
+            </p>
+          </div>
+        ) : null}
+      </dl>
+    </section>
+  );
+}
+
+const ZONE_LABEL: Record<RecoveryZoneExecution['zones'][number]['zone'], { label: string; tone: string }> = {
+  green: { label: 'Green ≥67%', tone: 'text-recovery-green' },
+  amber: { label: 'Amber 34–66%', tone: 'text-recovery-amber' },
+  red: { label: 'Red <34%', tone: 'text-recovery-red' },
+};
+
+function RecoveryZoneExecutionPanel({ execution }: { execution: RecoveryZoneExecution }) {
+  return (
+    <section aria-labelledby="intel-recovery-zone" className={INTEL_PANEL}>
+      <PanelHeader
+        id="intel-recovery-zone"
+        title="Recovery Zone → Execution Output"
+        summary={execution.summary}
+        state={execution.state}
+      />
+      <div
+        className="overflow-x-auto rounded-lg border border-outline-subtle"
+        role="region"
+        aria-labelledby="intel-recovery-zone-caption"
+        tabIndex={0}
+      >
+        <table className="w-full min-w-[420px] border-collapse text-left">
+          <caption id="intel-recovery-zone-caption" className="sr-only">
+            Same-day focus, tasks, and protocol completion by WHOOP recovery zone
+          </caption>
+          <thead className="bg-surface">
+            <tr className="border-b border-outline-subtle">
+              {['Zone', 'Days', 'Avg Focus', 'Avg Tasks', 'Protocol %'].map((col) => (
+                <th key={col} scope="col" className={`${TH} whitespace-nowrap`}>
+                  {col}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {execution.zones.map((row) => {
+              const zone = ZONE_LABEL[row.zone];
+              return (
+                <tr key={row.zone} className="border-b border-outline-subtle last:border-b-0">
+                  <th scope="row" className={`px-3 py-3 text-left font-body text-[14px] font-normal ${zone.tone}`}>
+                    {zone.label}
+                  </th>
+                  <td className={`${TD} text-on-surface`}>{row.days}</td>
+                  <td className={`${TD} text-on-surface-variant`}>{formatMinutes(row.avgFocusMin)}</td>
+                  <td className={`${TD} text-on-surface-variant`}>{fmt(row.avgTasksCompleted, 1)}</td>
+                  <td className={`${TD} text-on-surface-variant`}>
+                    {row.avgHabitCompletionPct != null ? `${row.avgHabitCompletionPct}%` : '—'}
+                    <span className="ml-1.5 text-on-surface-muted">n={row.habitLoggedDays}</span>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+function HabitRecoveryPanel({ impact }: { impact: HabitRecoveryImpact }) {
+  return (
+    <section aria-labelledby="intel-habit-recovery" className={INTEL_PANEL}>
+      <PanelHeader
+        id="intel-habit-recovery"
+        title="Habit → Next-Day Recovery & Sleep"
+        state={impact.state}
+      />
+      <ul className="flex flex-col divide-y divide-outline-subtle">
+        {impact.habits.map((habit) => (
+          <li key={habit.habitId} className="flex flex-col gap-2 py-4 first:pt-0 last:pb-0">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              <h4 className="font-body text-[14px] font-medium text-on-surface">{habit.name}</h4>
+              <ReadinessBadge state={habit.state} />
+            </div>
+            <p className={`${METRIC_SM} text-on-surface-variant`}>
+              n={habit.nCompleted} completed · n={habit.nSkipped} skipped
+            </p>
+            <dl className="grid grid-cols-2 gap-3">
+              <div className="flex flex-col gap-0.5">
+                <dt className={LABEL}>Next-day Recovery</dt>
+                <dd className={`${METRIC_SM} ${getRecoveryColorClass(habit.avgNextRecoveryCompleted)}`}>
+                  {habit.deltaRecovery != null ? signed(habit.deltaRecovery, 0, '%') : '—'}
+                </dd>
+              </div>
+              <div className="flex flex-col gap-0.5">
+                <dt className={LABEL}>Next-day Sleep</dt>
+                <dd className={`${METRIC_SM} ${habit.deltaSleepMin != null ? 'text-sleep-indigo' : 'text-on-surface-muted'}`}>
+                  {habit.deltaSleepMin != null ? signed(habit.deltaSleepMin, 0, 'm') : '—'}
+                </dd>
+              </div>
+            </dl>
+            <p className="font-body text-[13px] leading-5 text-on-surface-variant">{habit.summary}</p>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function HydrationPanel({ hydration }: { hydration: HydrationCorrelation }) {
   const recoveryCell = (v: number | null) => <span className={getRecoveryColorClass(v)}>{fmt(v, 0, '%')}</span>;
   const rhrCell = (v: number | null) => <span className="text-on-surface-variant">{fmt(v, 1, ' bpm')}</span>;
@@ -2128,7 +2358,13 @@ function share(value: number, target: number): number {
 }
 
 function UnlockingPanel({ insights }: { insights: PersonalInsights }) {
-  const { workoutTiming: timing, sleepToStudy: study, hydrationImpact: water } = insights;
+  const {
+    workoutTiming: timing,
+    sleepToStudy: study,
+    hydrationImpact: water,
+    recoveryZoneExecution: zones,
+    habitRecoveryImpact: habits,
+  } = insights;
   const items: UnlockItem[] = [];
 
   if (timing.state === 'locked') {
@@ -2166,6 +2402,50 @@ function UnlockingPanel({ insights }: { insights: PersonalInsights }) {
       href: '/',
       cta: 'Track Water →',
     });
+  }
+  if (zones.state === 'locked') {
+    const green = zones.zones.find((row) => row.zone === 'green')?.days ?? 0;
+    const amber = zones.zones.find((row) => row.zone === 'amber')?.days ?? 0;
+    const red = zones.zones.find((row) => row.zone === 'red')?.days ?? 0;
+    const readyZones = zones.zones.filter((row) => row.days >= 3).length;
+    const topTwo = [...zones.zones]
+      .map((row) => share(row.days, 3))
+      .sort((a, b) => b - a)
+      .slice(0, 2);
+    items.push({
+      key: 'recovery-zone',
+      title: 'Recovery → Execution',
+      progress: `${readyZones}/2 zones with ≥3 days (${green} green / ${amber} amber / ${red} red)`,
+      ratio: topTwo.reduce((a, b) => a + b, 0) / 2,
+      href: '/',
+      cta: 'Open Home →',
+    });
+  }
+  if (habits.state === 'locked') {
+    if (habits.habits.length === 0) {
+      items.push({
+        key: 'habit-recovery',
+        title: 'Habit → Next-Day Recovery',
+        progress: 'Add habits on Today to correlate with WHOOP recovery',
+        ratio: 0,
+        href: '/',
+        cta: 'Open Today →',
+      });
+    } else {
+      const best = [...habits.habits].sort(
+        (a, b) => Math.min(b.nCompleted, b.nSkipped) - Math.min(a.nCompleted, a.nSkipped),
+      )[0];
+      const nCompleted = best?.nCompleted ?? 0;
+      const nSkipped = best?.nSkipped ?? 0;
+      items.push({
+        key: 'habit-recovery',
+        title: 'Habit → Next-Day Recovery',
+        progress: `${nCompleted}/3 completed · ${nSkipped}/3 skipped paired days (n=${nCompleted + nSkipped})`,
+        ratio: (share(nCompleted, 3) + share(nSkipped, 3)) / 2,
+        href: '/',
+        cta: 'Open Today →',
+      });
+    }
   }
 
   const earlyEmpty = timing.totalWorkouts === 0 && study.totalStudySessions === 0;

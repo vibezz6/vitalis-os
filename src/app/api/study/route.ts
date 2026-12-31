@@ -3,6 +3,9 @@ import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
 
+const FocusKindSchema = z.enum(['study', 'deep_work', 'reading', 'building']);
+const FocusModeSchema = z.enum(['stopwatch', 'pomodoro', 'countdown']);
+
 const CreateStudySchema = z.object({
   id: z.string().uuid().optional(),
   day_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -13,10 +16,18 @@ const CreateStudySchema = z.object({
   time_of_day: z.enum(['morning', 'afternoon', 'evening', 'night']).nullable().optional(),
   focus_rating: z.number().int().min(1).max(5).nullable().optional(),
   notes: z.string().trim().max(1000).nullable().optional(),
+  kind: FocusKindSchema.optional().default('study'),
+  task_id: z.string().uuid().nullable().optional(),
+  mode: FocusModeSchema.nullable().optional(),
+  planned_min: z.number().int().min(1).max(720).nullable().optional(),
 });
 
 const PatchStudySchema = CreateStudySchema.omit({ id: true }).partial().extend({
   id: z.string().uuid(),
+  kind: FocusKindSchema.optional(),
+  task_id: z.string().uuid().nullable().optional(),
+  mode: FocusModeSchema.nullable().optional(),
+  planned_min: z.number().int().min(1).max(720).nullable().optional(),
 });
 
 export async function GET(request: Request) {
@@ -76,11 +87,26 @@ export async function POST(request: Request) {
       time_of_day: parsed.data.time_of_day ?? null,
       focus_rating: parsed.data.focus_rating ?? null,
       notes: parsed.data.notes ?? null,
+      kind: parsed.data.kind ?? 'study',
+      task_id: parsed.data.task_id ?? null,
+      mode: parsed.data.mode ?? null,
+      planned_min: parsed.data.planned_min ?? null,
     })
     .select('*')
     .single();
 
   if (error) {
+    if (error.code === '23505' && parsed.data.id) {
+      const { data: raced } = await supabase
+        .from('study_sessions')
+        .select('*')
+        .eq('id', parsed.data.id)
+        .eq('user_id', user.id)
+        .maybeSingle();
+      if (raced) {
+        return NextResponse.json({ session: raced }, { status: 200 });
+      }
+    }
     metric('study.logged', 1, { outcome: 'error' });
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
