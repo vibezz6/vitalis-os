@@ -2,7 +2,16 @@
 
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useMemo, useState, type MouseEvent, type ReactNode } from 'react';
+import {
+  Suspense,
+  useId,
+  useMemo,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from 'react';
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { ExperimentsPanel } from '@/components/charts/ExperimentsPanel';
@@ -27,6 +36,7 @@ import {
 } from '@/lib/format';
 import type {
   BaselineMetric,
+  BodyMetric,
   CalibrationProgress,
   CircadianFocusWindow,
   ConsistencyExecutionCoupling,
@@ -46,6 +56,7 @@ import type {
   StrainExecutionCoupling,
   StrainLoadSummary,
   StrengthAnalytics,
+  StrengthStrainBridge,
   SubjectMasteryRow,
   WhoopDailyMetric,
   WhoopWorkout,
@@ -85,6 +96,9 @@ const FOCUS =
   'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
 const VIEW_TOGGLE_WRAP =
   'inline-flex rounded-full border border-outline-subtle bg-surface-container-low p-0.5';
+const INPUT = `min-h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container px-3 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted focus:border-outline sm:text-[14px] ${FOCUS}`;
+const PRIMARY = `inline-flex min-h-11 items-center justify-center rounded-full bg-primary px-3.5 font-body text-[13px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40 ${FOCUS}`;
+const QUIET = `inline-flex min-h-11 items-center justify-center rounded-full px-3 font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:cursor-not-allowed disabled:opacity-40 ${FOCUS}`;
 
 const SLEEP_STAGES = {
   deep: { label: 'Deep', text: 'text-sleep-indigo', bg: 'bg-sleep-indigo' },
@@ -143,6 +157,14 @@ function weekdayShort(dayDate: string): string {
   const dt = new Date(`${dayDate}T12:00:00Z`);
   if (Number.isNaN(dt.getTime())) return dayDate;
   return new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' }).format(dt);
+}
+
+function isComposingKey(event: KeyboardEvent<HTMLElement>): boolean {
+  return event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+}
+
+function isReady(state: InsightReadiness): boolean {
+  return state === 'ready';
 }
 
 /* ------------------------------------------------------------------ */
@@ -667,6 +689,8 @@ function ChartsContent({
 
       <WeeklySnapshotCard data={data} insights={insights} />
 
+      <BodyMetricsPanel data={data} />
+
       <PersonalIntelligence insights={insights} />
     </div>
   );
@@ -816,43 +840,46 @@ function SelectedDayBar({
   const prevDate = [...syncedDates].reverse().find((d) => d < selectedDate) ?? null;
   const nextDate = syncedDates.find((d) => d > selectedDate) ?? null;
   const stepClass =
-    'inline-flex h-8 w-8 items-center justify-center rounded-lg border border-outline-subtle text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:cursor-not-allowed disabled:opacity-35';
+    `inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-outline-subtle text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:cursor-not-allowed disabled:opacity-35 ${FOCUS}`;
 
   return (
     <section
       aria-label="Selected day"
-      className="flex flex-wrap items-center gap-x-5 gap-y-3 rounded-2xl border border-outline-subtle bg-surface px-4 py-3"
+      className="flex flex-col gap-3 rounded-2xl border border-outline-subtle bg-surface px-4 py-3"
     >
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => prevDate && onSelect(prevDate)}
-          disabled={!prevDate}
-          aria-label="Previous synced day"
-          className={stepClass}
-        >
-          <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-        </button>
-        <time
-          dateTime={selectedDate}
-          className="min-w-[8.5rem] text-center font-body text-[14px] font-medium text-on-surface"
-        >
-          {formatDateLong(selectedDate)}
-        </time>
-        <button
-          type="button"
-          onClick={() => nextDate && onSelect(nextDate)}
-          disabled={!nextDate}
-          aria-label="Next synced day"
-          className={stepClass}
-        >
-          <ChevronRight className="h-4 w-4" aria-hidden="true" />
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => prevDate && onSelect(prevDate)}
+            disabled={!prevDate}
+            aria-label="Previous synced day"
+            className={stepClass}
+          >
+            <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+          </button>
+          <time
+            dateTime={selectedDate}
+            className="min-w-0 text-center font-body text-[14px] font-medium text-on-surface sm:min-w-[8.5rem]"
+          >
+            {formatDateLong(selectedDate)}
+          </time>
+          <button
+            type="button"
+            onClick={() => nextDate && onSelect(nextDate)}
+            disabled={!nextDate}
+            aria-label="Next synced day"
+            className={stepClass}
+          >
+            <ChevronRight className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+        <Link href={`/journal?date=${selectedDate}`} className={`${TEXT_LINK} min-h-11`}>
+          Open in Journal →
+        </Link>
       </div>
 
-      <dl
-        className={`${METRIC_SM} flex min-w-0 grow basis-full items-baseline gap-x-4 overflow-x-auto whitespace-nowrap md:basis-0`}
-      >
+      <dl className={`${METRIC_SM} flex min-w-0 flex-wrap items-baseline gap-x-4 gap-y-2`}>
         {m == null ? <Readout label="WHOOP" value="Not synced" tone="text-on-surface-muted" /> : null}
         {m != null && recovery == null && hrv == null && rhr == null && sleep == null && strain == null ? (
           <Readout label="WHOOP" value="Pending score" tone="text-on-surface-muted" />
@@ -878,10 +905,6 @@ function SelectedDayBar({
           />
         ) : null}
       </dl>
-
-      <Link href={`/journal?date=${selectedDate}`} className={TEXT_LINK}>
-        Open in Journal →
-      </Link>
     </section>
   );
 }
@@ -929,7 +952,7 @@ function RecoveryCard({ days, selection, strainLoad }: ChartProps & { strainLoad
           </h2>
           {avgRecovery != null ? (
             <span className="inline-flex items-baseline gap-2">
-              <span className={LABEL}>{scored.length === 1 ? 'Recovery' : 'Avg'}</span>
+              <span className={LABEL}>Avg</span>
               <span className={`${METRIC_LG} ${getRecoveryColorClass(avgRecovery)}`}>
                 {fmt(avgRecovery, 0, '%')}
               </span>
@@ -1233,7 +1256,7 @@ function SleepCard({
         </div>
       </header>
 
-      <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <dl className="grid grid-cols-2 gap-3">
         <div className="flex flex-col gap-0.5">
           <dt className={LABEL}>Consistency</dt>
           <dd className={`${METRIC_SM} text-on-surface`}>
@@ -1526,7 +1549,7 @@ function HydrationRecordsCard({ data, selection }: { data: OSPayload; selection:
           onClick={() => void handleSync()}
           disabled={syncing || !whoop.connected}
           title={whoop.connected ? 'Sync latest WHOOP data' : 'Connect WHOOP in Settings'}
-          className="inline-flex items-center gap-1.5 rounded-full border border-outline bg-surface-container-high px-3.5 py-1.5 text-[12px] font-medium text-on-surface transition-colors duration-100 hover:border-primary disabled:cursor-not-allowed disabled:opacity-50"
+          className={`inline-flex min-h-11 items-center gap-1.5 rounded-full border border-outline bg-surface-container-high px-3.5 py-1.5 text-[12px] font-medium text-on-surface transition-colors duration-100 hover:border-primary disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`}
         >
           <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} aria-hidden="true" />
           {syncing ? 'Syncing…' : 'Sync WHOOP'}
@@ -1613,6 +1636,324 @@ function HydrationRecordsCard({ data, selection }: { data: OSPayload; selection:
           </ul>
         )}
       </div>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Body metrics                                                        */
+/* ------------------------------------------------------------------ */
+
+function chronologicalBodyMetrics(rows: BodyMetric[]): BodyMetric[] {
+  return [...rows].sort((a, b) => (a.day_date < b.day_date ? -1 : a.day_date > b.day_date ? 1 : 0));
+}
+
+function priorWeightLog(
+  logs: Array<{ date: string; weight: number }>,
+  latestDate: string,
+  days: number,
+): { date: string; weight: number } | null {
+  const cutoff = shiftDayDate(latestDate, -days);
+  for (let i = logs.length - 1; i >= 0; i -= 1) {
+    if (logs[i].date <= cutoff) return logs[i];
+  }
+  return logs.length >= 2 ? logs[0] : null;
+}
+
+function BodyMetricSparkline({ values }: { values: number[] }) {
+  if (values.length === 0) return null;
+  const width = 220;
+  const height = 44;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = max - min || 1;
+  const coords = values.map((value, index) => {
+    const x = values.length === 1 ? width / 2 : (index / (values.length - 1)) * width;
+    const y = height - ((value - min) / span) * (height - 8) - 4;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  return (
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      className="h-11 w-full max-w-[220px] text-on-surface"
+      role="img"
+      aria-label="Body weight trend"
+    >
+      <polyline
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.5}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        points={coords.join(' ')}
+      />
+    </svg>
+  );
+}
+
+function BodyMetricsPanel({ data }: { data: OSPayload }) {
+  const { logBodyMetric, deleteBodyMetric } = useOS();
+  const uid = useId();
+  const [formOpen, setFormOpen] = useState(false);
+  const [weight, setWeight] = useState('');
+  const [bodyFat, setBodyFat] = useState('');
+  const [dayDate, setDayDate] = useState(data.todayDate);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+
+  const logs = chronologicalBodyMetrics(data.bodyMetrics ?? []);
+  const weightLogs = logs
+    .map((row) => ({ date: row.day_date, weight: num(row.weight_lb), id: row.id }))
+    .filter((row): row is { date: string; weight: number; id: string } => row.weight != null);
+  const latestWeightLog = weightLogs[weightLogs.length - 1] ?? null;
+  const latestWeight = latestWeightLog?.weight ?? num(data.profile.weight_lb);
+  const latestFatLog = [...logs].reverse().find((row) => num(row.body_fat_pct) != null) ?? null;
+  const latestFat = latestFatLog ? num(latestFatLog.body_fat_pct) : null;
+  const sparkValues = weightLogs.map((row) => row.weight);
+  const recent = [...logs].reverse().slice(0, 5);
+
+  const delta30 =
+    weightLogs.length >= 2 && latestWeightLog
+      ? (() => {
+          const prior = priorWeightLog(weightLogs, latestWeightLog.date, 30);
+          return prior && prior.date !== latestWeightLog.date ? latestWeightLog.weight - prior.weight : null;
+        })()
+      : null;
+  const delta90 =
+    weightLogs.length >= 2 && latestWeightLog
+      ? (() => {
+          const prior = priorWeightLog(weightLogs, latestWeightLog.date, 90);
+          return prior && prior.date !== latestWeightLog.date ? latestWeightLog.weight - prior.weight : null;
+        })()
+      : null;
+
+  function handleFormKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    if (isComposingKey(event)) return;
+    event.currentTarget.form?.requestSubmit();
+  }
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const weightValue = weight.trim() === '' ? null : Number(weight);
+    const fatValue = bodyFat.trim() === '' ? null : Number(bodyFat);
+    if (weightValue == null && fatValue == null) {
+      setFormError('Enter weight or body fat.');
+      return;
+    }
+    if (weightValue != null && (!Number.isFinite(weightValue) || weightValue <= 40 || weightValue >= 700)) {
+      setFormError('Weight must be between 40 and 700 lb.');
+      return;
+    }
+    if (fatValue != null && (!Number.isFinite(fatValue) || fatValue < 2 || fatValue > 70)) {
+      setFormError('Body fat must be between 2 and 70%.');
+      return;
+    }
+    const payload = {
+      day_date: dayDate || data.todayDate,
+      ...(weightValue != null ? { weight_lb: weightValue } : {}),
+      ...(fatValue != null ? { body_fat_pct: fatValue } : {}),
+    };
+    setBusy('log');
+    setFormError(null);
+    void logBodyMetric(payload).then((result) => {
+      setBusy(null);
+      if (!result.ok) {
+        setFormError(result.error || 'Could not log body metric.');
+        return;
+      }
+      setWeight('');
+      setBodyFat('');
+      setDayDate(data.todayDate);
+      setFormOpen(false);
+    });
+  }
+
+  async function handleDelete(id: string) {
+    if (busy) return;
+    setBusy(id);
+    const result = await deleteBodyMetric(id);
+    setBusy(null);
+    if (!result.ok) {
+      setFormError(result.error || 'Could not delete body metric.');
+      return;
+    }
+    setConfirmId(null);
+  }
+
+  return (
+    <section aria-labelledby="body-metrics" className={`${PANEL} flex flex-col gap-5 p-5 sm:p-6`}>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-col gap-1">
+          <h2 id="body-metrics" className={CARD_TITLE}>
+            Body metrics
+          </h2>
+          <p className={LABEL}>Weight and optional body fat from logged weigh-ins</p>
+        </div>
+        <button
+          type="button"
+          aria-expanded={formOpen}
+          aria-controls={`${uid}-weigh-in`}
+          onClick={() => {
+            setFormOpen((open) => !open);
+            setFormError(null);
+            setDayDate(data.todayDate);
+          }}
+          className={formOpen ? QUIET : PRIMARY}
+        >
+          {formOpen ? 'Close' : '+ Weigh-in'}
+        </button>
+      </header>
+
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <dl className="grid min-w-0 flex-1 grid-cols-2 gap-4 sm:grid-cols-4">
+          <div className="flex flex-col gap-1">
+            <dt className={LABEL}>Latest weight</dt>
+            <dd className={`${METRIC_LG} text-on-surface`}>
+              {latestWeight != null ? `${formatWeight(latestWeight)} lb` : '—'}
+            </dd>
+          </div>
+          <div className="flex flex-col gap-1">
+            <dt className={LABEL}>30d</dt>
+            <dd className={`${METRIC_LG} text-on-surface`}>
+              {delta30 != null ? signed(delta30, 1, ' lb') : '—'}
+            </dd>
+          </div>
+          <div className="flex flex-col gap-1">
+            <dt className={LABEL}>90d</dt>
+            <dd className={`${METRIC_LG} text-on-surface`}>
+              {delta90 != null ? signed(delta90, 1, ' lb') : '—'}
+            </dd>
+          </div>
+          <div className="flex flex-col gap-1">
+            <dt className={LABEL}>Body fat</dt>
+            <dd className={`${METRIC_LG} text-on-surface`}>
+              {latestFat != null ? `${latestFat.toFixed(1)}%` : '—'}
+            </dd>
+          </div>
+        </dl>
+        {sparkValues.length > 0 ? <BodyMetricSparkline values={sparkValues} /> : null}
+      </div>
+
+      {formOpen ? (
+        <form
+          id={`${uid}-weigh-in`}
+          onSubmit={handleSubmit}
+          className={`${INNER} grid grid-cols-1 gap-3 p-4 sm:grid-cols-3`}
+        >
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor={`${uid}-weight`} className={LABEL}>
+              Weight lb
+            </label>
+            <input
+              id={`${uid}-weight`}
+              name="weight_lb"
+              type="number"
+              inputMode="decimal"
+              step="0.1"
+              min="40.1"
+              max="699.9"
+              autoComplete="off"
+              value={weight}
+              onChange={(event) => setWeight(event.target.value)}
+              onKeyDown={handleFormKeyDown}
+              className={INPUT}
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor={`${uid}-fat`} className={LABEL}>
+              Body fat % <span className="text-on-surface-muted">(optional)</span>
+            </label>
+            <input
+              id={`${uid}-fat`}
+              name="body_fat_pct"
+              type="number"
+              inputMode="decimal"
+              step="0.1"
+              min="2"
+              max="70"
+              autoComplete="off"
+              value={bodyFat}
+              onChange={(event) => setBodyFat(event.target.value)}
+              onKeyDown={handleFormKeyDown}
+              className={INPUT}
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor={`${uid}-date`} className={LABEL}>
+              Date
+            </label>
+            <input
+              id={`${uid}-date`}
+              name="day_date"
+              type="date"
+              value={dayDate || data.todayDate}
+              onChange={(event) => setDayDate(event.target.value)}
+              className={INPUT}
+            />
+          </div>
+          {formError ? (
+            <p role="alert" className="font-body text-[13px] text-on-surface-variant sm:col-span-3">
+              {formError}
+            </p>
+          ) : null}
+          <button type="submit" disabled={busy !== null} className={`${PRIMARY} self-start sm:col-span-3`}>
+            Save weigh-in
+          </button>
+        </form>
+      ) : formError ? (
+        <p role="alert" className="font-body text-[13px] text-on-surface-variant">
+          {formError}
+        </p>
+      ) : null}
+
+      {recent.length > 0 ? (
+        <ul className="flex flex-col divide-y divide-outline-subtle">
+          {recent.map((row) => {
+            const rowWeight = num(row.weight_lb);
+            const rowFat = num(row.body_fat_pct);
+            return (
+              <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0">
+                <span className={`${METRIC_SM} text-on-surface-variant`}>
+                  {formatDateShort(row.day_date)}
+                  {rowWeight != null ? ` · ${formatWeight(rowWeight)} lb` : ''}
+                  {rowFat != null ? ` · ${rowFat.toFixed(1)}%` : ''}
+                </span>
+                {confirmId === row.id ? (
+                  <span className="inline-flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={busy !== null}
+                      onClick={() => void handleDelete(row.id)}
+                      className={QUIET}
+                    >
+                      Confirm
+                    </button>
+                    <button type="button" onClick={() => setConfirmId(null)} className={QUIET}>
+                      Keep
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => setConfirmId(row.id)}
+                    className={QUIET}
+                  >
+                    Delete
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className="font-body text-[13px] leading-5 text-on-surface-muted">
+          Log a weigh-in to start a monochrome weight trend.
+        </p>
+      )}
     </section>
   );
 }
@@ -1927,10 +2268,6 @@ function WeeklySnapshotCard({ data, insights }: { data: OSPayload; insights: Per
 /* Personal Intelligence                                               */
 /* ------------------------------------------------------------------ */
 
-function isUnlocked(state: InsightReadiness): boolean {
-  return state === 'provisional' || state === 'ready';
-}
-
 function ReadinessBadge({ state }: { state: InsightReadiness }) {
   return (
     <span
@@ -1969,24 +2306,47 @@ function PersonalIntelligence({ insights }: { insights: PersonalInsights }) {
     habitRecoveryImpact,
     circadianFocusWindow,
     nextUnlocks,
+    lagDiscovery,
+    consistencyExecution,
+    strainExecution,
+    strengthAnalytics,
   } = insights;
-  const showTiming = isUnlocked(workoutTiming.state);
-  const showStudy = isUnlocked(sleepToStudy.state);
-  const showHydration = isUnlocked(hydrationImpact.state);
+  const timingReady = isReady(workoutTiming.state);
+  const studyReady = isReady(sleepToStudy.state);
+  const hydrationReady = isReady(hydrationImpact.state);
+  const habitReady = isReady(habitRecoveryImpact.state);
+  const lagReady = isReady(lagDiscovery.state);
+  const consistencyReady = isReady(consistencyExecution.state);
+  const strainReady = isReady(strainExecution.state);
+  const bridgeReady = isReady(strengthAnalytics.strainBridge.state);
   const showExecution = executionConsistency.state !== 'locked';
   const showRecoveryZone = recoveryZoneExecution.state !== 'locked';
-  const showHabitRecovery = habitRecoveryImpact.state !== 'locked';
-  const showStudyBreakdown = !showStudy && sleepToStudy.totalStudySessions > 0;
-  const anyLocked =
-    !showTiming || !showStudy || !showHydration || !showRecoveryZone || !showHabitRecovery;
+  const showStudyBreakdown = !studyReady && sleepToStudy.totalStudySessions > 0;
+  const unlockingCount =
+    [
+      !timingReady,
+      !studyReady,
+      !hydrationReady,
+      !habitReady,
+      !lagReady,
+      !consistencyReady,
+      !strainReady,
+      !bridgeReady,
+    ].filter(Boolean).length + (recoveryZoneExecution.state === 'locked' ? 1 : 0);
+  const anyLockedUnlocks =
+    workoutTiming.state === 'locked' ||
+    sleepToStudy.state === 'locked' ||
+    hydrationImpact.state === 'locked' ||
+    recoveryZoneExecution.state === 'locked' ||
+    habitRecoveryImpact.state === 'locked';
 
   const paired: ReactNode[] = [];
-  if (showStudy) {
+  if (studyReady) {
     paired.push(
       <SleepStudyPanel key="study" study={sleepToStudy} circadian={circadianFocusWindow} />,
     );
   }
-  if (showHydration) paired.push(<HydrationPanel key="hydration" hydration={hydrationImpact} />);
+  if (hydrationReady) paired.push(<HydrationPanel key="hydration" hydration={hydrationImpact} />);
   if (showStudyBreakdown) {
     paired.push(
       <StudyBreakdownPanel key="breakdown" study={sleepToStudy} circadian={circadianFocusWindow} />,
@@ -1995,10 +2355,46 @@ function PersonalIntelligence({ insights }: { insights: PersonalInsights }) {
   if (showRecoveryZone) {
     paired.push(<RecoveryZoneExecutionPanel key="recovery-zone" execution={recoveryZoneExecution} />);
   }
-  if (showHabitRecovery) {
+  if (habitReady) {
     paired.push(<HabitRecoveryPanel key="habit-recovery" impact={habitRecoveryImpact} />);
   }
-  if (anyLocked) paired.push(<UnlockingPanel key="unlocking" insights={insights} />);
+
+  const unlocking: ReactNode[] = [];
+  if (anyLockedUnlocks) unlocking.push(<UnlockingPanel key="unlocking" insights={insights} />);
+  if (!timingReady && workoutTiming.state === 'provisional') {
+    unlocking.push(<WorkoutTimingPanel key="timing" timing={workoutTiming} />);
+  }
+  if (!studyReady && sleepToStudy.state === 'provisional') {
+    unlocking.push(
+      <SleepStudyPanel key="study" study={sleepToStudy} circadian={circadianFocusWindow} />,
+    );
+  }
+  if (!hydrationReady && hydrationImpact.state === 'provisional') {
+    unlocking.push(<HydrationPanel key="hydration" hydration={hydrationImpact} />);
+  }
+  if (!habitReady && habitRecoveryImpact.state === 'provisional') {
+    unlocking.push(<HabitRecoveryPanel key="habit-recovery" impact={habitRecoveryImpact} />);
+  }
+  if (!lagReady) unlocking.push(<LagDiscoveryPanel key="lag" lag={lagDiscovery} />);
+  if (!consistencyReady) {
+    unlocking.push(<ConsistencyExecutionPanel key="consistency" coupling={consistencyExecution} />);
+  }
+  if (!strainReady) {
+    unlocking.push(<StrainExecutionPanel key="strain" coupling={strainExecution} />);
+  }
+  if (!bridgeReady) {
+    unlocking.push(<StrainVolumePanel key="bridge" bridge={strengthAnalytics.strainBridge} />);
+  }
+
+  const readyCouplings: ReactNode[] = [];
+  if (consistencyReady) {
+    readyCouplings.push(
+      <ConsistencyExecutionPanel key="consistency" coupling={consistencyExecution} />,
+    );
+  }
+  if (strainReady) {
+    readyCouplings.push(<StrainExecutionPanel key="strain" coupling={strainExecution} />);
+  }
 
   return (
     <section aria-labelledby="personal-intelligence" className="mt-2 flex flex-col gap-6">
@@ -2011,7 +2407,7 @@ function PersonalIntelligence({ insights }: { insights: PersonalInsights }) {
         </p>
       </div>
 
-      {showTiming ? <WorkoutTimingPanel timing={workoutTiming} /> : null}
+      {timingReady ? <WorkoutTimingPanel timing={workoutTiming} /> : null}
       {showExecution ? <ExecutionConsistencyPanel execution={executionConsistency} /> : null}
 
       {paired.length > 0 ? (
@@ -2020,29 +2416,41 @@ function PersonalIntelligence({ insights }: { insights: PersonalInsights }) {
         </div>
       ) : null}
 
-      <LagDiscoveryPanel lag={insights.lagDiscovery} />
+      {lagReady ? <LagDiscoveryPanel lag={lagDiscovery} /> : null}
 
-      <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-2">
-        <ConsistencyExecutionPanel coupling={insights.consistencyExecution} />
-        <StrainExecutionPanel coupling={insights.strainExecution} />
-      </div>
+      {readyCouplings.length > 0 ? (
+        <div
+          className={`grid grid-cols-1 items-stretch gap-6 ${readyCouplings.length > 1 ? 'lg:grid-cols-2' : ''}`}
+        >
+          {readyCouplings}
+        </div>
+      ) : null}
 
-      <StrengthAnalyticsPanel analytics={insights.strengthAnalytics} />
+      <StrengthAnalyticsPanel analytics={strengthAnalytics} showBridge={bridgeReady} />
 
       {insights.subjectMastery.length > 0 ? (
         <SubjectMasteryPanel rows={insights.subjectMastery} />
       ) : null}
 
+      {unlockingCount > 0 || unlocking.length > 0 ? (
+        <details className={`${PANEL} group`}>
+          <summary
+            className={`flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 px-5 py-3 font-body text-[14px] text-on-surface marker:hidden sm:px-6 ${FOCUS}`}
+          >
+            <span>Unlocking ({unlockingCount})</span>
+            <span className={`${METRIC_SM} text-on-surface-muted group-open:hidden`}>Show</span>
+            <span className={`${METRIC_SM} hidden text-on-surface-muted group-open:inline`}>Hide</span>
+          </summary>
+          <div className="flex flex-col gap-6 border-t border-outline-subtle p-5 sm:p-6">{unlocking}</div>
+        </details>
+      ) : null}
+
       {nextUnlocks.length > 0 ? (
-        <footer className={`${PANEL} flex flex-col gap-2 px-5 py-3 sm:px-6`}>
-          <p className="font-body text-[12px] leading-4 text-on-surface-muted">What unlocks next</p>
-          <ul className="flex flex-col gap-1">
-            {nextUnlocks.map((hint) => (
-              <li key={hint.id} className={`${METRIC_SM} text-on-surface-variant`}>
-                {hint.label} · {hint.remaining}
-              </li>
-            ))}
-          </ul>
+        <footer className="flex flex-wrap items-baseline gap-x-2 gap-y-1 px-1">
+          <span className="font-body text-[12px] leading-4 text-on-surface-muted">What unlocks next</span>
+          <span className={`${METRIC_SM} text-on-surface-variant`}>
+            {nextUnlocks.map((hint) => `${hint.label} · ${hint.remaining}`).join(' · ')}
+          </span>
         </footer>
       ) : null}
     </section>
@@ -2108,13 +2516,77 @@ function WorkoutTimingPanel({ timing }: { timing: PersonalInsights['workoutTimin
         }
       />
 
+      <ul className="flex flex-col gap-3 md:hidden">
+        {buckets.map((b) => {
+          const best = timing.bestBucket === b.bucket;
+          return (
+            <li
+              key={b.bucket}
+              className={`${INNER} flex flex-col gap-3 p-4 ${best ? 'bg-surface-container-high' : ''}`}
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <span className="inline-flex items-center gap-2 font-body text-[14px] text-on-surface">
+                  {b.label}
+                  {best ? (
+                    <span className="rounded-full border border-outline px-1.5 py-px font-mono text-[10px] leading-3 text-on-surface-variant">
+                      Best
+                    </span>
+                  ) : null}
+                </span>
+                <span className={`${METRIC_SM} text-on-surface-muted`}>n={b.pairedDays}</span>
+              </div>
+              <dl className="grid grid-cols-2 gap-3">
+                <div className="flex flex-col gap-0.5">
+                  <dt className={LABEL}>Workouts</dt>
+                  <dd className={`${METRIC_SM} text-on-surface`}>{b.workoutCount}</dd>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <dt className={LABEL}>Avg Strain</dt>
+                  <dd className={`${METRIC_SM} text-on-surface-variant`}>{fmt(b.avgStrain, 1)}</dd>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <dt className={LABEL}>Next-Day Recovery</dt>
+                  <dd className={`${METRIC_SM} ${getRecoveryColorClass(b.avgNextDayRecovery)}`}>
+                    {fmt(b.avgNextDayRecovery, 0, '%')}
+                  </dd>
+                </div>
+                {hasHrvDelta ? (
+                  <div className="flex flex-col gap-0.5">
+                    <dt className={LABEL}>HRV Δ vs 30d</dt>
+                    <dd className={`${METRIC_SM} text-on-surface-variant`}>
+                      {b.avgNextDayHrvDelta != null ? signed(b.avgNextDayHrvDelta, 1, ' ms') : '—'}
+                    </dd>
+                  </div>
+                ) : null}
+                <div className="flex flex-col gap-0.5">
+                  <dt className={LABEL}>Night Deep+REM</dt>
+                  <dd className={`${METRIC_SM} text-on-surface-variant`}>
+                    {formatMinutes(b.avgNightDeepRemMin)}
+                  </dd>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <dt className={LABEL}>Sleep Eff.</dt>
+                  <dd className={`${METRIC_SM} text-on-surface-variant`}>
+                    {fmt(b.avgNightEfficiency, 0, '%')}
+                  </dd>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <dt className={LABEL}>Next-Day Rating</dt>
+                  <dd className={`${METRIC_SM} text-on-surface-variant`}>{rating(b.avgNextDayRating)}</dd>
+                </div>
+              </dl>
+            </li>
+          );
+        })}
+      </ul>
+
       <div
-        className="overflow-x-auto rounded-lg border border-outline-subtle"
+        className="hidden overflow-x-auto rounded-lg border border-outline-subtle md:block"
         role="region"
         aria-labelledby="intel-timing-caption"
         tabIndex={0}
       >
-        <table className="w-full min-w-[760px] border-collapse text-left">
+        <table className="w-full border-collapse text-left">
           <caption id="intel-timing-caption" className="sr-only">
             Workout timing compared with next-day recovery and sleep
           </caption>
@@ -2515,14 +2987,30 @@ function HabitRecoveryPanel({ impact }: { impact: HabitRecoveryImpact }) {
             <dl className="grid grid-cols-2 gap-3">
               <div className="flex flex-col gap-0.5">
                 <dt className={LABEL}>Next-day Recovery</dt>
-                <dd className={`${METRIC_SM} ${getRecoveryColorClass(habit.avgNextRecoveryCompleted)}`}>
-                  {habit.deltaRecovery != null ? signed(habit.deltaRecovery, 0, '%') : '—'}
+                <dd className={`${METRIC_SM} flex flex-wrap items-baseline gap-x-2`}>
+                  <span className={getRecoveryColorClass(habit.avgNextRecoveryCompleted)}>
+                    {fmt(habit.avgNextRecoveryCompleted, 0, '%')}
+                  </span>
+                  <span className="text-on-surface">
+                    {habit.deltaRecovery != null ? signed(habit.deltaRecovery, 0, '%') : '—'}
+                  </span>
                 </dd>
               </div>
               <div className="flex flex-col gap-0.5">
                 <dt className={LABEL}>Next-day Sleep</dt>
-                <dd className={`${METRIC_SM} ${habit.deltaSleepMin != null ? 'text-sleep-indigo' : 'text-on-surface-muted'}`}>
-                  {habit.deltaSleepMin != null ? signed(habit.deltaSleepMin, 0, 'm') : '—'}
+                <dd className={`${METRIC_SM} flex flex-wrap items-baseline gap-x-2`}>
+                  <span
+                    className={
+                      habit.avgNextSleepMinCompleted != null ? 'text-sleep-indigo' : 'text-on-surface-muted'
+                    }
+                  >
+                    {habit.avgNextSleepMinCompleted != null
+                      ? formatMinutes(habit.avgNextSleepMinCompleted)
+                      : '—'}
+                  </span>
+                  <span className="text-on-surface">
+                    {habit.deltaSleepMin != null ? signed(habit.deltaSleepMin, 0, 'm') : '—'}
+                  </span>
                 </dd>
               </div>
             </dl>
@@ -2768,53 +3256,96 @@ function LagDiscoveryPanel({ lag }: { lag: LagDiscovery }) {
         </p>
       ) : null}
       {lag.rows.length > 0 ? (
-        <div
-          className="overflow-x-auto rounded-lg border border-outline-subtle"
-          role="region"
-          aria-labelledby="intel-lag-caption"
-          tabIndex={0}
-        >
-          <table className="w-full min-w-[760px] border-collapse text-left">
-            <caption id="intel-lag-caption" className="sr-only">
-              Recovery and focus after hydration, workout, and habit exposures at 0, 1, and 2 day lags
-            </caption>
-            <thead className="bg-surface">
-              <tr className="border-b border-outline-subtle">
-                {['Exposure', '+0d', '+1d', '+2d', '+1d Focus', 'n'].map((col) => (
-                  <th key={col} scope="col" className={`${TH} whitespace-nowrap`}>
-                    {col}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {lag.rows.map((row) => (
-                <tr key={row.id} className="border-b border-outline-subtle last:border-b-0">
-                  <th scope="row" className="px-3 py-3 text-left font-normal">
-                    <div className="flex flex-col gap-1">
-                      <span className="font-body text-[14px] text-on-surface">{row.label}</span>
-                      <span className="font-mono text-[11px] text-on-surface-muted tabular-nums">
-                        {confounderCopy(row)}
-                      </span>
-                    </div>
-                  </th>
-                  <td className={`${TD} ${getRecoveryColorClass(row.lag0Recovery)}`}>
-                    {fmt(row.lag0Recovery, 0, '%')}
-                  </td>
-                  <td className={TD}>{lagRecoveryCell(row.lag1Recovery, row.lag1DeltaVsNon)}</td>
-                  <td className={TD}>{lagRecoveryCell(row.lag2Recovery, row.lag2DeltaVsNon)}</td>
-                  <td className={`${TD} text-on-surface-variant`}>
-                    {row.lag1FocusMin != null ? formatMinutes(row.lag1FocusMin) : '—'}
-                  </td>
-                  <td className={`${TD} text-on-surface-muted`}>
-                    n={row.lag1Samples}/{row.lag2Samples}
-                    <span className="ml-1.5">exp {row.exposureDays}</span>
-                  </td>
+        <>
+          <ul className="flex flex-col gap-3 md:hidden">
+            {lag.rows.map((row) => (
+              <li key={row.id} className={`${INNER} flex flex-col gap-3 p-4`}>
+                <div className="flex flex-col gap-1">
+                  <span className="font-body text-[14px] text-on-surface">{row.label}</span>
+                  <span className="font-mono text-[11px] text-on-surface-muted tabular-nums">
+                    {confounderCopy(row)}
+                  </span>
+                </div>
+                <dl className="grid grid-cols-2 gap-3">
+                  <div className="flex flex-col gap-0.5">
+                    <dt className={LABEL}>+0d</dt>
+                    <dd className={`${METRIC_SM} ${getRecoveryColorClass(row.lag0Recovery)}`}>
+                      {fmt(row.lag0Recovery, 0, '%')}
+                    </dd>
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    <dt className={LABEL}>+1d</dt>
+                    <dd className={METRIC_SM}>{lagRecoveryCell(row.lag1Recovery, row.lag1DeltaVsNon)}</dd>
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    <dt className={LABEL}>+2d</dt>
+                    <dd className={METRIC_SM}>{lagRecoveryCell(row.lag2Recovery, row.lag2DeltaVsNon)}</dd>
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    <dt className={LABEL}>+1d Focus</dt>
+                    <dd className={`${METRIC_SM} text-on-surface-variant`}>
+                      {row.lag1FocusMin != null ? formatMinutes(row.lag1FocusMin) : '—'}
+                    </dd>
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    <dt className={LABEL}>n</dt>
+                    <dd className={`${METRIC_SM} text-on-surface-muted`}>
+                      n={row.lag1Samples}/{row.lag2Samples}
+                      <span className="ml-1.5">exp {row.exposureDays}</span>
+                    </dd>
+                  </div>
+                </dl>
+              </li>
+            ))}
+          </ul>
+          <div
+            className="hidden overflow-x-auto rounded-lg border border-outline-subtle md:block"
+            role="region"
+            aria-labelledby="intel-lag-caption"
+            tabIndex={0}
+          >
+            <table className="w-full border-collapse text-left">
+              <caption id="intel-lag-caption" className="sr-only">
+                Recovery and focus after hydration, workout, and habit exposures at 0, 1, and 2 day lags
+              </caption>
+              <thead className="bg-surface">
+                <tr className="border-b border-outline-subtle">
+                  {['Exposure', '+0d', '+1d', '+2d', '+1d Focus', 'n'].map((col) => (
+                    <th key={col} scope="col" className={`${TH} whitespace-nowrap`}>
+                      {col}
+                    </th>
+                  ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {lag.rows.map((row) => (
+                  <tr key={row.id} className="border-b border-outline-subtle last:border-b-0">
+                    <th scope="row" className="px-3 py-3 text-left font-normal">
+                      <div className="flex flex-col gap-1">
+                        <span className="font-body text-[14px] text-on-surface">{row.label}</span>
+                        <span className="font-mono text-[11px] text-on-surface-muted tabular-nums">
+                          {confounderCopy(row)}
+                        </span>
+                      </div>
+                    </th>
+                    <td className={`${TD} ${getRecoveryColorClass(row.lag0Recovery)}`}>
+                      {fmt(row.lag0Recovery, 0, '%')}
+                    </td>
+                    <td className={TD}>{lagRecoveryCell(row.lag1Recovery, row.lag1DeltaVsNon)}</td>
+                    <td className={TD}>{lagRecoveryCell(row.lag2Recovery, row.lag2DeltaVsNon)}</td>
+                    <td className={`${TD} text-on-surface-variant`}>
+                      {row.lag1FocusMin != null ? formatMinutes(row.lag1FocusMin) : '—'}
+                    </td>
+                    <td className={`${TD} text-on-surface-muted`}>
+                      n={row.lag1Samples}/{row.lag2Samples}
+                      <span className="ml-1.5">exp {row.exposureDays}</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       ) : (
         <p className="font-body text-[13px] leading-5 text-on-surface-muted">
           Need 5+ paired lag-1 and lag-2 recovery days after a repeated exposure.
@@ -2966,7 +3497,40 @@ function formatEst1rmDelta(delta: number | null): string {
   return `${rounded > 0 ? '+' : '−'}${Math.abs(rounded)} lb`;
 }
 
-function StrengthAnalyticsPanel({ analytics }: { analytics: StrengthAnalytics }) {
+function StrainVolumePanel({ bridge }: { bridge: StrengthStrainBridge }) {
+  return (
+    <section aria-labelledby="intel-strain-volume" className={INTEL_PANEL}>
+      <PanelHeader
+        id="intel-strain-volume"
+        title="WHOOP Strain ↔ Lifting Volume"
+        summary={bridge.summary}
+        state={bridge.state}
+      />
+      <p className={`${METRIC_SM} text-on-surface-variant`}>
+        Paired sessions {bridge.pairedSessions} · avg volume{' '}
+        {bridge.avgSessionVolumeLb != null
+          ? `${Math.round(bridge.avgSessionVolumeLb).toLocaleString()} lb`
+          : '—'}{' '}
+        · avg strain {fmt(bridge.avgWhoopStrain, 1)} · high vs low volume next-day recovery{' '}
+        <span className={getRecoveryColorClass(bridge.highVolNextRecovery)}>
+          {fmt(bridge.highVolNextRecovery, 0, '%')}
+        </span>
+        {' vs '}
+        <span className={getRecoveryColorClass(bridge.lowVolNextRecovery)}>
+          {fmt(bridge.lowVolNextRecovery, 0, '%')}
+        </span>
+      </p>
+    </section>
+  );
+}
+
+function StrengthAnalyticsPanel({
+  analytics,
+  showBridge = true,
+}: {
+  analytics: StrengthAnalytics;
+  showBridge?: boolean;
+}) {
   const [expanded, setExpanded] = useState(false);
   const visible = expanded ? analytics.trajectories : analytics.trajectories.slice(0, 6);
   const bridge = analytics.strainBridge;
@@ -2977,7 +3541,7 @@ function StrengthAnalyticsPanel({ analytics }: { analytics: StrengthAnalytics })
         id="intel-strength"
         title="Estimated 1RM Trajectories"
         summary="WHOOP strain paired with lifting volume, plus estimated 1RM from working sets."
-        state={bridge.state}
+        state={showBridge ? bridge.state : undefined}
       />
 
       {analytics.trajectories.length === 0 ? (
@@ -3017,24 +3581,26 @@ function StrengthAnalyticsPanel({ analytics }: { analytics: StrengthAnalytics })
         </button>
       ) : null}
 
-      <div className={`${INNER} flex flex-col gap-2 px-4 py-3`}>
-        <p className="font-body text-[13px] font-medium text-on-surface">WHOOP Strain ↔ Lifting Volume</p>
-        <p className={`${METRIC_SM} text-on-surface-variant`}>
-          Paired sessions {bridge.pairedSessions} · avg volume{' '}
-          {bridge.avgSessionVolumeLb != null
-            ? `${Math.round(bridge.avgSessionVolumeLb).toLocaleString()} lb`
-            : '—'}{' '}
-          · avg strain {fmt(bridge.avgWhoopStrain, 1)} · high vs low volume next-day recovery{' '}
-          <span className={getRecoveryColorClass(bridge.highVolNextRecovery)}>
-            {fmt(bridge.highVolNextRecovery, 0, '%')}
-          </span>
-          {' vs '}
-          <span className={getRecoveryColorClass(bridge.lowVolNextRecovery)}>
-            {fmt(bridge.lowVolNextRecovery, 0, '%')}
-          </span>
-        </p>
-        <p className="font-body text-[13px] leading-5 text-on-surface-muted">{bridge.summary}</p>
-      </div>
+      {showBridge ? (
+        <div className={`${INNER} flex flex-col gap-2 px-4 py-3`}>
+          <p className="font-body text-[13px] font-medium text-on-surface">WHOOP Strain ↔ Lifting Volume</p>
+          <p className={`${METRIC_SM} text-on-surface-variant`}>
+            Paired sessions {bridge.pairedSessions} · avg volume{' '}
+            {bridge.avgSessionVolumeLb != null
+              ? `${Math.round(bridge.avgSessionVolumeLb).toLocaleString()} lb`
+              : '—'}{' '}
+            · avg strain {fmt(bridge.avgWhoopStrain, 1)} · high vs low volume next-day recovery{' '}
+            <span className={getRecoveryColorClass(bridge.highVolNextRecovery)}>
+              {fmt(bridge.highVolNextRecovery, 0, '%')}
+            </span>
+            {' vs '}
+            <span className={getRecoveryColorClass(bridge.lowVolNextRecovery)}>
+              {fmt(bridge.lowVolNextRecovery, 0, '%')}
+            </span>
+          </p>
+          <p className="font-body text-[13px] leading-5 text-on-surface-muted">{bridge.summary}</p>
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -3047,13 +3613,48 @@ function SubjectMasteryPanel({ rows }: { rows: SubjectMasteryRow[] }) {
         title="Subject Mastery Hours"
         summary="Focus time by subject over the last 30 and 90 days."
       />
+      <ul className="flex flex-col gap-3 md:hidden">
+        {rows.map((row) => (
+          <li key={row.subject} className={`${INNER} flex flex-col gap-3 p-4`}>
+            <span className="font-body text-[14px] text-on-surface">{row.subject}</span>
+            <dl className="grid grid-cols-2 gap-3">
+              <div className="flex flex-col gap-0.5">
+                <dt className={LABEL}>30D</dt>
+                <dd className={`${METRIC_SM} text-on-surface`}>{formatMinutes(row.minutes30d)}</dd>
+              </div>
+              <div className="flex flex-col gap-0.5">
+                <dt className={LABEL}>90D</dt>
+                <dd className={`${METRIC_SM} text-on-surface-variant`}>{formatMinutes(row.minutes90d)}</dd>
+              </div>
+              <div className="flex flex-col gap-0.5">
+                <dt className={LABEL}>Avg focus</dt>
+                <dd className={`${METRIC_SM} text-on-surface-variant`}>{rating(row.avgFocus)}</dd>
+              </div>
+              <div className="flex flex-col gap-0.5">
+                <dt className={LABEL}>Last session</dt>
+                <dd className={`${METRIC_SM} text-on-surface-muted`}>{formatDateShort(row.lastDate)}</dd>
+              </div>
+              <div className="col-span-2 flex flex-col gap-0.5">
+                <dt className={LABEL}>Horizon</dt>
+                <dd>
+                  {row.linkedGoalTitle ? (
+                    <span className={CHIP}>{row.linkedGoalTitle}</span>
+                  ) : (
+                    <span className={`${METRIC_SM} text-on-surface-muted`}>—</span>
+                  )}
+                </dd>
+              </div>
+            </dl>
+          </li>
+        ))}
+      </ul>
       <div
-        className="overflow-x-auto rounded-lg border border-outline-subtle"
+        className="hidden overflow-x-auto rounded-lg border border-outline-subtle md:block"
         role="region"
         aria-labelledby="intel-mastery-caption"
         tabIndex={0}
       >
-        <table className="w-full min-w-[560px] border-collapse text-left">
+        <table className="w-full border-collapse text-left">
           <caption id="intel-mastery-caption" className="sr-only">
             Subject mastery hours, focus rating, linked horizon, and last session
           </caption>

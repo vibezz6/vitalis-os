@@ -2,6 +2,7 @@
 
 import { useMemo, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react';
 import { useOS } from '@/components/OSProvider';
+import { formatDateShort } from '@/lib/format';
 import type { Goal, VaultItem, VaultKind, VaultStatus } from '@/types/os';
 
 const FOCUS_CLASS =
@@ -88,6 +89,7 @@ export function VaultPanel() {
     setVaultItemStatus,
     deleteVaultItem,
     startFocus,
+    advanceVaultReview,
   } = useOS();
 
   const items = useMemo(() => data?.vaultItems ?? [], [data?.vaultItems]);
@@ -106,6 +108,9 @@ export function VaultPanel() {
   const [focusNoticeId, setFocusNoticeId] = useState<string | null>(null);
   const [takeawayId, setTakeawayId] = useState<string | null>(null);
   const [takeawayDraft, setTakeawayDraft] = useState('');
+  const [logTakeawayToJournal, setLogTakeawayToJournal] = useState(true);
+  const [menuId, setMenuId] = useState<string | null>(null);
+  const [notesDrafts, setNotesDrafts] = useState<Record<string, string>>({});
 
   if (data && bootStatus == null) {
     setBootStatus(initialStatusFilter(items));
@@ -259,10 +264,12 @@ export function VaultPanel() {
 
   function openTakeaway(item: VaultItem) {
     setTakeawayId((current) => (current === item.id ? null : item.id));
-    setTakeawayDraft('');
+    setTakeawayDraft(item.takeaway ?? '');
+    setLogTakeawayToJournal(Boolean(item.takeaway));
+    setMenuId(null);
   }
 
-  async function markDone(item: VaultItem, takeaway: string) {
+  async function markDone(item: VaultItem, takeaway: string, logToJournal: boolean) {
     setError(null);
     const result = await setVaultItemStatus(item.id, 'done', todayDate);
     if (!result.ok) {
@@ -270,18 +277,23 @@ export function VaultPanel() {
       return;
     }
     const note = takeaway.trim();
-    if (note) {
+    if (note && logToJournal) {
       const bullet = await appendQuickBullet(todayDate, `Finished "${item.title}": ${note}`);
       if (!bullet.ok) setError(bullet.error || 'Marked done, but could not log the takeaway.');
     }
+    const review = await advanceVaultReview(item.id, 'schedule', todayDate, note || null);
+    if (!review.ok) {
+      setError(review.error || 'Marked done, but could not schedule spaced review.');
+    }
     setTakeawayId(null);
     setTakeawayDraft('');
+    setLogTakeawayToJournal(true);
   }
 
   function onTakeawayEnter(event: KeyboardEvent<HTMLInputElement>, item: VaultItem) {
     if (event.key === 'Enter' && !isImeComposing(event)) {
       event.preventDefault();
-      void markDone(item, takeawayDraft);
+      void markDone(item, takeawayDraft, logTakeawayToJournal);
     }
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -296,6 +308,21 @@ export function VaultPanel() {
     if (!result.ok) setError(result.error || 'Could not link horizon.');
   }
 
+  async function saveNotes(item: VaultItem) {
+    const next = (notesDrafts[item.id] ?? item.notes ?? '').trim();
+    if ((item.notes ?? '') === next) return;
+    setError(null);
+    const result = await updateVaultItem(item.id, { notes: next || null });
+    if (!result.ok) setError(result.error || 'Could not save notes.');
+  }
+
+  async function scheduleReview(item: VaultItem) {
+    setError(null);
+    const result = await advanceVaultReview(item.id, 'schedule', todayDate, item.takeaway);
+    if (!result.ok) setError(result.error || 'Could not schedule spaced review.');
+    else setMenuId(null);
+  }
+
   async function handleRemove(item: VaultItem) {
     if (removeId !== item.id) {
       setRemoveId(item.id);
@@ -304,11 +331,12 @@ export function VaultPanel() {
     setError(null);
     const result = await deleteVaultItem(item.id);
     setRemoveId(null);
+    setMenuId(null);
     if (!result.ok) setError(result.error || 'Could not remove vault item.');
   }
 
   return (
-    <section className="rounded-2xl border border-outline-subtle bg-surface/85 p-4 sm:p-5">
+    <section className="rounded-2xl border border-outline-subtle bg-surface/85 p-5 sm:p-6">
       <div className="flex flex-wrap items-baseline justify-between gap-3">
         <div className="flex items-baseline gap-2">
           <h2 className="font-headline text-[20px] leading-6 text-on-surface">Vault</h2>
@@ -351,7 +379,7 @@ export function VaultPanel() {
       </div>
 
       <form className="mt-4 flex flex-col gap-2" onSubmit={(event) => void handleCreate(event)}>
-        <p className="font-body text-[13px] font-medium text-on-surface">+ Add to Vault</p>
+        <p className="font-body text-[13px] font-medium text-on-surface">+ Add to vault</p>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <input
             value={title}
@@ -433,8 +461,9 @@ export function VaultPanel() {
         <ul className="mt-4 flex flex-col gap-2">
           {visibleItems.map((item) => {
             const host = item.url ? hostnameFromUrl(item.url) : null;
-            const goal = item.goal_id ? goalsById.get(item.goal_id) : undefined;
             const itemKind = asVaultKind(item.kind);
+            const menuOpen = menuId === item.id;
+            const notesValue = notesDrafts[item.id] ?? item.notes ?? '';
             return (
               <li
                 key={item.id}
@@ -492,15 +521,15 @@ export function VaultPanel() {
                       <span className="rounded-full border border-outline-subtle px-2 py-0.5 font-body text-[11px] text-on-surface-muted">
                         {KIND_LABEL[itemKind]}
                       </span>
-                      {goal ? (
-                        <span className="rounded-full border border-outline-subtle px-2 py-0.5 font-body text-[11px] text-on-surface-muted">
-                          {goal.title}
-                        </span>
-                      ) : null}
                     </div>
-                    {item.notes ? (
-                      <p className="mt-1 truncate font-body text-[13px] text-on-surface-muted">
-                        {item.notes}
+                    {item.status === 'done' && item.takeaway ? (
+                      <p className="mt-1 font-body text-[13px] text-on-surface-variant">
+                        {item.takeaway}
+                      </p>
+                    ) : null}
+                    {item.status === 'done' && item.next_review_date ? (
+                      <p className="mt-0.5 font-body text-[12px] text-on-surface-muted">
+                        Review {formatDateShort(item.next_review_date)}
                       </p>
                     ) : null}
                     {focusNoticeId === item.id ? (
@@ -509,103 +538,165 @@ export function VaultPanel() {
                       </p>
                     ) : null}
                   </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {item.status !== 'done' ? (
+                      <button
+                        type="button"
+                        className={QUIET_PILL_CLASS}
+                        onClick={() => void handleStartReading(item)}
+                      >
+                        Start reading
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className={QUIET_PILL_CLASS}
+                        onClick={() => void handleStatus(item, 'queued')}
+                      >
+                        Requeue
+                      </button>
+                    )}
+                    {item.status !== 'done' ? (
+                      <button
+                        type="button"
+                        className={QUIET_PILL_CLASS}
+                        aria-expanded={takeawayId === item.id}
+                        onClick={() => openTakeaway(item)}
+                      >
+                        Done
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      aria-expanded={menuOpen}
+                      aria-label={`More actions for ${item.title}`}
+                      className={`${QUIET_PILL_CLASS} min-w-11`}
+                      onClick={() => {
+                        setMenuId(menuOpen ? null : item.id);
+                        setRemoveId(null);
+                        setNotesDrafts((prev) => ({
+                          ...prev,
+                          [item.id]: prev[item.id] ?? item.notes ?? '',
+                        }));
+                      }}
+                    >
+                      ⋯
+                    </button>
+                  </div>
                 </div>
 
-                <div className="mt-1 flex flex-wrap items-center gap-1">
-                  {item.status !== 'done' ? (
-                    <button
-                      type="button"
-                      className={QUIET_PILL_CLASS}
-                      onClick={() => void handleStartReading(item)}
-                    >
-                      Start reading
-                    </button>
-                  ) : null}
-                  {item.status === 'done' ? (
-                    <button
-                      type="button"
-                      className={QUIET_PILL_CLASS}
-                      onClick={() => void handleStatus(item, 'queued')}
-                    >
-                      Requeue
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className={QUIET_PILL_CLASS}
-                      aria-expanded={takeawayId === item.id}
-                      onClick={() => openTakeaway(item)}
-                    >
-                      Mark done
-                    </button>
-                  )}
-                  {activeGoals.length > 0 || item.goal_id ? (
-                    <select
-                      value={item.goal_id ?? ''}
-                      onChange={(event) => void handleGoal(item, event.target.value)}
-                      aria-label={`Horizon for ${item.title}`}
-                      className={`${INPUT_CLASS} max-w-[180px]`}
-                    >
-                      <option value="">No horizon</option>
-                      {activeGoals.map((entry) => (
-                        <option key={entry.id} value={entry.id}>
-                          {entry.title}
-                        </option>
-                      ))}
-                      {item.goal_id && !activeGoals.some((entry) => entry.id === item.goal_id) ? (
-                        <option value={item.goal_id}>
-                          {goalsById.get(item.goal_id)?.title ?? 'Linked horizon'}
-                        </option>
-                      ) : null}
-                    </select>
-                  ) : null}
-                  <button
-                    type="button"
-                    className={QUIET_PILL_CLASS}
-                    onClick={() => {
-                      setEditingId(item.id);
-                      setEditTitle(item.title);
-                    }}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    className={QUIET_PILL_CLASS}
-                    onClick={() => void handleRemove(item)}
-                  >
-                    {removeId === item.id ? 'Confirm remove' : 'Remove'}
-                  </button>
-                </div>
+                {menuOpen ? (
+                  <div className="mt-2 flex flex-col gap-2 border-t border-outline-subtle pt-2">
+                    {item.status !== 'done' ? (
+                      <button
+                        type="button"
+                        className={`${QUIET_PILL_CLASS} self-start`}
+                        onClick={() => openTakeaway(item)}
+                      >
+                        Mark done
+                      </button>
+                    ) : null}
+                    {activeGoals.length > 0 || item.goal_id ? (
+                      <select
+                        value={item.goal_id ?? ''}
+                        onChange={(event) => void handleGoal(item, event.target.value)}
+                        aria-label={`Horizon for ${item.title}`}
+                        className={`${INPUT_CLASS} max-w-[220px]`}
+                      >
+                        <option value="">No horizon</option>
+                        {activeGoals.map((entry) => (
+                          <option key={entry.id} value={entry.id}>
+                            {entry.title}
+                          </option>
+                        ))}
+                        {item.goal_id && !activeGoals.some((entry) => entry.id === item.goal_id) ? (
+                          <option value={item.goal_id}>
+                            {goalsById.get(item.goal_id)?.title ?? 'Linked horizon'}
+                          </option>
+                        ) : null}
+                      </select>
+                    ) : null}
+                    <label className="font-body text-[12px] text-on-surface-muted" htmlFor={`vault-notes-${item.id}`}>
+                      Notes
+                    </label>
+                    <input
+                      id={`vault-notes-${item.id}`}
+                      value={notesValue}
+                      onChange={(event) =>
+                        setNotesDrafts((prev) => ({ ...prev, [item.id]: event.target.value }))
+                      }
+                      onBlur={() => void saveNotes(item)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' && !isImeComposing(event)) {
+                          event.preventDefault();
+                          void saveNotes(item);
+                        }
+                      }}
+                      placeholder="Optional note"
+                      maxLength={4000}
+                      className={INPUT_CLASS}
+                    />
+                    <div className="flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        className={QUIET_PILL_CLASS}
+                        onClick={() => void scheduleReview(item)}
+                      >
+                        Schedule spaced review
+                      </button>
+                      <button
+                        type="button"
+                        className={QUIET_PILL_CLASS}
+                        onClick={() => void handleRemove(item)}
+                      >
+                        {removeId === item.id ? 'Confirm remove' : 'Remove'}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
                 {takeawayId === item.id && item.status !== 'done' ? (
                   <div className="mt-2 flex flex-col gap-2 rounded-lg border border-outline-subtle bg-surface px-2.5 py-2">
                     <label
                       htmlFor={`vault-takeaway-${item.id}`}
                       className="font-body text-[12px] text-on-surface-muted"
                     >
-                      Optional 1-line takeaway → Today&apos;s Journal
+                      Optional 1-line takeaway
                     </label>
                     <input
                       id={`vault-takeaway-${item.id}`}
                       value={takeawayDraft}
-                      onChange={(event) => setTakeawayDraft(event.target.value)}
+                      onChange={(event) => {
+                        const next = event.target.value;
+                        if (!takeawayDraft.trim() && next.trim()) setLogTakeawayToJournal(true);
+                        setTakeawayDraft(next);
+                      }}
                       onKeyDown={(event) => onTakeawayEnter(event, item)}
                       maxLength={400}
                       autoFocus
                       className={INPUT_CLASS}
                     />
+                    <label className="flex min-h-11 items-center gap-2 font-body text-[13px] text-on-surface">
+                      <input
+                        type="checkbox"
+                        checked={logTakeawayToJournal}
+                        onChange={(event) => setLogTakeawayToJournal(event.target.checked)}
+                        className={`h-4 w-4 rounded border-outline bg-surface ${FOCUS_CLASS}`}
+                      />
+                      Save takeaway to today’s journal
+                    </label>
                     <div className="flex flex-wrap items-center gap-1">
                       <button
                         type="button"
                         className={PRIMARY_PILL_CLASS}
-                        onClick={() => void markDone(item, takeawayDraft)}
+                        onClick={() => void markDone(item, takeawayDraft, logTakeawayToJournal)}
                       >
                         Save & mark done
                       </button>
                       <button
                         type="button"
                         className={QUIET_PILL_CLASS}
-                        onClick={() => void markDone(item, '')}
+                        onClick={() => void markDone(item, '', false)}
                       >
                         Mark done without note
                       </button>

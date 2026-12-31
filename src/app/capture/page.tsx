@@ -204,7 +204,7 @@ function CaptureForm({
   return (
     <section className="mx-auto mt-6 w-full max-w-lg rounded-2xl border border-outline-subtle bg-surface p-6">
       <p className="font-mono text-[11px] text-on-surface-muted">Web clipper</p>
-      <h1 className="mt-1 font-headline text-[22px] text-on-surface">Save to Vault</h1>
+      <h1 className="mt-1 font-headline text-[28px] leading-[34px] text-on-surface">Save to Vault</h1>
       <p className="mt-1.5 font-body text-[14px] text-on-surface-variant">
         Capture a link, title, and a short note. Shared pages land here automatically.
       </p>

@@ -61,6 +61,16 @@ export type WeeklyReviewRow = Tables<'weekly_reviews'>;
 export type ExperimentStatus = 'active' | 'completed' | 'abandoned';
 export type Experiment = Tables<'experiments'>;
 export type ExperimentDay = Tables<'experiment_days'>;
+export type CommitmentCadence = 'weekly' | 'monthly' | 'quarterly' | 'yearly';
+export type CommitmentCategory = 'health' | 'tools' | 'housing' | 'learning' | 'domains' | 'life';
+export type CommitmentStatus = 'active' | 'paused' | 'canceled';
+export type Commitment = Tables<'commitments'>;
+export type DecisionStatus = 'open' | 'reviewed';
+export type Decision = Tables<'decisions'>;
+export type BodyMetric = Tables<'body_metrics'>;
+export type BenchmarkUnit = 'reps' | 'sec' | 'min' | 'lb' | 'mi' | 'km' | 'm';
+export type Benchmark = Tables<'benchmarks'>;
+export type VaultReviewAction = 'schedule' | 'keep' | 'later' | 'dismiss';
 
 export interface WeeklyReviewHorizonSnapshot {
   goalId: string;
@@ -594,6 +604,10 @@ export interface OSPayload {
   weeklyReviews: WeeklyReview[];
   experiments: Experiment[];
   experimentDays: ExperimentDay[];
+  commitments: Commitment[];
+  decisions: Decision[];
+  bodyMetrics: BodyMetric[];
+  benchmarks: Benchmark[];
   activeFocus: ActiveFocusSession | null;
   dayArchive: DaySummary[];
   stats: {

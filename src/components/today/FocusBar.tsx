@@ -23,14 +23,14 @@ const SECONDARY_PILL_CLASS = `inline-flex min-h-11 items-center justify-center r
 const QUIET_PILL_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full px-3 font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:opacity-50 ${FOCUS_CLASS}`;
 
 const KIND_OPTIONS: ReadonlyArray<{ value: FocusKind; label: string }> = [
-  { value: 'deep_work', label: 'Deep Work' },
+  { value: 'deep_work', label: 'Deep work' },
   { value: 'study', label: 'Study' },
   { value: 'reading', label: 'Reading' },
   { value: 'building', label: 'Building' },
 ];
 
 const KIND_LABEL: Record<FocusKind, string> = {
-  deep_work: 'Deep Work',
+  deep_work: 'Deep work',
   study: 'Study',
   reading: 'Reading',
   building: 'Building',
@@ -50,7 +50,9 @@ const PRESETS: ReadonlyArray<{
   { id: 'stopwatch', label: 'Stopwatch', mode: 'stopwatch', plannedMin: null },
 ];
 
+const QUICK_PRESET_IDS = new Set(['25', '50']);
 const DEFAULT_PRESET_ID = '50';
+const PIP_TEXT = '#E5E2E1';
 
 interface DocumentPictureInPictureLike {
   requestWindow: (options?: { width?: number; height?: number }) => Promise<Window>;
@@ -144,7 +146,7 @@ function toScore(value: number | string | null | undefined): number | null {
 }
 
 function recoveryPipColor(score: number | null): string {
-  if (score == null) return '#F2F2F2';
+  if (score == null) return PIP_TEXT;
   if (score >= 67) return '#1FD66C';
   if (score >= 34) return '#F59E0B';
   return '#EF4444';
@@ -168,7 +170,7 @@ function mountPipDocument(pip: Window, onToggle: () => void) {
   doc.title = 'Focus';
   doc.body.replaceChildren();
   doc.body.style.cssText =
-    'margin:0;padding:12px 14px;background:#0E0E0E;color:#F2F2F2;font-family:system-ui,sans-serif;box-sizing:border-box;';
+    `margin:0;padding:12px 14px;background:#0E0E0E;color:${PIP_TEXT};font-family:system-ui,sans-serif;box-sizing:border-box;`;
 
   const clock = doc.createElement('div');
   clock.id = 'pip-clock';
@@ -195,7 +197,7 @@ function mountPipDocument(pip: Window, onToggle: () => void) {
   toggle.id = 'pip-toggle';
   toggle.type = 'button';
   toggle.style.cssText =
-    'margin-top:10px;min-height:32px;border:1px solid #47464B;border-radius:999px;background:#1C1B1C;color:#F2F2F2;padding:0 12px;font:inherit;cursor:pointer;';
+    `margin-top:10px;min-height:32px;border:1px solid #47464B;border-radius:999px;background:#1C1B1C;color:${PIP_TEXT};padding:0 12px;font:inherit;cursor:pointer;`;
   toggle.addEventListener('click', onToggle);
 
   doc.body.append(clock, subject, meta, toggle);
@@ -236,6 +238,7 @@ export function FocusBar() {
   const goalSelectId = useId();
   const noteId = useId();
   const markMitId = useId();
+  const optionsId = useId();
 
   const [presetId, setPresetId] = useState(DEFAULT_PRESET_ID);
   const [kind, setKind] = useState<FocusKind>('deep_work');
@@ -243,6 +246,7 @@ export function FocusBar() {
   const [subjectTouched, setSubjectTouched] = useState(false);
   const [taskId, setTaskId] = useState<string>('');
   const [goalId, setGoalId] = useState<string>('');
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const [blocksOpen, setBlocksOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [finishOpen, setFinishOpen] = useState(false);
@@ -364,7 +368,13 @@ export function FocusBar() {
   if (!data) return null;
 
   const preset = PRESETS.find((item) => item.id === presetId) ?? PRESETS[2];
+  const extraPreset = QUICK_PRESET_IDS.has(presetId)
+    ? null
+    : (PRESETS.find((item) => item.id === presetId) ?? null);
   const linkedGoal = activeFocus?.goalId ? goalsById.get(activeFocus.goalId) : undefined;
+  const idlePresets = extraPreset
+    ? [...PRESETS.filter((item) => QUICK_PRESET_IDS.has(item.id)), extraPreset]
+    : PRESETS.filter((item) => QUICK_PRESET_IDS.has(item.id));
 
   function handleMitChange(nextId: string) {
     setTaskId(nextId);
@@ -476,7 +486,7 @@ export function FocusBar() {
     return (
       <section
         aria-label="Active focus session"
-        className="rounded-2xl border border-outline bg-surface-container p-4 sm:p-5"
+        className="rounded-2xl border border-outline bg-surface-container p-5 sm:p-6"
       >
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
@@ -652,110 +662,37 @@ export function FocusBar() {
   return (
     <section
       aria-label="Focus"
-      className="rounded-2xl border border-outline-subtle bg-surface/85 p-4 sm:p-5"
+      className="rounded-2xl border border-outline-subtle bg-surface/85 p-5 sm:p-6"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-headline text-[20px] leading-6 text-on-surface">Focus</h2>
-        <p className="font-body text-[13px] text-on-surface-muted">Deep work timer</p>
-      </div>
-
-      <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Duration">
-        {PRESETS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            aria-pressed={presetId === item.id}
-            className={`${CHIP_CLASS} ${chipTone(presetId === item.id)}`}
-            onClick={() => setPresetId(item.id)}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
-
-      {showCircadianHint && circadian?.label && circadian.avgFocus != null ? (
-        <p className="mt-2 font-body text-[12px] text-on-surface-muted">
-          Best focus window · {circadian.label} ({circadian.avgFocus.toFixed(1)}/5, n=
-          {circadian.ratedSessions})
-        </p>
-      ) : null}
-
-      <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Focus kind">
-        {KIND_OPTIONS.map((item) => (
-          <button
-            key={item.value}
-            type="button"
-            aria-pressed={kind === item.value}
-            className={`${CHIP_CLASS} ${chipTone(kind === item.value)}`}
-            onClick={() => setKind(item.value)}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
-
-      <div
-        className={`mt-4 grid grid-cols-1 gap-3 sm:items-end ${
-          activeGoals.length > 0
-            ? 'sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,180px)_minmax(0,180px)_auto]'
-            : 'sm:grid-cols-[minmax(0,1fr)_minmax(0,220px)_auto]'
-        }`}
-      >
-        <div>
-          <label htmlFor={subjectId} className="font-body text-[12px] text-on-surface-muted">
-            Subject
-          </label>
-          <input
-            id={subjectId}
-            value={subjectValue}
-            maxLength={80}
-            onChange={(event) => {
-              setSubjectTouched(true);
-              setSubject(event.target.value);
-            }}
-            onKeyDown={handleSubjectEnter}
-            placeholder="What are you focusing on?"
-            className={`${INPUT_CLASS} mt-1.5`}
-          />
-        </div>
-        <div>
-          <label htmlFor={mitSelectId} className="font-body text-[12px] text-on-surface-muted">
-            Link MIT
-          </label>
-          <select
-            id={mitSelectId}
-            value={taskId}
-            onChange={(event) => handleMitChange(event.target.value)}
-            className={`${INPUT_CLASS} mt-1.5`}
-          >
-            <option value="">None</option>
-            {todayMits.map((task) => (
-              <option key={task.id} value={task.id}>
-                {task.priority_slot ?? '·'} · {task.title}
-              </option>
-            ))}
-          </select>
-        </div>
-        {activeGoals.length > 0 ? (
-          <div>
-            <label htmlFor={goalSelectId} className="font-body text-[12px] text-on-surface-muted">
-              Horizon
-            </label>
-            <select
-              id={goalSelectId}
-              value={goalId}
-              onChange={(event) => setGoalId(event.target.value)}
-              className={`${INPUT_CLASS} mt-1.5`}
+      <div className="flex flex-wrap items-center gap-2">
+        <label htmlFor={subjectId} className="sr-only">
+          Subject
+        </label>
+        <input
+          id={subjectId}
+          value={subjectValue}
+          maxLength={80}
+          onChange={(event) => {
+            setSubjectTouched(true);
+            setSubject(event.target.value);
+          }}
+          onKeyDown={handleSubjectEnter}
+          placeholder="What are you focusing on?"
+          className={`${INPUT_CLASS} min-w-[160px] flex-1`}
+        />
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Duration">
+          {idlePresets.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              aria-pressed={presetId === item.id}
+              className={`${CHIP_CLASS} ${chipTone(presetId === item.id)}`}
+              onClick={() => setPresetId(item.id)}
             >
-              <option value="">None</option>
-              {activeGoals.map((goal) => (
-                <option key={goal.id} value={goal.id}>
-                  {goal.title}
-                </option>
-              ))}
-            </select>
-          </div>
-        ) : null}
+              {item.label}
+            </button>
+          ))}
+        </div>
         <button
           type="button"
           data-focus-start=""
@@ -764,6 +701,103 @@ export function FocusBar() {
         >
           Start focus
         </button>
+        <button
+          type="button"
+          className={QUIET_PILL_CLASS}
+          aria-expanded={optionsOpen}
+          aria-controls={optionsId}
+          onClick={() => setOptionsOpen((open) => !open)}
+        >
+          Options
+        </button>
+      </div>
+
+      <div
+        id={optionsId}
+        className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
+          optionsOpen ? 'mt-4 grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+        }`}
+      >
+        <div className="overflow-hidden" inert={!optionsOpen}>
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap gap-2" role="group" aria-label="More durations">
+              {PRESETS.filter((item) => !QUICK_PRESET_IDS.has(item.id)).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={presetId === item.id}
+                  className={`${CHIP_CLASS} ${chipTone(presetId === item.id)}`}
+                  onClick={() => setPresetId(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap gap-2" role="group" aria-label="Focus kind">
+              {KIND_OPTIONS.map((item) => (
+                <button
+                  key={item.value}
+                  type="button"
+                  aria-pressed={kind === item.value}
+                  className={`${CHIP_CLASS} ${chipTone(kind === item.value)}`}
+                  onClick={() => setKind(item.value)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            {showCircadianHint && circadian?.label && circadian.avgFocus != null ? (
+              <p className="font-body text-[12px] text-on-surface-muted">
+                Best focus window · {circadian.label} ({circadian.avgFocus.toFixed(1)}/5, n=
+                {circadian.ratedSessions})
+              </p>
+            ) : null}
+            <div
+              className={`grid grid-cols-1 gap-3 ${
+                activeGoals.length > 0 ? 'sm:grid-cols-2' : ''
+              }`}
+            >
+              <div>
+                <label htmlFor={mitSelectId} className="font-body text-[12px] text-on-surface-muted">
+                  Linked MIT
+                </label>
+                <select
+                  id={mitSelectId}
+                  value={taskId}
+                  onChange={(event) => handleMitChange(event.target.value)}
+                  className={`${INPUT_CLASS} mt-1.5`}
+                >
+                  <option value="">None</option>
+                  {todayMits.map((task) => (
+                    <option key={task.id} value={task.id}>
+                      {task.priority_slot ?? '·'} · {task.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {activeGoals.length > 0 ? (
+                <div>
+                  <label htmlFor={goalSelectId} className="font-body text-[12px] text-on-surface-muted">
+                    Horizon
+                  </label>
+                  <select
+                    id={goalSelectId}
+                    value={goalId}
+                    onChange={(event) => setGoalId(event.target.value)}
+                    className={`${INPUT_CLASS} mt-1.5`}
+                  >
+                    <option value="">None</option>
+                    {activeGoals.map((goal) => (
+                      <option key={goal.id} value={goal.id}>
+                        {goal.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </div>
       </div>
 
       {deleteError ? (
@@ -788,7 +822,7 @@ export function FocusBar() {
               {todaySessions.map((session) => (
                 <li
                   key={session.id}
-                  className="flex items-center justify-between gap-3 font-body text-[13px] text-on-surface-variant"
+                  className="flex min-h-11 items-center justify-between gap-3 font-body text-[13px] text-on-surface-variant"
                 >
                   <span className="min-w-0 truncate">{session.subject}</span>
                   <span className="flex shrink-0 items-center gap-1">
@@ -798,7 +832,7 @@ export function FocusBar() {
                     <button
                       type="button"
                       aria-label={`Remove ${session.subject}`}
-                      className={QUIET_PILL_CLASS}
+                      className={`inline-flex min-h-11 min-w-11 items-center justify-center text-on-surface-muted hover:text-on-surface ${FOCUS_CLASS}`}
                       onClick={() => void handleDeleteSession(session.id)}
                     >
                       ×
@@ -818,7 +852,7 @@ export function FocusBar() {
                   <button
                     type="button"
                     aria-label={`Remove ${session.subject}`}
-                    className={`inline-flex min-h-11 min-w-11 items-center justify-center text-on-surface-muted hover:text-on-surface ${FOCUS_CLASS}`}
+                    className={`inline-flex h-4 w-4 items-center justify-center text-[16px] leading-none text-on-surface-muted hover:text-on-surface ${FOCUS_CLASS}`}
                     onClick={() => void handleDeleteSession(session.id)}
                   >
                     ×

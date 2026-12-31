@@ -35,7 +35,16 @@ import {
 } from '@/lib/format';
 import type {
   ActiveFocusSession,
+  Benchmark,
+  BenchmarkUnit,
+  BodyMetric,
+  Commitment,
+  CommitmentCadence,
+  CommitmentCategory,
+  CommitmentStatus,
   DailyEntry,
+  Decision,
+  DecisionStatus,
   ExerciseUnit,
   Experiment,
   ExperimentDay,
@@ -63,6 +72,7 @@ import type {
   TimeOfDay,
   VaultItem,
   VaultKind,
+  VaultReviewAction,
   VaultStatus,
   WeeklyReview,
   WeeklyReviewMetrics,
@@ -227,6 +237,66 @@ export interface UpdateExperimentPatch {
   conclusion?: string | null;
 }
 
+export interface CreateCommitmentInput {
+  name: string;
+  amount_cents: number;
+  cadence?: CommitmentCadence;
+  category?: CommitmentCategory;
+  next_due_date: string;
+  status?: CommitmentStatus;
+  notes?: string | null;
+}
+
+export interface UpdateCommitmentPatch {
+  name?: string;
+  amount_cents?: number;
+  cadence?: CommitmentCadence;
+  category?: CommitmentCategory;
+  next_due_date?: string;
+  status?: CommitmentStatus;
+  notes?: string | null;
+}
+
+export interface CreateDecisionInput {
+  decided_date: string;
+  title: string;
+  context?: string | null;
+  choice: string;
+  expected_outcome?: string | null;
+  confidence?: number;
+  review_date?: string | null;
+  goal_id?: string | null;
+}
+
+export interface UpdateDecisionPatch {
+  title?: string;
+  context?: string | null;
+  choice?: string;
+  expected_outcome?: string | null;
+  confidence?: number;
+  review_date?: string | null;
+  status?: DecisionStatus;
+  actual_outcome?: string | null;
+  outcome_score?: number | null;
+  goal_id?: string | null;
+}
+
+export interface LogBodyMetricInput {
+  day_date: string;
+  weight_lb?: number | null;
+  body_fat_pct?: number | null;
+  notes?: string | null;
+}
+
+export interface CreateBenchmarkInput {
+  name: string;
+  metric_value: number;
+  unit?: BenchmarkUnit;
+  higher_is_better?: boolean;
+  day_date: string;
+  notes?: string | null;
+}
+
 export interface UpdateWorkoutSessionInput {
   id: string;
   title: string;
@@ -378,6 +448,36 @@ interface OSContextValue {
     notes?: string | null,
   ) => Promise<{ ok: boolean; day?: ExperimentDay; error?: string }>;
   deleteExperiment: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  createCommitment: (
+    input: CreateCommitmentInput,
+  ) => Promise<{ ok: boolean; commitment?: Commitment; error?: string }>;
+  updateCommitment: (
+    id: string,
+    patch: UpdateCommitmentPatch,
+  ) => Promise<{ ok: boolean; commitment?: Commitment; error?: string }>;
+  deleteCommitment: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  createDecision: (
+    input: CreateDecisionInput,
+  ) => Promise<{ ok: boolean; decision?: Decision; error?: string }>;
+  updateDecision: (
+    id: string,
+    patch: UpdateDecisionPatch,
+  ) => Promise<{ ok: boolean; decision?: Decision; error?: string }>;
+  deleteDecision: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  logBodyMetric: (
+    input: LogBodyMetricInput,
+  ) => Promise<{ ok: boolean; bodyMetric?: BodyMetric; error?: string }>;
+  deleteBodyMetric: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  createBenchmark: (
+    input: CreateBenchmarkInput,
+  ) => Promise<{ ok: boolean; benchmark?: Benchmark; error?: string }>;
+  deleteBenchmark: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  advanceVaultReview: (
+    id: string,
+    reviewAction: VaultReviewAction,
+    dayDate?: string,
+    takeaway?: string | null,
+  ) => Promise<{ ok: boolean; item?: VaultItem; error?: string }>;
   updateWorkoutSession: (
     input: UpdateWorkoutSessionInput,
   ) => Promise<{ ok: boolean; session?: WorkoutSession & { sets: WorkoutSet[] }; error?: string }>;
@@ -555,6 +655,78 @@ function mergeTaskRows(existing: Task[], rows: Task[]): Task[] {
   return Array.from(byId.values());
 }
 
+function sortCommitments(rows: Commitment[]): Commitment[] {
+  return [...rows].sort((a, b) =>
+    a.next_due_date < b.next_due_date ? -1 : a.next_due_date > b.next_due_date ? 1 : 0,
+  );
+}
+
+function sortDecisions(rows: Decision[]): Decision[] {
+  return [...rows].sort((a, b) => (a.decided_date < b.decided_date ? 1 : -1));
+}
+
+function sortBodyMetrics(rows: BodyMetric[]): BodyMetric[] {
+  return [...rows].sort((a, b) => (a.day_date < b.day_date ? 1 : -1));
+}
+
+function sortBenchmarks(rows: Benchmark[]): Benchmark[] {
+  return [...rows].sort((a, b) => (a.day_date < b.day_date ? 1 : -1));
+}
+
+function mergeBodyMetrics(
+  server: BodyMetric[],
+  upserts: BodyMetric[],
+  deletes: Set<string>,
+): BodyMetric[] {
+  const byDay = new Map<string, BodyMetric>();
+  for (const row of server) {
+    if (!deletes.has(row.id)) byDay.set(row.day_date, row);
+  }
+  for (const row of upserts) {
+    if (!deletes.has(row.id)) byDay.set(row.day_date, row);
+  }
+  return sortBodyMetrics(Array.from(byDay.values()));
+}
+
+function optimisticVaultReview(
+  current: VaultItem,
+  reviewAction: VaultReviewAction,
+  dayDate: string,
+  takeaway: string | null | undefined,
+): VaultItem {
+  let reviewStage = current.review_stage;
+  let nextReviewDate: string | null = current.next_review_date;
+  if (reviewAction === 'schedule') {
+    reviewStage = 1;
+    nextReviewDate = shiftDayDate(dayDate, 1);
+  } else if (reviewAction === 'later') {
+    reviewStage = Math.max(1, current.review_stage);
+    nextReviewDate = shiftDayDate(dayDate, 3);
+  } else if (reviewAction === 'dismiss') {
+    nextReviewDate = null;
+  } else if (current.review_stage <= 1) {
+    reviewStage = 2;
+    nextReviewDate = shiftDayDate(dayDate, 7);
+  } else if (current.review_stage === 2) {
+    reviewStage = 3;
+    nextReviewDate = shiftDayDate(dayDate, 21);
+  } else if (current.review_stage === 3) {
+    reviewStage = 4;
+    nextReviewDate = shiftDayDate(dayDate, 60);
+  } else {
+    reviewStage = 4;
+    nextReviewDate = null;
+  }
+
+  return {
+    ...current,
+    review_stage: reviewStage,
+    next_review_date: nextReviewDate,
+    takeaway: takeaway !== undefined ? takeaway?.trim() || null : current.takeaway,
+    updated_at: new Date().toISOString(),
+  };
+}
+
 function rebuildDerived(base: OSPayload, liveFocus: ActiveFocusSession | null): OSPayload {
   const byDay: Record<string, number> = {};
   for (const row of base.hydration.logs) {
@@ -669,6 +841,14 @@ export function OSProvider({ children }: { children: ReactNode }) {
   const [pendingScratchpad, setPendingScratchpad] = useState<Scratchpad | null>(null);
   const [pendingVaultUpserts, setPendingVaultUpserts] = useState<VaultItem[]>([]);
   const [pendingVaultDeletes, setPendingVaultDeletes] = useState<Set<string>>(new Set());
+  const [pendingCommitmentUpserts, setPendingCommitmentUpserts] = useState<Commitment[]>([]);
+  const [pendingCommitmentDeletes, setPendingCommitmentDeletes] = useState<Set<string>>(new Set());
+  const [pendingDecisionUpserts, setPendingDecisionUpserts] = useState<Decision[]>([]);
+  const [pendingDecisionDeletes, setPendingDecisionDeletes] = useState<Set<string>>(new Set());
+  const [pendingBodyMetricUpserts, setPendingBodyMetricUpserts] = useState<BodyMetric[]>([]);
+  const [pendingBodyMetricDeletes, setPendingBodyMetricDeletes] = useState<Set<string>>(new Set());
+  const [pendingBenchmarkUpserts, setPendingBenchmarkUpserts] = useState<Benchmark[]>([]);
+  const [pendingBenchmarkDeletes, setPendingBenchmarkDeletes] = useState<Set<string>>(new Set());
 
   const fetchSeqRef = useRef(0);
   const fetchOSRef = useRef<(force?: boolean) => Promise<void>>(async () => undefined);
@@ -696,6 +876,10 @@ export function OSProvider({ children }: { children: ReactNode }) {
   const vaultQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const reviewsQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const experimentQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
+  const commitmentQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
+  const decisionQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
+  const bodyMetricQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
+  const benchmarkQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const workoutQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const scratchpadQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const scratchpadSeqRef = useRef(0);
@@ -872,6 +1056,24 @@ export function OSProvider({ children }: { children: ReactNode }) {
         weeklyReviews: serverData.weeklyReviews ?? [],
         experiments: serverData.experiments ?? [],
         experimentDays: serverData.experimentDays ?? [],
+        commitments: sortCommitments(
+          mergeById(
+            serverData.commitments ?? [],
+            pendingCommitmentUpserts,
+            pendingCommitmentDeletes,
+          ),
+        ),
+        decisions: sortDecisions(
+          mergeById(serverData.decisions ?? [], pendingDecisionUpserts, pendingDecisionDeletes),
+        ),
+        bodyMetrics: mergeBodyMetrics(
+          serverData.bodyMetrics ?? [],
+          pendingBodyMetricUpserts,
+          pendingBodyMetricDeletes,
+        ),
+        benchmarks: sortBenchmarks(
+          mergeById(serverData.benchmarks ?? [], pendingBenchmarkUpserts, pendingBenchmarkDeletes),
+        ),
       },
       activeFocus,
     );
@@ -894,6 +1096,14 @@ export function OSProvider({ children }: { children: ReactNode }) {
     pendingScratchpad,
     pendingVaultUpserts,
     pendingVaultDeletes,
+    pendingCommitmentUpserts,
+    pendingCommitmentDeletes,
+    pendingDecisionUpserts,
+    pendingDecisionDeletes,
+    pendingBodyMetricUpserts,
+    pendingBodyMetricDeletes,
+    pendingBenchmarkUpserts,
+    pendingBenchmarkDeletes,
     activeFocus,
     liveDayTick,
   ]);
@@ -2913,6 +3123,9 @@ export function OSProvider({ children }: { children: ReactNode }) {
         started_at: null,
         completed_at: null,
         completed_day_date: null,
+        takeaway: null,
+        review_stage: 0,
+        next_review_date: null,
         created_at: nowIso,
         updated_at: nowIso,
       };
@@ -3347,6 +3560,724 @@ export function OSProvider({ children }: { children: ReactNode }) {
     [router],
   );
 
+  const createCommitment = useCallback(
+    async (input: CreateCommitmentInput) => {
+      const name = input.name.trim();
+      if (!name) return { ok: false, error: 'Enter a commitment name.' };
+      const clientId = createClientId();
+      const nowIso = new Date().toISOString();
+      const optimistic: Commitment = {
+        id: clientId,
+        user_id: data?.user?.id || '',
+        name,
+        amount_cents: input.amount_cents,
+        cadence: input.cadence ?? 'monthly',
+        category: input.category ?? 'tools',
+        next_due_date: input.next_due_date,
+        status: input.status ?? 'active',
+        notes: input.notes?.trim() || null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      setPendingCommitmentUpserts((prev) => [
+        ...prev.filter((row) => row.id !== clientId),
+        optimistic,
+      ]);
+
+      return enqueueKeyed(commitmentQueuesRef.current, clientId, async () => {
+        try {
+          const res = await fetch('/api/commitments', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: clientId, ...input, name }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingCommitmentUpserts((prev) => prev.filter((row) => row.id !== clientId));
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as {
+            commitment?: Commitment;
+            error?: string;
+          };
+          if (!res.ok || !json.commitment) {
+            setPendingCommitmentUpserts((prev) => prev.filter((row) => row.id !== clientId));
+            return { ok: false, error: json.error || 'Could not create commitment.' };
+          }
+          const saved = json.commitment;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  commitments: sortCommitments([
+                    saved,
+                    ...(prev.commitments ?? []).filter((row) => row.id !== saved.id),
+                  ]),
+                }
+              : prev,
+          );
+          setPendingCommitmentUpserts((prev) => prev.filter((row) => row.id !== clientId));
+          lastMutationAtRef.current = Date.now();
+          return { ok: true, commitment: saved };
+        } catch {
+          setPendingCommitmentUpserts((prev) => prev.filter((row) => row.id !== clientId));
+          return { ok: false, error: 'Network error creating commitment.' };
+        }
+      });
+    },
+    [data?.user?.id, router],
+  );
+
+  const updateCommitment = useCallback(
+    async (id: string, patch: UpdateCommitmentPatch) => {
+      const current = data?.commitments.find((row) => row.id === id);
+      if (!current) return { ok: false, error: 'Commitment not found.' };
+      const optimistic: Commitment = {
+        ...current,
+        ...patch,
+        name: patch.name != null ? patch.name.trim() : current.name,
+        notes: patch.notes !== undefined ? patch.notes : current.notes,
+        updated_at: new Date().toISOString(),
+      };
+      setPendingCommitmentUpserts((prev) => [...prev.filter((row) => row.id !== id), optimistic]);
+
+      return enqueueKeyed(commitmentQueuesRef.current, id, async () => {
+        try {
+          const res = await fetch('/api/commitments', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id, ...patch }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingCommitmentUpserts((prev) => prev.filter((row) => row.id !== id));
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as {
+            commitment?: Commitment;
+            error?: string;
+          };
+          if (!res.ok || !json.commitment) {
+            setPendingCommitmentUpserts((prev) => prev.filter((row) => row.id !== id));
+            return { ok: false, error: json.error || 'Could not update commitment.' };
+          }
+          const saved = json.commitment;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  commitments: sortCommitments(
+                    (prev.commitments ?? []).map((row) => (row.id === saved.id ? saved : row)),
+                  ),
+                }
+              : prev,
+          );
+          setPendingCommitmentUpserts((prev) => prev.filter((row) => row.id !== id));
+          lastMutationAtRef.current = Date.now();
+          return { ok: true, commitment: saved };
+        } catch {
+          setPendingCommitmentUpserts((prev) => prev.filter((row) => row.id !== id));
+          return { ok: false, error: 'Network error updating commitment.' };
+        }
+      });
+    },
+    [data?.commitments, router],
+  );
+
+  const deleteCommitment = useCallback(
+    async (id: string) => {
+      setPendingCommitmentDeletes((prev) => {
+        const next = new Set(prev);
+        next.add(id);
+        return next;
+      });
+
+      return enqueueKeyed(commitmentQueuesRef.current, id, async () => {
+        try {
+          const res = await fetch(`/api/commitments?id=${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingCommitmentDeletes((prev) => {
+              const next = new Set(prev);
+              next.delete(id);
+              return next;
+            });
+            return { ok: false, error: 'Session expired.' };
+          }
+          if (!res.ok) {
+            const json = (await res.json().catch(() => ({}))) as { error?: string };
+            setPendingCommitmentDeletes((prev) => {
+              const next = new Set(prev);
+              next.delete(id);
+              return next;
+            });
+            return { ok: false, error: json.error || 'Could not delete commitment.' };
+          }
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  commitments: (prev.commitments ?? []).filter((row) => row.id !== id),
+                }
+              : prev,
+          );
+          setPendingCommitmentUpserts((prev) => prev.filter((row) => row.id !== id));
+          setPendingCommitmentDeletes((prev) => {
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          });
+          lastMutationAtRef.current = Date.now();
+          return { ok: true };
+        } catch {
+          setPendingCommitmentDeletes((prev) => {
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          });
+          return { ok: false, error: 'Network error deleting commitment.' };
+        }
+      });
+    },
+    [router],
+  );
+
+  const createDecision = useCallback(
+    async (input: CreateDecisionInput) => {
+      const title = input.title.trim();
+      const choice = input.choice.trim();
+      if (!title) return { ok: false, error: 'Enter a decision title.' };
+      if (!choice) return { ok: false, error: 'Enter the choice you made.' };
+      const clientId = createClientId();
+      const nowIso = new Date().toISOString();
+      const optimistic: Decision = {
+        id: clientId,
+        user_id: data?.user?.id || '',
+        decided_date: input.decided_date,
+        title,
+        context: input.context?.trim() || null,
+        choice,
+        expected_outcome: input.expected_outcome?.trim() || null,
+        confidence: input.confidence ?? 3,
+        review_date: input.review_date ?? null,
+        status: 'open',
+        actual_outcome: null,
+        outcome_score: null,
+        reviewed_at: null,
+        goal_id: input.goal_id ?? null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      setPendingDecisionUpserts((prev) => [...prev.filter((row) => row.id !== clientId), optimistic]);
+
+      return enqueueKeyed(decisionQueuesRef.current, clientId, async () => {
+        try {
+          const res = await fetch('/api/decisions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: clientId, ...input, title, choice }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingDecisionUpserts((prev) => prev.filter((row) => row.id !== clientId));
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as {
+            decision?: Decision;
+            error?: string;
+          };
+          if (!res.ok || !json.decision) {
+            setPendingDecisionUpserts((prev) => prev.filter((row) => row.id !== clientId));
+            return { ok: false, error: json.error || 'Could not create decision.' };
+          }
+          const saved = json.decision;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  decisions: sortDecisions([
+                    saved,
+                    ...(prev.decisions ?? []).filter((row) => row.id !== saved.id),
+                  ]),
+                }
+              : prev,
+          );
+          setPendingDecisionUpserts((prev) => prev.filter((row) => row.id !== clientId));
+          lastMutationAtRef.current = Date.now();
+          return { ok: true, decision: saved };
+        } catch {
+          setPendingDecisionUpserts((prev) => prev.filter((row) => row.id !== clientId));
+          return { ok: false, error: 'Network error creating decision.' };
+        }
+      });
+    },
+    [data?.user?.id, router],
+  );
+
+  const updateDecision = useCallback(
+    async (id: string, patch: UpdateDecisionPatch) => {
+      const current = data?.decisions.find((row) => row.id === id);
+      if (!current) return { ok: false, error: 'Decision not found.' };
+      const nextStatus = patch.status ?? current.status;
+      const optimistic: Decision = {
+        ...current,
+        ...patch,
+        title: patch.title != null ? patch.title.trim() : current.title,
+        choice: patch.choice != null ? patch.choice.trim() : current.choice,
+        context: patch.context !== undefined ? patch.context : current.context,
+        expected_outcome:
+          patch.expected_outcome !== undefined ? patch.expected_outcome : current.expected_outcome,
+        actual_outcome:
+          patch.actual_outcome !== undefined ? patch.actual_outcome : current.actual_outcome,
+        reviewed_at:
+          nextStatus === 'reviewed'
+            ? current.reviewed_at || new Date().toISOString()
+            : nextStatus === 'open'
+              ? null
+              : current.reviewed_at,
+        updated_at: new Date().toISOString(),
+      };
+      setPendingDecisionUpserts((prev) => [...prev.filter((row) => row.id !== id), optimistic]);
+
+      return enqueueKeyed(decisionQueuesRef.current, id, async () => {
+        try {
+          const res = await fetch('/api/decisions', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id, ...patch }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingDecisionUpserts((prev) => prev.filter((row) => row.id !== id));
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as {
+            decision?: Decision;
+            error?: string;
+          };
+          if (!res.ok || !json.decision) {
+            setPendingDecisionUpserts((prev) => prev.filter((row) => row.id !== id));
+            return { ok: false, error: json.error || 'Could not update decision.' };
+          }
+          const saved = json.decision;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  decisions: sortDecisions(
+                    (prev.decisions ?? []).map((row) => (row.id === saved.id ? saved : row)),
+                  ),
+                }
+              : prev,
+          );
+          setPendingDecisionUpserts((prev) => prev.filter((row) => row.id !== id));
+          lastMutationAtRef.current = Date.now();
+          return { ok: true, decision: saved };
+        } catch {
+          setPendingDecisionUpserts((prev) => prev.filter((row) => row.id !== id));
+          return { ok: false, error: 'Network error updating decision.' };
+        }
+      });
+    },
+    [data?.decisions, router],
+  );
+
+  const deleteDecision = useCallback(
+    async (id: string) => {
+      setPendingDecisionDeletes((prev) => {
+        const next = new Set(prev);
+        next.add(id);
+        return next;
+      });
+
+      return enqueueKeyed(decisionQueuesRef.current, id, async () => {
+        try {
+          const res = await fetch(`/api/decisions?id=${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingDecisionDeletes((prev) => {
+              const next = new Set(prev);
+              next.delete(id);
+              return next;
+            });
+            return { ok: false, error: 'Session expired.' };
+          }
+          if (!res.ok) {
+            const json = (await res.json().catch(() => ({}))) as { error?: string };
+            setPendingDecisionDeletes((prev) => {
+              const next = new Set(prev);
+              next.delete(id);
+              return next;
+            });
+            return { ok: false, error: json.error || 'Could not delete decision.' };
+          }
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  decisions: (prev.decisions ?? []).filter((row) => row.id !== id),
+                }
+              : prev,
+          );
+          setPendingDecisionUpserts((prev) => prev.filter((row) => row.id !== id));
+          setPendingDecisionDeletes((prev) => {
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          });
+          lastMutationAtRef.current = Date.now();
+          return { ok: true };
+        } catch {
+          setPendingDecisionDeletes((prev) => {
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          });
+          return { ok: false, error: 'Network error deleting decision.' };
+        }
+      });
+    },
+    [router],
+  );
+
+  const logBodyMetric = useCallback(
+    async (input: LogBodyMetricInput) => {
+      if (input.weight_lb == null && input.body_fat_pct == null) {
+        return { ok: false, error: 'Enter weight or body fat.' };
+      }
+      const existing = (data?.bodyMetrics ?? []).find((row) => row.day_date === input.day_date);
+      const clientId = existing?.id ?? createClientId();
+      const nowIso = new Date().toISOString();
+      const optimistic: BodyMetric = {
+        id: clientId,
+        user_id: data?.user?.id || '',
+        day_date: input.day_date,
+        weight_lb:
+          input.weight_lb !== undefined && input.weight_lb !== null
+            ? input.weight_lb
+            : (existing?.weight_lb ?? null),
+        body_fat_pct:
+          input.body_fat_pct !== undefined && input.body_fat_pct !== null
+            ? input.body_fat_pct
+            : (existing?.body_fat_pct ?? null),
+        source: existing?.source === 'manual' ? 'manual' : (existing?.source ?? 'manual'),
+        notes:
+          input.notes !== undefined ? input.notes?.trim() || null : (existing?.notes ?? null),
+        created_at: existing?.created_at ?? nowIso,
+        updated_at: nowIso,
+      };
+      setPendingBodyMetricUpserts((prev) => [
+        ...prev.filter((row) => row.id !== clientId && row.day_date !== input.day_date),
+        optimistic,
+      ]);
+
+      return enqueueKeyed(bodyMetricQueuesRef.current, input.day_date, async () => {
+        try {
+          const res = await fetch('/api/body-metrics', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              day_date: input.day_date,
+              ...(input.weight_lb !== undefined ? { weight_lb: input.weight_lb } : {}),
+              ...(input.body_fat_pct !== undefined ? { body_fat_pct: input.body_fat_pct } : {}),
+              ...(input.notes !== undefined ? { notes: input.notes } : {}),
+            }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingBodyMetricUpserts((prev) =>
+              prev.filter((row) => row.id !== clientId && row.day_date !== input.day_date),
+            );
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as {
+            bodyMetric?: BodyMetric;
+            error?: string;
+          };
+          if (!res.ok || !json.bodyMetric) {
+            setPendingBodyMetricUpserts((prev) =>
+              prev.filter((row) => row.id !== clientId && row.day_date !== input.day_date),
+            );
+            return { ok: false, error: json.error || 'Could not log body metric.' };
+          }
+          const saved = json.bodyMetric;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  bodyMetrics: sortBodyMetrics([
+                    saved,
+                    ...(prev.bodyMetrics ?? []).filter(
+                      (row) => row.id !== saved.id && row.day_date !== saved.day_date,
+                    ),
+                  ]),
+                }
+              : prev,
+          );
+          setPendingBodyMetricUpserts((prev) =>
+            prev.filter((row) => row.id !== clientId && row.day_date !== saved.day_date),
+          );
+          lastMutationAtRef.current = Date.now();
+          return { ok: true, bodyMetric: saved };
+        } catch {
+          setPendingBodyMetricUpserts((prev) =>
+            prev.filter((row) => row.id !== clientId && row.day_date !== input.day_date),
+          );
+          return { ok: false, error: 'Network error logging body metric.' };
+        }
+      });
+    },
+    [data?.bodyMetrics, data?.user?.id, router],
+  );
+
+  const deleteBodyMetric = useCallback(
+    async (id: string) => {
+      const current = data?.bodyMetrics.find((row) => row.id === id);
+      const queueKey = current?.day_date ?? id;
+      setPendingBodyMetricDeletes((prev) => {
+        const next = new Set(prev);
+        next.add(id);
+        return next;
+      });
+
+      return enqueueKeyed(bodyMetricQueuesRef.current, queueKey, async () => {
+        try {
+          const res = await fetch(`/api/body-metrics?id=${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingBodyMetricDeletes((prev) => {
+              const next = new Set(prev);
+              next.delete(id);
+              return next;
+            });
+            return { ok: false, error: 'Session expired.' };
+          }
+          if (!res.ok) {
+            const json = (await res.json().catch(() => ({}))) as { error?: string };
+            setPendingBodyMetricDeletes((prev) => {
+              const next = new Set(prev);
+              next.delete(id);
+              return next;
+            });
+            return { ok: false, error: json.error || 'Could not delete body metric.' };
+          }
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  bodyMetrics: (prev.bodyMetrics ?? []).filter((row) => row.id !== id),
+                }
+              : prev,
+          );
+          setPendingBodyMetricUpserts((prev) => prev.filter((row) => row.id !== id));
+          setPendingBodyMetricDeletes((prev) => {
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          });
+          lastMutationAtRef.current = Date.now();
+          return { ok: true };
+        } catch {
+          setPendingBodyMetricDeletes((prev) => {
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          });
+          return { ok: false, error: 'Network error deleting body metric.' };
+        }
+      });
+    },
+    [data?.bodyMetrics, router],
+  );
+
+  const createBenchmark = useCallback(
+    async (input: CreateBenchmarkInput) => {
+      const name = input.name.trim();
+      if (!name) return { ok: false, error: 'Enter a benchmark name.' };
+      const clientId = createClientId();
+      const nowIso = new Date().toISOString();
+      const optimistic: Benchmark = {
+        id: clientId,
+        user_id: data?.user?.id || '',
+        name,
+        metric_value: input.metric_value,
+        unit: input.unit ?? 'reps',
+        higher_is_better: input.higher_is_better ?? true,
+        day_date: input.day_date,
+        notes: input.notes?.trim() || null,
+        created_at: nowIso,
+      };
+      setPendingBenchmarkUpserts((prev) => [...prev.filter((row) => row.id !== clientId), optimistic]);
+
+      return enqueueKeyed(benchmarkQueuesRef.current, clientId, async () => {
+        try {
+          const res = await fetch('/api/benchmarks', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: clientId, ...input, name }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingBenchmarkUpserts((prev) => prev.filter((row) => row.id !== clientId));
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as {
+            benchmark?: Benchmark;
+            error?: string;
+          };
+          if (!res.ok || !json.benchmark) {
+            setPendingBenchmarkUpserts((prev) => prev.filter((row) => row.id !== clientId));
+            return { ok: false, error: json.error || 'Could not log benchmark.' };
+          }
+          const saved = json.benchmark;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  benchmarks: sortBenchmarks([
+                    saved,
+                    ...(prev.benchmarks ?? []).filter((row) => row.id !== saved.id),
+                  ]),
+                }
+              : prev,
+          );
+          setPendingBenchmarkUpserts((prev) => prev.filter((row) => row.id !== clientId));
+          lastMutationAtRef.current = Date.now();
+          return { ok: true, benchmark: saved };
+        } catch {
+          setPendingBenchmarkUpserts((prev) => prev.filter((row) => row.id !== clientId));
+          return { ok: false, error: 'Network error logging benchmark.' };
+        }
+      });
+    },
+    [data?.user?.id, router],
+  );
+
+  const deleteBenchmark = useCallback(
+    async (id: string) => {
+      setPendingBenchmarkDeletes((prev) => {
+        const next = new Set(prev);
+        next.add(id);
+        return next;
+      });
+
+      return enqueueKeyed(benchmarkQueuesRef.current, id, async () => {
+        try {
+          const res = await fetch(`/api/benchmarks?id=${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingBenchmarkDeletes((prev) => {
+              const next = new Set(prev);
+              next.delete(id);
+              return next;
+            });
+            return { ok: false, error: 'Session expired.' };
+          }
+          if (!res.ok) {
+            const json = (await res.json().catch(() => ({}))) as { error?: string };
+            setPendingBenchmarkDeletes((prev) => {
+              const next = new Set(prev);
+              next.delete(id);
+              return next;
+            });
+            return { ok: false, error: json.error || 'Could not delete benchmark.' };
+          }
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  benchmarks: (prev.benchmarks ?? []).filter((row) => row.id !== id),
+                }
+              : prev,
+          );
+          setPendingBenchmarkUpserts((prev) => prev.filter((row) => row.id !== id));
+          setPendingBenchmarkDeletes((prev) => {
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          });
+          lastMutationAtRef.current = Date.now();
+          return { ok: true };
+        } catch {
+          setPendingBenchmarkDeletes((prev) => {
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          });
+          return { ok: false, error: 'Network error deleting benchmark.' };
+        }
+      });
+    },
+    [router],
+  );
+
+  const advanceVaultReview = useCallback(
+    async (
+      id: string,
+      reviewAction: VaultReviewAction,
+      dayDate?: string,
+      takeaway?: string | null,
+    ) => {
+      const current = data?.vaultItems.find((item) => item.id === id);
+      if (!current) return { ok: false, error: 'Vault item not found.' };
+      const targetDay = dayDate || getClientTodayDate(serverData?.timezone);
+      const optimistic = optimisticVaultReview(current, reviewAction, targetDay, takeaway);
+      setPendingVaultUpserts((prev) => [...prev.filter((item) => item.id !== id), optimistic]);
+
+      return enqueueKeyed(vaultQueuesRef.current, id, async () => {
+        try {
+          const res = await fetch('/api/vault', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'review',
+              id,
+              review_action: reviewAction,
+              day_date: targetDay,
+              ...(takeaway !== undefined ? { takeaway } : {}),
+            }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== id));
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as { item?: VaultItem; error?: string };
+          if (!res.ok || !json.item) {
+            setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== id));
+            return { ok: false, error: json.error || 'Could not update vault review.' };
+          }
+          const saved = json.item;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  vaultItems: (prev.vaultItems ?? []).map((item) =>
+                    item.id === saved.id ? saved : item,
+                  ),
+                }
+              : prev,
+          );
+          setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== id));
+          lastMutationAtRef.current = Date.now();
+          return { ok: true, item: saved };
+        } catch {
+          setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== id));
+          return { ok: false, error: 'Network error updating vault review.' };
+        }
+      });
+    },
+    [data?.vaultItems, router, serverData?.timezone],
+  );
+
   const updateWorkoutSession = useCallback(
     async (input: UpdateWorkoutSessionInput) => {
       const title = input.title.trim();
@@ -3576,6 +4507,17 @@ export function OSProvider({ children }: { children: ReactNode }) {
       updateExperiment,
       logExperimentDay,
       deleteExperiment,
+      createCommitment,
+      updateCommitment,
+      deleteCommitment,
+      createDecision,
+      updateDecision,
+      deleteDecision,
+      logBodyMetric,
+      deleteBodyMetric,
+      createBenchmark,
+      deleteBenchmark,
+      advanceVaultReview,
       updateWorkoutSession,
       activeFocus,
       startFocus,
@@ -3636,6 +4578,17 @@ export function OSProvider({ children }: { children: ReactNode }) {
       updateExperiment,
       logExperimentDay,
       deleteExperiment,
+      createCommitment,
+      updateCommitment,
+      deleteCommitment,
+      createDecision,
+      updateDecision,
+      deleteDecision,
+      logBodyMetric,
+      deleteBodyMetric,
+      createBenchmark,
+      deleteBenchmark,
+      advanceVaultReview,
       updateWorkoutSession,
       activeFocus,
       startFocus,

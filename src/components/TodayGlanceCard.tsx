@@ -14,15 +14,14 @@ import { useOS } from '@/components/OSProvider';
 import { formatMinutes, getTimeOfDayNow } from '@/lib/format';
 import type { Task, TimeOfDay } from '@/types/os';
 
-const CARD_CLASS = 'rounded-2xl bg-surface/85 border border-outline-subtle p-6 flex flex-col gap-3.5';
+const CARD_CLASS = 'rounded-2xl bg-surface/85 border border-outline-subtle p-5 sm:p-6 flex flex-col gap-3.5';
 const TITLE_CLASS = 'font-body text-[16px] font-semibold text-on-surface';
 const MONO_CLASS = 'font-mono text-[12px] text-on-surface-muted tabular-nums';
 const FOCUS_CLASS =
   'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
-const INPUT_CLASS = `min-h-10 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3 py-1.5 font-body text-[14px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline ${FOCUS_CLASS}`;
-const OPEN_LINK_CLASS = `-my-2 inline-flex min-h-10 items-center rounded-full px-2 text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`;
-const PILL_CLASS = `inline-flex min-h-8 max-w-full items-center truncate rounded-full border border-outline-subtle bg-surface-container-low px-2.5 font-body text-[12px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`;
-const SKIPPED_PILL_CLASS = `inline-flex min-h-8 max-w-full items-center truncate rounded-full border border-outline-subtle bg-surface px-2.5 font-body text-[12px] text-on-surface-muted line-through transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`;
+const INPUT_CLASS = `min-h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline sm:text-[14px] ${FOCUS_CLASS}`;
+const OPEN_LINK_CLASS = `-my-2 inline-flex min-h-11 items-center rounded-full px-2 text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`;
+const PILL_CLASS = `inline-flex min-h-11 max-w-full items-center truncate rounded-full border border-outline-subtle bg-surface-container-low px-2.5 font-body text-[12px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`;
 const QUIET_ACTION_CLASS = `inline-flex min-h-11 items-center rounded-full px-2 font-body text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`;
 const RATING_BTN_CLASS = `inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border font-mono text-[12px] tabular-nums transition-colors duration-100 ${FOCUS_CLASS}`;
 const SAVE_BTN_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full border border-outline bg-surface-container-low px-3 font-body text-[12px] font-medium text-on-surface transition-colors duration-100 hover:border-outline ${FOCUS_CLASS}`;
@@ -39,7 +38,7 @@ const FOCUS_RATINGS = [1, 2, 3, 4, 5] as const;
 
 function handleImeSafeEnter(e: KeyboardEvent<HTMLInputElement>) {
   if (e.key !== 'Enter') return;
-  if (e.nativeEvent.isComposing) {
+  if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) {
     e.preventDefault();
     return;
   }
@@ -78,6 +77,7 @@ export function TodayGlanceCard() {
   const [focusShort, setFocusShort] = useState(false);
   const [finishOpen, setFinishOpen] = useState(false);
   const [focusRating, setFocusRating] = useState<number | null>(null);
+  const [protocolOpen, setProtocolOpen] = useState(false);
   const activeFocusId = activeFocus?.id ?? null;
   const [trackedFocusId, setTrackedFocusId] = useState(activeFocusId);
   if (activeFocusId !== trackedFocusId) {
@@ -166,21 +166,12 @@ export function TodayGlanceCard() {
 
   const firstOpenMit = openMits[0] ?? null;
   const weeklyOnly = dailyHabits.length === 0 && activeHabits.length > 0;
-  const dailyDoneCount = dailyHabits.filter((habit) => completedHabitIds.has(habit.id)).length;
-  const doneTodayCount = activeHabits.filter((habit) => completedHabitIds.has(habit.id)).length;
-  const protocolDone = dailyHabits.length > 0 && dailyDoneCount === dailyHabits.length;
-  const skippedDaily = dailyHabits.filter((habit) => skippedHabitIds.has(habit.id));
-  const uncheckedDaily = dailyHabits.filter(
-    (habit) => !completedHabitIds.has(habit.id) && !skippedHabitIds.has(habit.id),
-  );
-  const uncheckedWeekly = activeHabits.filter(
-    (habit) => habit.cadence !== 'daily' && !completedHabitIds.has(habit.id),
-  );
-  const protocolChips = weeklyOnly
-    ? uncheckedWeekly.slice(0, 5)
-    : protocolDone
-      ? [...skippedDaily, ...uncheckedWeekly].slice(0, 5)
-      : [...skippedDaily, ...uncheckedDaily, ...uncheckedWeekly].slice(0, 5);
+  const protocolHabits = weeklyOnly ? activeHabits : dailyHabits;
+  const protocolDoneCount = protocolHabits.filter((habit) => completedHabitIds.has(habit.id)).length;
+  const protocolDone = protocolHabits.length > 0 && protocolDoneCount === protocolHabits.length;
+  const protocolLabel = protocolDone
+    ? 'Protocol complete'
+    : `Protocol · ${protocolDoneCount}/${protocolHabits.length}`;
   const showMitInput = mits.length < 3 && nextFreeSlot != null;
   const timeOfDayLabel = TIME_OF_DAY_LABEL[getTimeOfDayNow(timezone)];
 
@@ -240,11 +231,11 @@ export function TodayGlanceCard() {
     });
   }
 
-  function handleToggleHabit(habitId: string, name: string) {
+  function handleToggleHabit(habitId: string, name: string, nextCompleted: boolean) {
     setError(null);
     setFocusShort(false);
-    setStatus(`Completed ${name}.`);
-    void toggleHabit(habitId, todayDate, true).then((result) => {
+    setStatus(nextCompleted ? `Completed ${name}.` : `Reopened ${name}.`);
+    void toggleHabit(habitId, todayDate, nextCompleted).then((result) => {
       if (result.ok) return;
       setStatus('');
       setError(result.error || 'Could not update this habit.');
@@ -301,7 +292,7 @@ export function TodayGlanceCard() {
     <article className={CARD_CLASS}>
       <header className="flex min-h-6 items-center justify-between gap-2">
         <div className="flex min-w-0 items-baseline gap-2">
-          <h2 className={TITLE_CLASS}>Today</h2>
+          <h2 className={TITLE_CLASS}>Today&apos;s Top 3</h2>
           <span className={MONO_CLASS}>{timeOfDayLabel}</span>
         </div>
         <Link href="/today" className={OPEN_LINK_CLASS}>
@@ -409,35 +400,71 @@ export function TodayGlanceCard() {
         ) : null}
       </div>
 
-      {activeHabits.length > 0 ? (
-        <div className="flex flex-col gap-2 border-t border-outline-subtle pt-3">
-          {weeklyOnly ? (
-            <p className={MONO_CLASS}>
-              {doneTodayCount}/{activeHabits.length}
-            </p>
-          ) : (
-            <p className={MONO_CLASS}>
-              Protocol {dailyDoneCount}/{dailyHabits.length}
-              {protocolDone ? ' · Done' : ''}
-            </p>
-          )}
-          {protocolChips.length > 0 ? (
-            <div className="flex flex-wrap gap-1.5">
-              {protocolChips.map((habit) => {
+      {protocolHabits.length > 0 ? (
+        <div className="flex flex-col gap-1 border-t border-outline-subtle pt-2">
+          <div className="flex min-h-11 items-center gap-1">
+            <button
+              type="button"
+              aria-expanded={protocolOpen}
+              onClick={() => setProtocolOpen((open) => !open)}
+              className={`inline-flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-lg px-1 text-left ${FOCUS_CLASS}`}
+            >
+              <span className={`${MONO_CLASS} truncate`}>{protocolLabel}</span>
+              <span
+                aria-hidden="true"
+                className={`shrink-0 font-body text-[12px] text-on-surface-muted transition-transform duration-100 ${
+                  protocolOpen ? 'rotate-180' : ''
+                }`}
+              >
+                ▾
+              </span>
+            </button>
+            <Link href="/today" className={OPEN_LINK_CLASS}>
+              Today
+            </Link>
+          </div>
+          {protocolOpen ? (
+            <ul className="flex flex-col">
+              {protocolHabits.map((habit) => {
+                const done = completedHabitIds.has(habit.id);
                 const skipped = skippedHabitIds.has(habit.id);
-                const canSkip = habit.cadence === 'daily' && !skipped;
+                const canSkip = habit.cadence === 'daily' && !done && !skipped;
                 return (
-                  <span key={habit.id} className="inline-flex max-w-full items-center gap-0.5">
+                  <li key={habit.id} className="flex min-h-11 items-center gap-1">
                     <button
                       type="button"
-                      onClick={() => handleToggleHabit(habit.id, habit.name)}
-                      className={skipped ? SKIPPED_PILL_CLASS : PILL_CLASS}
+                      role="checkbox"
+                      aria-checked={done}
                       aria-label={
-                        skipped ? `Complete skipped habit ${habit.name}` : `Complete ${habit.name}`
+                        done
+                          ? `Mark ${habit.name} incomplete`
+                          : skipped
+                            ? `Complete skipped habit ${habit.name}`
+                            : `Complete ${habit.name}`
                       }
+                      onClick={() => handleToggleHabit(habit.id, habit.name, !done)}
+                      className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg ${FOCUS_CLASS}`}
                     >
-                      {skipped ? habit.name : `+ ${habit.name}`}
+                      <span
+                        aria-hidden="true"
+                        className={`flex h-4 w-4 items-center justify-center rounded-[4px] border ${
+                          done
+                            ? 'border-on-surface bg-on-surface'
+                            : 'border-outline-subtle bg-transparent'
+                        }`}
+                      >
+                        {done ? (
+                          <span className="block h-1.5 w-2.5 -translate-y-px rotate-[-45deg] border-b border-l border-surface" />
+                        ) : null}
+                      </span>
                     </button>
+                    <span
+                      className={`min-w-0 flex-1 truncate font-body text-[14px] ${
+                        done || skipped ? 'text-on-surface-muted' : 'text-on-surface'
+                      } ${done ? 'line-through' : ''}`}
+                    >
+                      {habit.name}
+                    </span>
                     {skipped ? (
                       <span className="px-1 font-body text-[11px] text-on-surface-muted">Skipped</span>
                     ) : null}
@@ -451,10 +478,10 @@ export function TodayGlanceCard() {
                         Skip
                       </button>
                     ) : null}
-                  </span>
+                  </li>
                 );
               })}
-            </div>
+            </ul>
           ) : null}
         </div>
       ) : null}

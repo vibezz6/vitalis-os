@@ -37,6 +37,8 @@ const G_CHORDS: Record<string, string> = {
   s: '/settings',
   v: '/today?view=vault',
   r: '/journal?view=review',
+  d: '/journal?view=decisions',
+  l: '/charts?view=lab',
 };
 
 const FOCUS_CLASS =
@@ -72,6 +74,8 @@ export function AppShell({
   const gPendingRef = useRef(false);
   const gTimeoutRef = useRef<number | null>(null);
   const waterToastTimeoutRef = useRef<number | null>(null);
+  const syncTriggerRef = useRef<HTMLButtonElement>(null);
+  const syncPopoverRef = useRef<HTMLDivElement>(null);
 
   function clearGChord() {
     gPendingRef.current = false;
@@ -103,6 +107,31 @@ export function AppShell({
     const id = window.setInterval(() => setTick((t) => t + 1), 60_000);
     return () => window.clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    if (!errorOpen) return;
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      setErrorOpen(false);
+    };
+
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (syncPopoverRef.current?.contains(target)) return;
+      if (syncTriggerRef.current?.contains(target)) return;
+      setErrorOpen(false);
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [errorOpen]);
 
   useEffect(() => {
     return () => {
@@ -270,7 +299,7 @@ export function AppShell({
               onClick={() => openPalette('note')}
               aria-label="Quick capture"
               aria-expanded={paletteOpen}
-              className="inline-flex h-[38px] w-[38px] items-center justify-center rounded-full border border-outline-subtle bg-surface text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface sm:hidden"
+              className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-outline-subtle bg-surface text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface sm:hidden"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -279,7 +308,7 @@ export function AppShell({
               onClick={() => openPalette('note')}
               aria-label="Quick capture"
               aria-expanded={paletteOpen}
-              className="hidden min-h-[38px] items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface sm:inline-flex"
+              className="hidden min-h-11 items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface sm:inline-flex"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               <kbd className="font-mono text-[11px] text-on-surface-muted">⌘K</kbd>
@@ -287,19 +316,20 @@ export function AppShell({
             {loading && !data ? (
               <div
                 aria-hidden="true"
-                className="h-9 w-24 animate-pulse rounded-full border border-outline-subtle bg-surface"
+                className="h-11 w-24 animate-pulse rounded-full border border-outline-subtle bg-surface"
               />
             ) : whoopConnected ? (
               syncError && !syncing ? (
                 <button
+                  ref={syncTriggerRef}
                   type="button"
                   onClick={() => setErrorOpen((open) => !open)}
                   aria-expanded={errorOpen}
                   aria-label="WHOOP sync needs attention"
                   title="WHOOP sync needs attention"
-                  className="inline-flex min-h-[38px] items-center gap-2 rounded-full border border-outline bg-surface-container px-3 py-1.5 font-mono text-[12px] text-on-surface transition-colors duration-100 hover:border-primary"
+                  className="inline-flex min-h-11 items-center gap-2 rounded-full border border-outline bg-surface-container px-3 py-1.5 font-mono text-[12px] text-on-surface transition-colors duration-100 hover:border-primary"
                 >
-                  <AlertCircle className="h-3.5 w-3.5 text-recovery-amber" aria-hidden="true" />
+                  <AlertCircle className="h-3.5 w-3.5 text-on-surface" aria-hidden="true" />
                   <span className="inline sm:hidden lg:inline">Sync issue</span>
                 </button>
               ) : (
@@ -317,7 +347,7 @@ export function AppShell({
                       ? 'Syncing WHOOP data'
                       : `WHOOP synced ${lastSyncedCompact}. Click to sync now.`
                   }
-                  className="inline-flex min-h-[38px] items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 font-mono text-[12px] text-on-surface-muted tabular-nums transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-70"
+                  className="inline-flex min-h-11 items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 font-mono text-[12px] text-on-surface-muted tabular-nums transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-70"
                 >
                   <RefreshCw
                     className={`h-3 w-3 shrink-0 ${syncing ? 'animate-spin text-on-surface' : 'text-on-surface-muted'}`}
@@ -333,7 +363,7 @@ export function AppShell({
                 href="/settings#whoop-sync"
                 aria-label="Connect WHOOP"
                 title="Connect WHOOP"
-                className="inline-flex min-h-[38px] items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 font-mono text-[12px] text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface"
+                className="inline-flex min-h-11 items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 font-mono text-[12px] text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface"
               >
                 <span className="inline-block h-1.5 w-1.5 rounded-full bg-outline" aria-hidden="true" />
                 <span className="inline sm:hidden lg:inline">Connect WHOOP</span>
@@ -344,7 +374,7 @@ export function AppShell({
               href="/settings"
               aria-label="Settings"
               aria-current={isSettings ? 'page' : undefined}
-              className={`inline-flex h-10 w-10 items-center justify-center rounded-full border transition-colors duration-100 ${
+              className={`inline-flex h-11 w-11 items-center justify-center rounded-full border transition-colors duration-100 ${
                 isSettings
                   ? 'border-primary bg-surface-container-high text-on-surface'
                   : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
@@ -356,8 +386,9 @@ export function AppShell({
             {/* Inline Sync Error Popover */}
             {errorOpen && syncError ? (
               <div
+                ref={syncPopoverRef}
                 role="alert"
-                className="absolute top-12 right-0 z-40 w-72 rounded-2xl border border-outline bg-surface-container p-4"
+                className="absolute top-[3.25rem] right-0 z-40 w-72 rounded-2xl border border-outline bg-surface-container p-4"
               >
                 <div className="flex items-start justify-between gap-2">
                   <p className="font-body text-[13px] leading-5 text-on-surface">{syncError}</p>
@@ -365,7 +396,7 @@ export function AppShell({
                     type="button"
                     onClick={() => setErrorOpen(false)}
                     aria-label="Close sync message"
-                    className="rounded-lg p-1 text-on-surface-muted hover:text-on-surface"
+                    className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-on-surface-muted hover:text-on-surface ${FOCUS_CLASS}`}
                   >
                     <X className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -374,7 +405,7 @@ export function AppShell({
                   {needsReconnect ? (
                     <a
                       href="/api/whoop/connect"
-                      className="inline-flex min-h-9 flex-1 items-center justify-center rounded-full bg-primary px-3 text-[12px] font-medium text-on-primary hover:opacity-90"
+                      className={`inline-flex min-h-11 flex-1 items-center justify-center rounded-full bg-primary px-3 text-[12px] font-medium text-on-primary hover:opacity-90 ${FOCUS_CLASS}`}
                     >
                       Reconnect WHOOP
                     </a>
@@ -383,7 +414,7 @@ export function AppShell({
                       type="button"
                       onClick={() => void handleQuickSync()}
                       disabled={syncing}
-                      className="inline-flex min-h-9 flex-1 items-center justify-center rounded-full bg-primary px-3 text-[12px] font-medium text-on-primary hover:opacity-90 disabled:opacity-50"
+                      className={`inline-flex min-h-11 flex-1 items-center justify-center rounded-full bg-primary px-3 text-[12px] font-medium text-on-primary hover:opacity-90 disabled:opacity-50 ${FOCUS_CLASS}`}
                     >
                       {syncing ? 'Retrying…' : 'Retry sync'}
                     </button>
@@ -391,7 +422,7 @@ export function AppShell({
                   <Link
                     href="/settings#whoop-sync"
                     onClick={() => setErrorOpen(false)}
-                    className="inline-flex min-h-9 items-center justify-center rounded-full border border-outline px-3 text-[12px] text-on-surface-variant hover:text-on-surface"
+                    className={`inline-flex min-h-11 items-center justify-center rounded-full border border-outline px-3 text-[12px] text-on-surface-variant hover:text-on-surface ${FOCUS_CLASS}`}
                   >
                     Settings
                   </Link>

@@ -1336,8 +1336,19 @@ export async function syncWhoopDataForUser(
     }
 
     if (bodyRes?.weight_kilogram && bodyRes.weight_kilogram > 20 && bodyRes.weight_kilogram < 300) {
-      const lb = Math.round(bodyRes.weight_kilogram * 2.20462 * 10) / 10;
-      if (lb >= 50 && lb <= 600) profilePatch.weight_lb = lb;
+      const roundedWeightLb = Math.round(bodyRes.weight_kilogram * 2.20462 * 10) / 10;
+      if (roundedWeightLb >= 50 && roundedWeightLb <= 600) profilePatch.weight_lb = roundedWeightLb;
+      if (roundedWeightLb > 40 && roundedWeightLb < 700) {
+        await supabase.from('body_metrics').upsert(
+          {
+            user_id: userId,
+            day_date: formatDateInTimeZone(new Date(), fallbackTimeZone),
+            weight_lb: roundedWeightLb,
+            source: 'whoop',
+          },
+          { onConflict: 'user_id,day_date', ignoreDuplicates: true },
+        );
+      }
     }
     if (bodyRes?.height_meter && bodyRes.height_meter > 0.9 && bodyRes.height_meter < 2.5) {
       const inches = Math.round(bodyRes.height_meter * 39.3701 * 10) / 10;

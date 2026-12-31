@@ -38,6 +38,8 @@ import {
   type ExerciseDefinition,
 } from '@/lib/gym/catalog';
 import type {
+  Benchmark,
+  BenchmarkUnit,
   CustomExerciseRow,
   EquipmentType,
   Exercise1RMTrajectory,
@@ -158,8 +160,9 @@ type PendingAction =
   | { kind: 'whoop'; workout: WhoopWorkout };
 
 const STRAIN_CIRCUMFERENCE = 144.51;
-const FEED_PAGE_SIZE = 12;
+const FEED_PAGE_SIZE = 6;
 const MAX_SETS_PER_EXERCISE = 20;
+const BENCHMARK_UNITS: BenchmarkUnit[] = ['reps', 'sec', 'min', 'lb', 'mi', 'km', 'm'];
 
 const TIME_OF_DAY_LABELS: Record<TimeOfDay, string> = {
   morning: 'Morning',
@@ -277,10 +280,10 @@ function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? '' : 's'}`;
 }
 
-function recencyLabel(days: number | null | undefined): string {
-  if (days == null || !Number.isFinite(days)) return 'Not logged';
-  if (days <= 0) return 'Today';
-  return `${days}d ago`;
+function compactRecency(days: number | null | undefined): string {
+  if (days == null || !Number.isFinite(days)) return '—';
+  if (days <= 0) return 'today';
+  return `${days}d`;
 }
 
 function recoveryTemplateCue(score: number): string {
@@ -378,10 +381,7 @@ function buildWorkoutPairings(
 
 function strainStrokeClass(strain: number | null): string {
   if (strain == null) return 'text-on-surface-muted';
-  if (strain >= 18) return 'text-recovery-red';
-  if (strain >= 14) return 'text-recovery-amber';
-  if (strain >= 10) return 'text-recovery-green';
-  return 'text-sleep-indigo';
+  return 'text-on-surface';
 }
 
 function effectiveLoadType(ex: DraftExercise): LoadType {
@@ -757,7 +757,6 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
   const { insights } = useOS();
   const userId = data.user.id;
   const recovery = toNumber(data.currentVitals.primary?.recovery_score);
-  const noWhoopWorkouts = data.whoopWorkouts.length === 0;
   const logRef = useRef<HTMLDivElement>(null);
   const deloadSignal = insights?.strengthAnalytics.deloadSignal;
 
@@ -916,7 +915,7 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
       <ReadinessStrip data={data} />
 
       <div className="mt-6 grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-        <div className={`min-w-0 ${noWhoopWorkouts ? 'order-2 lg:order-1' : ''}`}>
+        <div className="order-2 min-w-0 lg:order-1">
           <WhoopFeed
             data={data}
             whoopToSession={pairings.whoopToSession}
@@ -925,7 +924,7 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
         </div>
         <div
           ref={logRef}
-          className={`flex min-w-0 scroll-mt-24 flex-col gap-6 ${noWhoopWorkouts ? 'order-1 lg:order-2' : ''}`}
+          className="order-1 flex min-w-0 scroll-mt-24 flex-col gap-6 lg:order-2"
         >
           <TrainingLog
             key={draft?.sessionId ?? 'idle'}
@@ -953,6 +952,7 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
             sessionToWhoop={pairings.sessionToWhoop}
             onRepeat={requestRepeat}
           />
+          <BenchmarksPanel data={data} />
         </div>
       </div>
     </>
@@ -960,62 +960,19 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
 }
 
 function ReadinessStrip({ data }: { data: OSPayload }) {
-  const primary = data.currentVitals.primary;
-  const recovery = toNumber(primary?.recovery_score);
-  const hrv = toNumber(primary?.hrv_rmssd_milli);
+  const telemetry = RECENCY_GROUPS.map(({ group, label }) => {
+    const recency = data.muscleRecency[group];
+    const days = recency?.daysSinceTrained ?? null;
+    const sets7d = recency?.recentSets7d ?? 0;
+    return `${label} ${compactRecency(days)} · ${sets7d} sets`;
+  }).join(' · ');
 
   return (
-    <section
-      aria-label="Readiness and muscle recency"
-      className="mt-4 flex flex-col gap-3 rounded-2xl border border-outline-subtle bg-surface px-4 py-3 lg:flex-row lg:items-center lg:justify-between"
-    >
-      {data.whoop.connected ? (
-        <dl className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
-          <div className="flex items-baseline gap-2">
-            <dt className="font-body text-xs text-on-surface-muted">Recovery</dt>
-            <dd className={`font-mono text-[14px] tabular-nums ${getRecoveryColorClass(recovery)}`}>
-              {recovery != null ? `${Math.round(recovery)}%` : '—'}
-            </dd>
-          </div>
-          <div className="flex items-baseline gap-2">
-            <dt className="font-body text-xs text-on-surface-muted">HRV</dt>
-            <dd className="font-mono text-[14px] tabular-nums text-on-surface">
-              {hrv != null ? `${Math.round(hrv)} ms` : '—'}
-            </dd>
-          </div>
-        </dl>
-      ) : (
+    <section aria-label="Muscle recency and 7-day volume" className="mt-3 flex flex-col gap-1">
+      {!data.whoop.connected ? (
         <p className="font-body text-[13px] text-on-surface-muted">WHOOP not connected</p>
-      )}
-
-      <ul
-        aria-label="Muscle recency and 7-day volume"
-        className="grid w-full grid-cols-2 gap-1.5 sm:grid-cols-3 lg:w-auto lg:min-w-[28rem] lg:grid-cols-6"
-      >
-        {RECENCY_GROUPS.map(({ group, label }) => {
-          const recency = data.muscleRecency[group];
-          const days = recency?.daysSinceTrained ?? null;
-          const sets7d = recency?.recentSets7d ?? 0;
-          return (
-            <li
-              key={group}
-              className="flex min-w-0 flex-col gap-0.5 rounded-xl border border-outline-subtle bg-surface-container-low px-2.5 py-2"
-            >
-              <span className="font-body text-[12px] text-on-surface-variant">{label}</span>
-              <span
-                className={`font-mono text-[11px] tabular-nums ${
-                  days != null ? 'text-on-surface' : 'text-on-surface-muted'
-                }`}
-              >
-                {recencyLabel(days)}
-              </span>
-              <span className="font-mono text-[11px] tabular-nums text-on-surface-muted">
-                {sets7d} sets / 7d
-              </span>
-            </li>
-          );
-        })}
-      </ul>
+      ) : null}
+      <p className="font-mono text-[12px] leading-5 tabular-nums text-on-surface-variant">{telemetry}</p>
     </section>
   );
 }
@@ -1135,10 +1092,10 @@ function WhoopFeed({
           {workouts.length > visible.length ? (
             <button
               type="button"
-              className={`${quietButtonClass} self-center`}
-              onClick={() => setVisibleCount((n) => n + FEED_PAGE_SIZE)}
+              className={`${quietButtonClass} min-h-11 self-center`}
+              onClick={() => setVisibleCount(workouts.length)}
             >
-              Show more ({workouts.length - visible.length} remaining)
+              Show all ({workouts.length})
             </button>
           ) : null}
         </>
@@ -1205,7 +1162,7 @@ function WhoopWorkoutCard({
   const maxHr = toNumber(w.max_hr);
 
   return (
-    <article className="flex flex-col gap-4 rounded-2xl border border-outline-subtle bg-surface-container-low p-5">
+    <article className="flex flex-col gap-4 rounded-2xl border border-outline-subtle bg-surface-container-low p-4 sm:p-5">
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex min-w-0 items-center gap-4">
           <div
@@ -1438,7 +1395,7 @@ function RestTimer({
         type="button"
         onClick={() => onAdjust(-15)}
         aria-label="Shorten rest by 15 seconds"
-        className={`${quietButtonClass} min-h-9 px-2.5`}
+        className={`${quietButtonClass} min-h-11 px-2.5`}
       >
         -15s
       </button>
@@ -1446,7 +1403,7 @@ function RestTimer({
         type="button"
         onClick={() => onAdjust(15)}
         aria-label="Extend rest by 15 seconds"
-        className={`${quietButtonClass} min-h-9 px-2.5`}
+        className={`${quietButtonClass} min-h-11 px-2.5`}
       >
         +15s
       </button>
@@ -1454,7 +1411,7 @@ function RestTimer({
         type="button"
         onClick={onReset}
         aria-label="Dismiss rest timer"
-        className={`${textButtonClass} min-h-9`}
+        className={`${textButtonClass} min-h-11`}
       >
         Dismiss
       </button>
@@ -1786,17 +1743,12 @@ function TrainingLog({
   function handleFinishClick() {
     if (!draft) return;
     const total = draft.exercises.reduce((acc, ex) => acc + ex.sets.length, 0);
-    const done = draft.exercises.reduce((acc, ex) => acc + ex.sets.filter((s) => s.done).length, 0);
     if (total === 0) {
       setError('Add an exercise and check off a set before finishing.');
       return;
     }
-    if (done < total) {
-      setError(null);
-      setFinishPrompt(true);
-      return;
-    }
-    void finish(draft);
+    setError(null);
+    setFinishPrompt(true);
   }
 
   function checkAllAndFinish() {
@@ -1894,7 +1846,7 @@ function TrainingLog({
               </button>
             ) : null}
             <button type="button" className={primaryButtonClass} onClick={beginBlank}>
-              Start blank session
+              Start empty session
             </button>
           </div>
         </header>
@@ -2074,7 +2026,7 @@ function TrainingLog({
             aria-controls={`${uid}-add`}
             onClick={() => setPanel((current) => (current === 'add' ? null : 'add'))}
           >
-            + Add Exercise
+            + Add exercise
           </button>
           <button
             type="button"
@@ -2083,7 +2035,7 @@ function TrainingLog({
             aria-controls={`${uid}-custom`}
             onClick={() => setPanel((current) => (current === 'custom' ? null : 'custom'))}
           >
-            + New Custom Exercise
+            + New custom exercise
           </button>
           <button
             type="button"
@@ -2112,7 +2064,7 @@ function TrainingLog({
                 className={`h-3 w-3 rounded-full ${draft.saveAsTemplate ? 'bg-on-primary' : 'bg-on-surface-muted'}`}
               />
             </span>
-            Save as Template
+            Save as template
           </button>
         </div>
 
@@ -2287,33 +2239,6 @@ function TrainingLog({
             {error}
           </p>
         ) : null}
-        <div
-          role="group"
-          aria-label="Session RPE (optional)"
-          className="flex flex-wrap items-center gap-1.5"
-        >
-          <span className="font-body text-xs text-on-surface-muted">Session RPE (optional)</span>
-          {SESSION_RPE_VALUES.map((n) => {
-            const active = sessionRpe === n;
-            return (
-              <button
-                key={n}
-                type="button"
-                aria-pressed={active}
-                aria-label={`Session RPE ${n}`}
-                disabled={busy !== null}
-                onClick={() => setSessionRpe((current) => (current === n ? null : n))}
-                className={`inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border px-2 font-mono text-[12px] tabular-nums transition-colors duration-100 ${FOCUS_CLASS} ${
-                  active
-                    ? 'border-outline bg-surface-container-high text-on-surface'
-                    : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
-                }`}
-              >
-                {n}
-              </button>
-            );
-          })}
-        </div>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
             <p aria-live="polite" className="font-mono text-[12px] tabular-nums text-on-surface-variant">
@@ -2339,38 +2264,90 @@ function TrainingLog({
             disabled={busy !== null}
             onClick={handleFinishClick}
           >
-            {busy === 'finish' ? 'Saving…' : 'Finish Session'}
+            {busy === 'finish' ? 'Saving…' : 'Finish session'}
           </button>
         </div>
-        {finishPrompt && uncheckedSets > 0 ? (
-          <div className="flex flex-wrap items-center gap-2 border-t border-outline-subtle pt-2.5">
-            <p className="w-full font-body text-xs text-on-surface-muted">
-              {plural(uncheckedSets, 'set')} still unchecked.
-            </p>
-            {doneSets > 0 ? (
-              <button
-                type="button"
-                className={`${quietButtonClass} min-h-11`}
-                disabled={busy !== null}
-                onClick={() => {
-                  setFinishPrompt(false);
-                  void finish(draft);
-                }}
-              >
-                Log {doneSets} checked sets
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className={`${quietButtonClass} min-h-11`}
-              disabled={busy !== null}
-              onClick={checkAllAndFinish}
+        {finishPrompt ? (
+          <div
+            role="dialog"
+            aria-label="Finish confirmation"
+            className="flex flex-col gap-3 border-t border-outline-subtle pt-2.5"
+          >
+            <div
+              role="group"
+              aria-label="Session RPE (optional)"
+              className="flex flex-wrap items-center gap-1.5"
             >
-              Check all &amp; finish
-            </button>
-            <button type="button" className={textButtonClass} onClick={() => setFinishPrompt(false)}>
-              Cancel
-            </button>
+              <span className="font-body text-xs text-on-surface-muted">Session RPE (optional)</span>
+              {SESSION_RPE_VALUES.map((n) => {
+                const active = sessionRpe === n;
+                return (
+                  <button
+                    key={n}
+                    type="button"
+                    aria-pressed={active}
+                    aria-label={`Session RPE ${n}`}
+                    disabled={busy !== null}
+                    onClick={() => setSessionRpe((current) => (current === n ? null : n))}
+                    className={`inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border px-2 font-mono text-[12px] tabular-nums transition-colors duration-100 ${FOCUS_CLASS} ${
+                      active
+                        ? 'border-outline bg-surface-container-high text-on-surface'
+                        : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
+                    }`}
+                  >
+                    {n}
+                  </button>
+                );
+              })}
+            </div>
+            {uncheckedSets > 0 ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="w-full font-body text-xs text-on-surface-muted">
+                  {plural(uncheckedSets, 'set')} still unchecked.
+                </p>
+                {doneSets > 0 ? (
+                  <button
+                    type="button"
+                    className={`${quietButtonClass} min-h-11`}
+                    disabled={busy !== null}
+                    onClick={() => {
+                      setFinishPrompt(false);
+                      void finish(draft);
+                    }}
+                  >
+                    Log {doneSets} checked sets
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className={`${quietButtonClass} min-h-11`}
+                  disabled={busy !== null}
+                  onClick={checkAllAndFinish}
+                >
+                  Check all &amp; finish
+                </button>
+                <button type="button" className={textButtonClass} onClick={() => setFinishPrompt(false)}>
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  className={`${primaryButtonClass} min-h-11`}
+                  disabled={busy !== null}
+                  onClick={() => {
+                    setFinishPrompt(false);
+                    void finish(draft);
+                  }}
+                >
+                  {busy === 'finish' ? 'Saving…' : 'Finish session'}
+                </button>
+                <button type="button" className={textButtonClass} onClick={() => setFinishPrompt(false)}>
+                  Cancel
+                </button>
+              </div>
+            )}
           </div>
         ) : null}
       </div>
@@ -2410,8 +2387,11 @@ function ExerciseCard({
   const loadType = effectiveLoadType(ex);
   const withWeight = showsWeight(ex);
   const rowGrid = withWeight
-    ? 'grid grid-cols-[2rem_minmax(0,1fr)_minmax(0,1fr)_2.75rem_2.75rem_2.75rem] items-center gap-1.5 sm:gap-2'
-    : 'grid grid-cols-[2rem_minmax(0,1fr)_2.75rem_2.75rem_2.75rem] items-center gap-1.5 sm:gap-2';
+    ? 'flex flex-col gap-2 sm:grid sm:grid-cols-[2rem_minmax(0,1fr)_minmax(0,1fr)_2.75rem_2.75rem_2.75rem] sm:items-center sm:gap-2'
+    : 'flex flex-col gap-2 sm:grid sm:grid-cols-[2rem_minmax(0,1fr)_2.75rem_2.75rem_2.75rem] sm:items-center sm:gap-2';
+  const inputRow = withWeight
+    ? 'grid grid-cols-[2rem_minmax(0,1fr)_minmax(0,1fr)] items-center gap-2 sm:contents'
+    : 'grid grid-cols-[2rem_minmax(0,1fr)] items-center gap-2 sm:contents';
   const amountLabel = ex.unit === 'sec' ? 'Sec' : 'Reps';
   const workingPr = pr;
 
@@ -2463,7 +2443,10 @@ function ExerciseCard({
 
       {ex.sets.length > 0 ? (
         <div className="flex flex-col gap-1.5" role="group" aria-label={`${ex.name} sets`}>
-          <div className={`${rowGrid} px-1.5 font-body text-[11px] text-on-surface-muted`} aria-hidden="true">
+          <div
+            className={`${rowGrid} hidden px-1.5 font-body text-[11px] text-on-surface-muted sm:grid`}
+            aria-hidden="true"
+          >
             <span className="text-center">Set</span>
             {withWeight ? <span className="text-center">{getLoadTypeUnitLabel(loadType)}</span> : null}
             <span className="text-center">{amountLabel}</span>
@@ -2479,91 +2462,95 @@ function ExerciseCard({
             return (
               <div
                 key={set.key}
-                className={`${rowGrid} rounded-xl border p-1.5 transition-colors duration-100 ${
+                className={`${rowGrid} rounded-xl border p-2 transition-colors duration-100 ${
                   set.done ? 'border-outline bg-surface-container-high' : 'border-transparent'
                 } ${warmup ? 'opacity-70' : ''}`}
               >
-                <span className="text-center font-mono text-[12px] tabular-nums text-on-surface-variant">
-                  {i + 1}
-                </span>
-                {withWeight ? (
+                <div className={inputRow}>
+                  <span className="text-center font-mono text-[12px] tabular-nums text-on-surface-variant">
+                    {i + 1}
+                  </span>
+                  {withWeight ? (
+                    <input
+                      id={weightId}
+                      type="text"
+                      inputMode="decimal"
+                      autoComplete="off"
+                      aria-label={`${ex.name} set ${i + 1} weight (${getLoadTypeUnitLabel(loadType)})`}
+                      value={set.weight}
+                      placeholder={hints.weight}
+                      onFocus={selectOnFocus}
+                      onMouseUp={keepSelectionOnClick}
+                      onBlur={(e) => {
+                        delete e.currentTarget.dataset.justFocused;
+                      }}
+                      onChange={(e) => onWeight(set.key, sanitizeWeight(e.target.value))}
+                      className={setInputClass}
+                    />
+                  ) : null}
                   <input
-                    id={weightId}
+                    id={repsId}
                     type="text"
-                    inputMode="decimal"
+                    inputMode="numeric"
                     autoComplete="off"
-                    aria-label={`${ex.name} set ${i + 1} weight (${getLoadTypeUnitLabel(loadType)})`}
-                    value={set.weight}
-                    placeholder={hints.weight}
+                    aria-label={`${ex.name} set ${i + 1} ${amountLabel.toLowerCase()}`}
+                    value={set.reps}
+                    placeholder={hints.reps}
                     onFocus={selectOnFocus}
                     onMouseUp={keepSelectionOnClick}
                     onBlur={(e) => {
                       delete e.currentTarget.dataset.justFocused;
                     }}
-                    onChange={(e) => onWeight(set.key, sanitizeWeight(e.target.value))}
+                    onChange={(e) => onReps(set.key, sanitizeReps(e.target.value))}
+                    onKeyDown={(e) => {
+                      if (isImeSafeEnter(e) && !set.done) {
+                        e.preventDefault();
+                        onToggleSet(i);
+                      }
+                    }}
                     className={setInputClass}
                   />
-                ) : null}
-                <input
-                  id={repsId}
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="off"
-                  aria-label={`${ex.name} set ${i + 1} ${amountLabel.toLowerCase()}`}
-                  value={set.reps}
-                  placeholder={hints.reps}
-                  onFocus={selectOnFocus}
-                  onMouseUp={keepSelectionOnClick}
-                  onBlur={(e) => {
-                    delete e.currentTarget.dataset.justFocused;
-                  }}
-                  onChange={(e) => onReps(set.key, sanitizeReps(e.target.value))}
-                  onKeyDown={(e) => {
-                    if (isImeSafeEnter(e) && !set.done) {
-                      e.preventDefault();
-                      onToggleSet(i);
-                    }
-                  }}
-                  className={setInputClass}
-                />
-                <button
-                  type="button"
-                  aria-pressed={Boolean(set.isWarmup)}
-                  title="Mark as warm-up set"
-                  aria-label={`${ex.name} set ${i + 1} warm-up`}
-                  onClick={() => onToggleWarmup(set.key)}
-                  className={`inline-flex h-11 w-11 items-center justify-center rounded-lg border font-mono text-[12px] transition-colors duration-100 ${FOCUS_CLASS} ${
-                    warmup
-                      ? 'border-outline bg-surface-container-high text-on-surface'
-                      : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
-                  }`}
-                >
-                  W
-                </button>
-                <button
-                  type="button"
-                  role="checkbox"
-                  aria-checked={set.done}
-                  aria-label={`${ex.name} set ${i + 1} done`}
-                  onClick={() => onToggleSet(i)}
-                  className={`inline-flex h-11 w-11 items-center justify-center rounded-lg border font-body text-[16px] transition-colors duration-100 ${FOCUS_CLASS} ${
-                    set.done
-                      ? 'border-primary bg-primary text-on-primary'
-                      : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
-                  }`}
-                >
-                  <span aria-hidden="true">✓</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onRemoveSet(set.key)}
-                  aria-label={`Remove ${ex.name} set ${i + 1}`}
-                  className={`inline-flex h-11 min-w-11 items-center justify-center rounded-lg font-body text-[16px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
-                >
-                  <span aria-hidden="true">×</span>
-                </button>
+                </div>
+                <div className="flex items-center justify-end gap-1.5 sm:contents">
+                  <button
+                    type="button"
+                    aria-pressed={Boolean(set.isWarmup)}
+                    title="Mark as warm-up set"
+                    aria-label={`${ex.name} set ${i + 1} warm-up`}
+                    onClick={() => onToggleWarmup(set.key)}
+                    className={`inline-flex h-11 min-h-11 w-11 items-center justify-center rounded-lg border font-mono text-[12px] transition-colors duration-100 ${FOCUS_CLASS} ${
+                      warmup
+                        ? 'border-outline bg-surface-container-high text-on-surface'
+                        : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
+                    }`}
+                  >
+                    W
+                  </button>
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={set.done}
+                    aria-label={`${ex.name} set ${i + 1} done`}
+                    onClick={() => onToggleSet(i)}
+                    className={`inline-flex h-11 min-h-11 w-11 items-center justify-center rounded-lg border font-body text-[16px] transition-colors duration-100 ${FOCUS_CLASS} ${
+                      set.done
+                        ? 'border-primary bg-primary text-on-primary'
+                        : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
+                    }`}
+                  >
+                    <span aria-hidden="true">✓</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onRemoveSet(set.key)}
+                    aria-label={`Remove ${ex.name} set ${i + 1}`}
+                    className={`inline-flex h-11 min-h-11 min-w-11 items-center justify-center rounded-lg font-body text-[16px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+                  >
+                    <span aria-hidden="true">×</span>
+                  </button>
+                </div>
                 {warmup ? (
-                  <span className={`${warmupBadgeClass()} col-span-full justify-self-start`}>
+                  <span className={`${warmupBadgeClass()} justify-self-start sm:col-span-full`}>
                     Warm-up
                   </span>
                 ) : null}
@@ -2999,68 +2986,76 @@ function RecentSessions({
                           <p className="font-body text-[13px] font-medium text-on-surface">
                             {group.name}
                           </p>
-                          {group.sets.map((set, i) => (
+                          {group.sets.map((set, i) => {
+                            const rowGrid =
+                              'flex flex-col gap-2 sm:grid sm:grid-cols-[2rem_minmax(0,1fr)_minmax(0,1fr)_2.75rem_auto] sm:items-center sm:gap-2';
+                            return (
                               <div
                                 key={set.key}
-                                className={`flex flex-wrap items-center gap-2 ${
-                                  set.isWarmup ? 'opacity-70' : ''
-                                }`}
+                                className={`${rowGrid} ${set.isWarmup ? 'opacity-70' : ''}`}
                               >
-                                <span className="w-5 font-mono text-[12px] tabular-nums text-on-surface-muted">
-                                  {i + 1}
-                                </span>
-                                <input
-                                  value={set.weight_lb}
-                                  inputMode="decimal"
-                                  aria-label={`${set.exercise_name} set ${i + 1} weight`}
-                                  onChange={(e) =>
-                                    updateEditSet(set.key, { weight_lb: sanitizeWeight(e.target.value) })
-                                  }
-                                  className={`${setInputClass} w-20`}
-                                />
-                                <input
-                                  value={set.reps}
-                                  inputMode="numeric"
-                                  aria-label={`${set.exercise_name} set ${i + 1} reps`}
-                                  onChange={(e) =>
-                                    updateEditSet(set.key, { reps: sanitizeReps(e.target.value) })
-                                  }
-                                  onKeyDown={(e) => {
-                                    if (isImeSafeEnter(e)) {
-                                      e.preventDefault();
-                                      void saveEdit(session);
+                                <div className="grid grid-cols-[2rem_minmax(0,1fr)_minmax(0,1fr)] items-center gap-2 sm:contents">
+                                  <span className="text-center font-mono text-[12px] tabular-nums text-on-surface-muted">
+                                    {i + 1}
+                                  </span>
+                                  <input
+                                    value={set.weight_lb}
+                                    inputMode="decimal"
+                                    aria-label={`${set.exercise_name} set ${i + 1} weight`}
+                                    onChange={(e) =>
+                                      updateEditSet(set.key, { weight_lb: sanitizeWeight(e.target.value) })
                                     }
-                                  }}
-                                  className={`${setInputClass} w-20`}
-                                />
-                                <button
-                                  type="button"
-                                  aria-pressed={set.isWarmup}
-                                  title="Mark as warm-up set"
-                                  aria-label={`${set.exercise_name} set ${i + 1} warm-up`}
-                                  onClick={() => updateEditSet(set.key, { isWarmup: !set.isWarmup })}
-                                  className={`inline-flex h-11 w-11 items-center justify-center rounded-lg border font-mono text-[12px] transition-colors duration-100 ${FOCUS_CLASS} ${
-                                    set.isWarmup
-                                      ? 'border-outline bg-surface-container-high text-on-surface'
-                                      : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
-                                  }`}
-                                >
-                                  W
-                                </button>
-                                {set.isWarmup ? (
-                                  <span className={warmupBadgeClass()}>Warm-up</span>
-                                ) : null}
-                                <button
-                                  type="button"
-                                  aria-label={`Remove ${set.exercise_name} set ${i + 1}`}
-                                  disabled={editSets.length <= 1}
-                                  onClick={() => removeEditSet(set.key)}
-                                  className={`${textButtonClass} disabled:opacity-40`}
-                                >
-                                  Remove
-                                </button>
+                                    className={setInputClass}
+                                  />
+                                  <input
+                                    value={set.reps}
+                                    inputMode="numeric"
+                                    aria-label={`${set.exercise_name} set ${i + 1} reps`}
+                                    onChange={(e) =>
+                                      updateEditSet(set.key, { reps: sanitizeReps(e.target.value) })
+                                    }
+                                    onKeyDown={(e) => {
+                                      if (isImeSafeEnter(e)) {
+                                        e.preventDefault();
+                                        void saveEdit(session);
+                                      }
+                                    }}
+                                    className={setInputClass}
+                                  />
+                                </div>
+                                <div className="flex items-center justify-end gap-1.5 sm:contents">
+                                  <button
+                                    type="button"
+                                    aria-pressed={set.isWarmup}
+                                    title="Mark as warm-up set"
+                                    aria-label={`${set.exercise_name} set ${i + 1} warm-up`}
+                                    onClick={() => updateEditSet(set.key, { isWarmup: !set.isWarmup })}
+                                    className={`inline-flex h-11 min-h-11 w-11 items-center justify-center rounded-lg border font-mono text-[12px] transition-colors duration-100 ${FOCUS_CLASS} ${
+                                      set.isWarmup
+                                        ? 'border-outline bg-surface-container-high text-on-surface'
+                                        : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
+                                    }`}
+                                  >
+                                    W
+                                  </button>
+                                  {set.isWarmup ? (
+                                    <span className={warmupBadgeClass()}>Warm-up</span>
+                                  ) : (
+                                    <span className="hidden sm:inline" />
+                                  )}
+                                  <button
+                                    type="button"
+                                    aria-label={`Remove ${set.exercise_name} set ${i + 1}`}
+                                    disabled={editSets.length <= 1}
+                                    onClick={() => removeEditSet(set.key)}
+                                    className={`${textButtonClass} min-h-11 disabled:opacity-40`}
+                                  >
+                                    Remove
+                                  </button>
+                                </div>
                               </div>
-                          ))}
+                            );
+                          })}
                         </li>
                       ))}
                     </ul>
@@ -3143,6 +3138,395 @@ function RecentSessions({
           Show more
         </button>
       ) : null}
+    </section>
+  );
+}
+
+function normalizeBenchmarkName(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function formatBenchmarkMetric(value: number, unit: string): string {
+  const n = Number(value);
+  const shown = Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100);
+  return `${shown} ${unit}`;
+}
+
+function isBetterBenchmark(candidate: number, current: number, higherIsBetter: boolean): boolean {
+  return higherIsBetter ? candidate > current : candidate < current;
+}
+
+interface BenchmarkGroup {
+  key: string;
+  name: string;
+  unit: string;
+  higherIsBetter: boolean;
+  latest: Benchmark;
+  best: Benchmark;
+  entries: Benchmark[];
+}
+
+function groupBenchmarks(rows: Benchmark[]): BenchmarkGroup[] {
+  const groups = new Map<string, Benchmark[]>();
+  for (const row of rows) {
+    const key = normalizeBenchmarkName(row.name);
+    if (!key) continue;
+    const list = groups.get(key);
+    if (list) list.push(row);
+    else groups.set(key, [row]);
+  }
+
+  return Array.from(groups.entries())
+    .map(([key, entries]) => {
+      const sorted = [...entries].sort((a, b) => {
+        if (a.day_date !== b.day_date) return a.day_date < b.day_date ? 1 : -1;
+        return a.created_at < b.created_at ? 1 : -1;
+      });
+      const latest = sorted[0];
+      const higherIsBetter = latest.higher_is_better !== false;
+      let best = latest;
+      for (const entry of sorted) {
+        const value = Number(entry.metric_value);
+        const bestValue = Number(best.metric_value);
+        if (!Number.isFinite(value)) continue;
+        if (!Number.isFinite(bestValue) || isBetterBenchmark(value, bestValue, higherIsBetter)) {
+          best = entry;
+        }
+      }
+      return {
+        key,
+        name: latest.name,
+        unit: latest.unit,
+        higherIsBetter,
+        latest,
+        best,
+        entries: sorted,
+      };
+    })
+    .sort((a, b) => (a.latest.day_date < b.latest.day_date ? 1 : -1));
+}
+
+function BenchmarksPanel({ data }: { data: OSPayload }) {
+  const { createBenchmark, deleteBenchmark } = useOS();
+  const uid = useId();
+  const [open, setOpen] = useState(false);
+  const [formOpen, setFormOpen] = useState(false);
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [busy, setBusy] = useState<'save' | 'delete' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState('');
+  const [name, setName] = useState('');
+  const [value, setValue] = useState('');
+  const [unit, setUnit] = useState<BenchmarkUnit>('reps');
+  const [higherIsBetter, setHigherIsBetter] = useState(true);
+  const [dayDate, setDayDate] = useState(data.todayDate);
+  const [notes, setNotes] = useState('');
+
+  const groups = useMemo(() => groupBenchmarks(data.benchmarks ?? []), [data.benchmarks]);
+
+  function resetForm() {
+    setName('');
+    setValue('');
+    setUnit('reps');
+    setHigherIsBetter(true);
+    setDayDate(data.todayDate);
+    setNotes('');
+  }
+
+  async function handleCreate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const trimmed = name.trim();
+    const metric = Number(value);
+    if (trimmed.length < 1 || trimmed.length > 80) {
+      setError('Benchmark name must be between 1 and 80 characters.');
+      return;
+    }
+    if (!Number.isFinite(metric) || metric <= 0 || metric > 100000) {
+      setError('Enter a value greater than 0.');
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dayDate)) {
+      setError('Choose a valid date.');
+      return;
+    }
+    const cleanNotes = notes.trim();
+    if (cleanNotes.length > 400) {
+      setError('Notes must be 400 characters or fewer.');
+      return;
+    }
+
+    setBusy('save');
+    setError(null);
+    setStatus('');
+    const result = await createBenchmark({
+      name: trimmed,
+      metric_value: metric,
+      unit,
+      higher_is_better: higherIsBetter,
+      day_date: dayDate,
+      notes: cleanNotes || null,
+    });
+    setBusy(null);
+    if (!result.ok) {
+      setError(result.error || 'Could not log this benchmark.');
+      return;
+    }
+    resetForm();
+    setFormOpen(false);
+    setOpen(true);
+    setStatus(`Logged ${trimmed}.`);
+  }
+
+  async function handleDelete(id: string, label: string) {
+    if (busy) return;
+    setBusy('delete');
+    setError(null);
+    setStatus('');
+    const result = await deleteBenchmark(id);
+    setBusy(null);
+    setConfirmId(null);
+    if (!result.ok) {
+      setError(result.error || 'Could not delete this benchmark.');
+      return;
+    }
+    setStatus(`Deleted ${label}.`);
+  }
+
+  return (
+    <section
+      aria-labelledby={`${uid}-heading`}
+      className="flex flex-col gap-4 rounded-2xl border border-outline-subtle bg-surface p-4 sm:p-6"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={`${uid}-panel`}
+          onClick={() => setOpen((current) => !current)}
+          className={`inline-flex min-h-11 items-center gap-2 rounded-full px-1 font-headline text-[20px] leading-7 text-on-surface ${FOCUS_CLASS}`}
+        >
+          <ChevronDown
+            className={`h-4 w-4 text-on-surface-muted transition-transform duration-150 ${open ? 'rotate-180' : ''}`}
+            aria-hidden="true"
+          />
+          <span id={`${uid}-heading`}>Benchmarks</span>
+        </button>
+        <div className="flex items-center gap-2">
+          <span className="font-mono text-[12px] tabular-nums text-on-surface-muted">{groups.length}</span>
+          <button
+            type="button"
+            className={quietButtonClass}
+            onClick={() => {
+              setOpen(true);
+              setFormOpen(true);
+              setDayDate(data.todayDate);
+              setError(null);
+            }}
+          >
+            + Log benchmark
+          </button>
+        </div>
+      </div>
+
+      <div id={`${uid}-panel`} hidden={!open} className="flex flex-col gap-4">
+        <p role="status" className={status ? 'font-body text-xs text-on-surface-muted' : 'sr-only'}>
+          {status}
+        </p>
+        {error ? (
+          <p role="alert" className="font-body text-xs text-on-surface">
+            {error}
+          </p>
+        ) : null}
+
+        {groups.length === 0 ? (
+          <p className="font-body text-[13px] text-on-surface-muted">
+            Log a first athletic benchmark to track latest vs best.
+          </p>
+        ) : (
+          <ul className="flex flex-col gap-2">
+            {groups.map((group) => {
+              const expanded = expandedKey === group.key;
+              return (
+                <li
+                  key={group.key}
+                  className="flex flex-col gap-2 rounded-xl border border-outline-subtle bg-surface-container-low p-3.5"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex min-w-0 flex-col gap-1">
+                      <h3 className="font-body text-sm font-medium text-on-surface">{group.name}</h3>
+                      <p className="font-mono text-[12px] tabular-nums text-on-surface-variant">
+                        Latest {formatBenchmarkMetric(Number(group.latest.metric_value), group.unit)} ·{' '}
+                        {formatDateShort(group.latest.day_date)}
+                      </p>
+                      <p className="font-mono text-[12px] tabular-nums text-on-surface-muted">
+                        Best {formatBenchmarkMetric(Number(group.best.metric_value), group.unit)} ·{' '}
+                        {formatDateShort(group.best.day_date)}
+                        {group.higherIsBetter ? '' : ' · lower is better'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className={textButtonClass}
+                      aria-expanded={expanded}
+                      onClick={() => setExpandedKey(expanded ? null : group.key)}
+                    >
+                      {expanded ? 'Hide logs' : 'Show logs'}
+                    </button>
+                  </div>
+                  {expanded ? (
+                    <ul className="flex flex-col divide-y divide-outline-subtle border-t border-outline-subtle pt-2">
+                      {group.entries.map((entry) => {
+                        const confirming = confirmId === entry.id;
+                        return (
+                          <li
+                            key={entry.id}
+                            className="flex flex-wrap items-center justify-between gap-2 py-2"
+                          >
+                            <div className="flex min-w-0 flex-col gap-0.5">
+                              <span className="font-mono text-[12px] tabular-nums text-on-surface">
+                                {formatBenchmarkMetric(Number(entry.metric_value), entry.unit)} ·{' '}
+                                {formatDateShort(entry.day_date)}
+                              </span>
+                              {entry.notes ? (
+                                <span className="font-body text-xs text-on-surface-muted">{entry.notes}</span>
+                              ) : null}
+                            </div>
+                            {confirming ? (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  className={quietButtonClass}
+                                  disabled={busy !== null}
+                                  onClick={() => void handleDelete(entry.id, group.name)}
+                                >
+                                  {busy === 'delete' ? 'Deleting…' : 'Confirm delete'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className={textButtonClass}
+                                  disabled={busy !== null}
+                                  onClick={() => setConfirmId(null)}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                className={textButtonClass}
+                                disabled={busy !== null}
+                                onClick={() => setConfirmId(entry.id)}
+                              >
+                                Delete
+                              </button>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        {formOpen ? (
+          <form
+            onSubmit={(event) => void handleCreate(event)}
+            className="flex flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-low p-4"
+          >
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="flex flex-col gap-1.5 sm:col-span-2">
+                <span className={labelClass}>Name</span>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={name}
+                  placeholder="Max pull-ups, 1-mile run, Plank"
+                  onChange={(e) => setName(e.target.value)}
+                  className={inputClass}
+                />
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className={labelClass}>Value</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={value}
+                  onChange={(e) => setValue(e.target.value.replace(/[^\d.]/g, '').slice(0, 8))}
+                  className={inputClass}
+                />
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className={labelClass}>Unit</span>
+                <select
+                  value={unit}
+                  onChange={(e) => {
+                    const next = e.target.value as BenchmarkUnit;
+                    setUnit(next);
+                    if (next === 'sec' || next === 'min') setHigherIsBetter(false);
+                    else setHigherIsBetter(true);
+                  }}
+                  className={inputClass}
+                >
+                  {BENCHMARK_UNITS.map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className={labelClass}>Date</span>
+                <input
+                  type="date"
+                  value={dayDate}
+                  onChange={(e) => setDayDate(e.target.value)}
+                  className={inputClass}
+                />
+              </label>
+              <label className="flex min-h-11 items-center gap-2 self-end">
+                <input
+                  type="checkbox"
+                  checked={higherIsBetter}
+                  onChange={(e) => setHigherIsBetter(e.target.checked)}
+                  className="h-4 w-4"
+                />
+                <span className="font-body text-[13px] text-on-surface-variant">Higher is better</span>
+              </label>
+              <label className="flex flex-col gap-1.5 sm:col-span-2">
+                <span className={labelClass}>Notes (optional)</span>
+                <input
+                  type="text"
+                  maxLength={400}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  className={inputClass}
+                />
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="submit" className={primaryButtonClass} disabled={busy !== null}>
+                {busy === 'save' ? 'Saving…' : 'Log benchmark'}
+              </button>
+              <button
+                type="button"
+                className={textButtonClass}
+                disabled={busy !== null}
+                onClick={() => {
+                  setFormOpen(false);
+                  setError(null);
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        ) : null}
+      </div>
     </section>
   );
 }

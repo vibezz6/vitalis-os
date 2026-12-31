@@ -22,14 +22,15 @@ const BASELINE_DAYS = 7;
 const WASHOUT_DAYS = 7;
 const MIN_PHASE_N = 3;
 
-const PANEL = 'min-w-0 rounded-2xl border border-outline-subtle bg-surface/85';
-const INNER = 'rounded-lg border border-outline-subtle bg-surface-container-low';
+const PANEL = 'min-w-0 rounded-2xl border border-outline-subtle bg-surface-container-low';
+const INNER = 'rounded-lg border border-outline-subtle bg-surface-container';
 const FOCUS =
   'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
 const LABEL = 'font-body text-[12px] leading-4 text-on-surface-muted';
 const METRIC = 'font-mono text-[13px] leading-5 tabular-nums';
-const INPUT = `min-h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-low px-3 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted focus:border-outline sm:text-[14px] ${FOCUS}`;
+const INPUT = `min-h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container px-3 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted focus:border-outline sm:text-[14px] ${FOCUS}`;
 const PILL = `inline-flex min-h-11 items-center justify-center rounded-full border px-3.5 font-body text-[13px] transition-colors duration-100 ${FOCUS}`;
+const PRIMARY = `inline-flex min-h-11 items-center justify-center rounded-full bg-primary px-3.5 font-body text-[13px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40 ${FOCUS}`;
 const QUIET = `inline-flex min-h-11 items-center justify-center rounded-full px-3 font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:cursor-not-allowed disabled:opacity-40 ${FOCUS}`;
 
 function isComposingKey(event: KeyboardEvent<HTMLElement>): boolean {
@@ -192,7 +193,7 @@ export function ExperimentsPanel() {
     <div className="flex flex-col gap-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
-          <h2 className="font-headline text-[24px] leading-[30px] text-on-surface">N-of-1 Lab</h2>
+          <h2 className="font-headline text-[20px] leading-[26px] text-on-surface">N-of-1 Lab</h2>
           <p className="font-body text-[14px] leading-5 text-on-surface-muted">
             Compare WHOOP recovery, HRV, sleep, and focus before, during, and after a protocol.
           </p>
@@ -206,7 +207,11 @@ export function ExperimentsPanel() {
             setFormError(null);
             if (!form.startDate) setForm(emptyForm(todayDate));
           }}
-          className={`${PILL} border-outline bg-surface-container-low text-on-surface hover:border-outline`}
+          className={
+            formOpen
+              ? `${PILL} border-outline bg-surface-container text-on-surface hover:border-outline`
+              : PRIMARY
+          }
         >
           {formOpen ? 'Close' : '+ New experiment'}
         </button>
@@ -332,7 +337,7 @@ export function ExperimentsPanel() {
           <button
             type="submit"
             disabled={!form.title.trim()}
-            className={`${PILL} self-start border-outline bg-surface-container-high text-on-surface disabled:cursor-not-allowed disabled:opacity-40`}
+            className={`${PRIMARY} self-start`}
           >
             Start experiment
           </button>
@@ -444,6 +449,7 @@ function ActiveExperimentCard({
   const canLogToday = inIntervention(experiment, data.todayDate);
   const [completeOpen, setCompleteOpen] = useState(false);
   const [conclusion, setConclusion] = useState(experiment.conclusion ?? '');
+  const [menuOpen, setMenuOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -673,17 +679,45 @@ function ActiveExperimentCard({
         ) : null}
       </header>
 
+      <ul className="flex flex-col gap-3 md:hidden">
+        {rows.map((row) => (
+          <li key={row.label} className={`${INNER} flex flex-col gap-2 p-3`}>
+            <p className="font-body text-[13px] text-on-surface">{row.label}</p>
+            <dl className="grid grid-cols-2 gap-2">
+              <div className="flex flex-col gap-0.5">
+                <dt className={LABEL}>Baseline (n={report.baseline.days})</dt>
+                <dd className={`${METRIC} ${row.baseline.tone ?? 'text-on-surface'}`}>{row.baseline.text}</dd>
+              </div>
+              <div className="flex flex-col gap-0.5">
+                <dt className={LABEL}>Intervention (n={report.intervention.days})</dt>
+                <dd className={`${METRIC} ${row.intervention.tone ?? 'text-on-surface'}`}>
+                  {row.intervention.text}
+                </dd>
+              </div>
+              <div className="flex flex-col gap-0.5">
+                <dt className={LABEL}>Washout (n={report.washout.days})</dt>
+                <dd className={`${METRIC} ${row.washout.tone ?? 'text-on-surface'}`}>{row.washout.text}</dd>
+              </div>
+              <div className="flex flex-col gap-0.5">
+                <dt className={LABEL}>Delta</dt>
+                <dd className={`${METRIC} text-on-surface-variant`}>{row.delta}</dd>
+              </div>
+            </dl>
+          </li>
+        ))}
+      </ul>
+
       <div
-        className="overflow-x-auto rounded-lg border border-outline-subtle"
+        className="hidden overflow-x-auto rounded-lg border border-outline-subtle md:block"
         role="region"
         aria-label={`${experiment.title} before, during, and washout comparison`}
         tabIndex={0}
       >
-        <table className="w-full min-w-[560px] border-collapse text-left">
+        <table className="w-full border-collapse text-left">
           <caption className="sr-only">
             Baseline, intervention, washout, and delta for {experiment.title}
           </caption>
-          <thead className="bg-surface-container-low">
+          <thead className="bg-surface-container">
             <tr className="border-b border-outline-subtle">
               <th scope="col" className="px-3 py-2.5 font-body text-[12px] font-medium text-on-surface-muted">
                 Metric
@@ -742,7 +776,7 @@ function ActiveExperimentCard({
               type="button"
               disabled={busy !== null}
               onClick={() => void complete()}
-              className={`${PILL} border-outline bg-surface-container-high text-on-surface`}
+              className={PRIMARY}
             >
               Mark completed
             </button>
@@ -769,39 +803,72 @@ function ActiveExperimentCard({
             type="button"
             disabled={busy !== null}
             onClick={() => setCompleteOpen(true)}
-            className={`${PILL} border-outline-subtle bg-surface-container-low text-on-surface`}
+            className={PRIMARY}
           >
             Complete
           </button>
         ) : null}
-        <button type="button" disabled={busy !== null} onClick={() => void abandon()} className={QUIET}>
-          Abandon
-        </button>
-        {confirmDelete ? (
-          <span className="inline-flex flex-wrap items-center gap-2">
-            <span className="font-body text-[13px] text-on-surface-variant">Delete this experiment?</span>
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={() => void remove()}
-              className={`${PILL} border-outline bg-surface-container-high text-on-surface`}
-            >
-              Confirm delete
-            </button>
-            <button type="button" onClick={() => setConfirmDelete(false)} className={QUIET}>
-              Keep
-            </button>
-          </span>
-        ) : (
+        <div className="relative">
           <button
             type="button"
+            aria-expanded={menuOpen}
+            aria-haspopup="true"
+            aria-label={`More actions for ${experiment.title}`}
             disabled={busy !== null}
-            onClick={() => setConfirmDelete(true)}
-            className={QUIET}
+            onClick={() => {
+              setMenuOpen((open) => !open);
+              setConfirmDelete(false);
+            }}
+            className={`${PILL} min-w-11 border-outline-subtle bg-surface-container px-3 text-on-surface-muted hover:text-on-surface`}
           >
-            Delete
+            ⋯
           </button>
-        )}
+          {menuOpen ? (
+            <div className="absolute right-0 z-10 mt-2 flex min-w-[12rem] flex-col gap-1 rounded-2xl border border-outline-subtle bg-surface-container-low p-2">
+              {confirmDelete ? (
+                <>
+                  <p className="px-3 py-1 font-body text-[13px] text-on-surface-variant">
+                    Delete this experiment?
+                  </p>
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => void remove()}
+                    className={`${PILL} border-outline bg-surface-container-high text-on-surface`}
+                  >
+                    Confirm delete
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    className={QUIET}
+                  >
+                    Keep
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => void abandon()}
+                    className={QUIET}
+                  >
+                    Abandon
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => setConfirmDelete(true)}
+                    className={QUIET}
+                  >
+                    Delete
+                  </button>
+                </>
+              )}
+            </div>
+          ) : null}
+        </div>
       </footer>
     </article>
   );

@@ -75,19 +75,27 @@ function CheckMark({ checked }: { checked: boolean }) {
 }
 
 function HorizonChip({ title }: { title: string }) {
-  return (
-    <span className="mt-0.5 inline-flex max-w-full truncate rounded-full border border-outline-subtle px-2 py-0.5 font-body text-[11px] text-on-surface-muted">
-      {title}
-    </span>
-  );
+  return <span className={META_CHIP_CLASS}>{title}</span>;
 }
 
-function TaskMetaChips({ task, todayDate }: { task: Task; todayDate: string }) {
-  if (!task.due_date && task.estimate_min == null) return null;
+function TaskMetaChips({
+  task,
+  todayDate,
+  goalTitle,
+  scheduledLabel,
+}: {
+  task: Task;
+  todayDate: string;
+  goalTitle?: string;
+  scheduledLabel?: string;
+}) {
+  if (!task.due_date && task.estimate_min == null && !goalTitle && !scheduledLabel) return null;
   return (
     <div className="mt-0.5 flex flex-wrap gap-1">
+      {scheduledLabel ? <span className={META_CHIP_CLASS}>{scheduledLabel}</span> : null}
       {task.due_date ? <span className={META_CHIP_CLASS}>{dueChipLabel(task.due_date, todayDate)}</span> : null}
       {task.estimate_min != null ? <span className={META_CHIP_CLASS}>{task.estimate_min}m</span> : null}
+      {goalTitle ? <HorizonChip title={goalTitle} /> : null}
     </div>
   );
 }
@@ -110,6 +118,7 @@ export function TodayTasksPanel() {
   const [inboxGoalId, setInboxGoalId] = useState('');
   const [inboxDueDate, setInboxDueDate] = useState('');
   const [inboxEstimate, setInboxEstimate] = useState('');
+  const [inboxDetailsOpen, setInboxDetailsOpen] = useState(false);
   const [showAllInbox, setShowAllInbox] = useState(false);
   const [doneOpen, setDoneOpen] = useState(false);
   const [undo, setUndo] = useState<UndoState | null>(null);
@@ -118,6 +127,7 @@ export function TodayTasksPanel() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editDueDate, setEditDueDate] = useState('');
+  const [menuId, setMenuId] = useState<string | null>(null);
   const [loggedMitIds, setLoggedMitIds] = useState<Set<string>>(() => new Set());
   const [bootDoneMitIds, setBootDoneMitIds] = useState<Set<string> | null>(null);
 
@@ -299,24 +309,28 @@ export function TodayTasksPanel() {
     setError(null);
     const result = await setTaskPriority(task.id, slot, todayDate);
     if (!result.ok) setError(result.error || 'Could not promote task.');
+    else setMenuId(null);
   }
 
   async function demote(task: Task) {
     setError(null);
     const result = await setTaskPriority(task.id, null, todayDate);
     if (!result.ok) setError(result.error || 'Could not move task to inbox.');
+    else setMenuId(null);
   }
 
   async function sendToInbox(task: Task) {
     setError(null);
     const result = await setTaskPriority(task.id, null, null);
     if (!result.ok) setError(result.error || 'Could not move task to inbox.');
+    else setMenuId(null);
   }
 
   async function dropTask(task: Task) {
     setError(null);
     const result = await updateTask(task.id, { status: 'archived' });
     if (!result.ok) setError(result.error || 'Could not drop task.');
+    else setMenuId(null);
   }
 
   async function archiveTask(task: Task) {
@@ -326,6 +340,7 @@ export function TodayTasksPanel() {
       setError(result.error || 'Could not remove task.');
       return;
     }
+    setMenuId(null);
     setUndo({ kind: 'archive', id: task.id, title: task.title });
   }
 
@@ -347,6 +362,7 @@ export function TodayTasksPanel() {
       taskId: task.id,
       goalId: task.goal_id ?? null,
     });
+    setMenuId(null);
   }
 
   async function saveTitle(task: Task) {
@@ -394,6 +410,7 @@ export function TodayTasksPanel() {
     setEditingId(task.id);
     setEditTitle(task.title);
     setEditDueDate(task.due_date ?? '');
+    setMenuId(null);
   }
 
   async function logMitToJournal(task: Task) {
@@ -414,7 +431,7 @@ export function TodayTasksPanel() {
         value={task.goal_id ?? ''}
         onChange={(event) => void linkGoal(task, event.target.value)}
         aria-label={`Horizon for ${task.title}`}
-        className={`${INPUT_CLASS} max-w-[160px]`}
+        className={`${INPUT_CLASS} max-w-[180px]`}
       >
         <option value="">No horizon</option>
         {activeGoals.map((goal) => (
@@ -446,13 +463,28 @@ export function TodayTasksPanel() {
     );
   }
 
+  function RowMenuButton({ task }: { task: Task }) {
+    const open = menuId === task.id;
+    return (
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-label={`More actions for ${task.title}`}
+        className={`${QUIET_PILL_CLASS} min-w-11`}
+        onClick={() => setMenuId(open ? null : task.id)}
+      >
+        ⋯
+      </button>
+    );
+  }
+
   const visibleInbox = showAllInbox ? inboxTasks : inboxTasks.slice(0, INBOX_PREVIEW);
   const openSlot = freeSlot();
 
   return (
-    <section className="rounded-2xl border border-outline-subtle bg-surface/85 p-4 sm:p-5">
+    <section className="rounded-2xl border border-outline-subtle bg-surface/85 p-5 sm:p-6">
       <div className="flex items-baseline justify-between gap-3">
-        <h2 className="font-headline text-[20px] leading-6 text-on-surface">Today’s Three</h2>
+        <h2 className="font-headline text-[20px] leading-6 text-on-surface">Today’s three</h2>
         <p className="font-mono text-[12px] tabular-nums text-on-surface-muted">
           {todayMits.filter((task) => task.status === 'done').length}/3
         </p>
@@ -489,118 +521,130 @@ export function TodayTasksPanel() {
             task && done && bootDoneMitIds != null && !bootDoneMitIds.has(task.id),
           );
           const journalLogged = Boolean(task && loggedMitIds.has(task.id));
+          const menuOpen = Boolean(task && menuId === task.id);
           return (
             <li
               key={slot}
               className="rounded-xl border border-outline-subtle bg-surface-container-low px-2 py-1.5"
             >
               {task ? (
-                <div className="flex items-start gap-1">
-                  <button
-                    type="button"
-                    role="checkbox"
-                    aria-checked={done}
-                    aria-label={done ? `Mark ${task.title} incomplete` : `Complete ${task.title}`}
-                    className={CHECK_CLASS}
-                    onClick={() => void handleToggle(task)}
-                  >
-                    <CheckMark checked={Boolean(done)} />
-                  </button>
-                  <div className="min-w-0 flex-1 py-2">
-                    {editingId === task.id ? (
-                      <input
-                        value={editTitle}
-                        onChange={(event) => setEditTitle(event.target.value)}
-                        onKeyDown={(event) => onEditKey(event, task)}
-                        aria-label={`Rename ${task.title}`}
-                        maxLength={200}
-                        autoFocus
-                        className={INPUT_CLASS}
-                      />
-                    ) : (
-                      <p
-                        className={`font-body text-[15px] ${
-                          done ? 'text-on-surface-muted line-through' : 'text-on-surface'
-                        }`}
+                <>
+                  <div className="flex items-start gap-1">
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={done}
+                      aria-label={done ? `Mark ${task.title} incomplete` : `Complete ${task.title}`}
+                      className={CHECK_CLASS}
+                      onClick={() => void handleToggle(task)}
+                    >
+                      <CheckMark checked={Boolean(done)} />
+                    </button>
+                    <div className="min-w-0 flex-1 py-2">
+                      {editingId === task.id ? (
+                        <input
+                          value={editTitle}
+                          onChange={(event) => setEditTitle(event.target.value)}
+                          onKeyDown={(event) => onEditKey(event, task)}
+                          aria-label={`Rename ${task.title}`}
+                          maxLength={200}
+                          autoFocus
+                          className={INPUT_CLASS}
+                        />
+                      ) : (
+                        <p
+                          className={`font-body text-[15px] ${
+                            done ? 'text-on-surface-muted line-through' : 'text-on-surface'
+                          }`}
+                        >
+                          <span className="mr-2 font-mono text-[12px] tabular-nums text-on-surface-muted">
+                            {slot}
+                          </span>
+                          {done ? (
+                            task.title
+                          ) : (
+                            <button
+                              type="button"
+                              className={`text-left ${FOCUS_CLASS}`}
+                              onClick={() => beginEdit(task)}
+                            >
+                              {task.title}
+                            </button>
+                          )}
+                        </p>
+                      )}
+                      <DueDateEditor task={task} />
+                      <TaskMetaChips task={task} todayDate={todayDate} goalTitle={goal?.title} />
+                    </div>
+                    {showJournalLog ? (
+                      <button
+                        type="button"
+                        className={QUIET_PILL_CLASS}
+                        disabled={journalLogged}
+                        onClick={() => void logMitToJournal(task)}
                       >
-                        <span className="mr-2 font-mono text-[12px] tabular-nums text-on-surface-muted">
-                          {slot}
-                        </span>
-                        {done ? (
-                          task.title
-                        ) : (
+                        {journalLogged ? 'Logged ✓' : 'Log to journal'}
+                      </button>
+                    ) : null}
+                    <RowMenuButton task={task} />
+                  </div>
+                  {menuOpen ? (
+                    <div className="flex flex-wrap items-center gap-1 border-t border-outline-subtle px-1 py-1">
+                      {!done ? (
+                        <>
                           <button
                             type="button"
-                            className={`text-left ${FOCUS_CLASS}`}
+                            className={QUIET_PILL_CLASS}
+                            disabled={Boolean(activeFocus)}
+                            onClick={() => startMitFocus(task)}
+                          >
+                            Focus
+                          </button>
+                          <button
+                            type="button"
+                            className={QUIET_PILL_CLASS}
                             onClick={() => beginEdit(task)}
                           >
-                            {task.title}
+                            Edit
                           </button>
-                        )}
-                      </p>
-                    )}
-                    <DueDateEditor task={task} />
-                    {goal ? <HorizonChip title={goal.title} /> : null}
-                    <TaskMetaChips task={task} todayDate={todayDate} />
-                  </div>
-                  <div className="flex shrink-0 flex-wrap items-center justify-end">
-                    {!done ? (
-                      <>
-                        <button
-                          type="button"
-                          className={QUIET_PILL_CLASS}
-                          disabled={Boolean(activeFocus)}
-                          onClick={() => startMitFocus(task)}
-                        >
-                          Focus
-                        </button>
-                        <button
-                          type="button"
-                          className={QUIET_PILL_CLASS}
-                          onClick={() => beginEdit(task)}
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          className={QUIET_PILL_CLASS}
-                          onClick={() => void demote(task)}
-                        >
-                          Inbox
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        {showJournalLog ? (
+                          <button
+                            type="button"
+                            className={QUIET_PILL_CLASS}
+                            onClick={() => void demote(task)}
+                          >
+                            Move to inbox
+                          </button>
+                        </>
+                      ) : (
+                        <>
                           <button
                             type="button"
                             className={QUIET_PILL_CLASS}
                             disabled={journalLogged}
                             onClick={() => void logMitToJournal(task)}
                           >
-                            {journalLogged ? 'Logged ✓' : 'Log to Journal'}
+                            {journalLogged ? 'Logged ✓' : 'Log to journal'}
                           </button>
-                        ) : null}
-                        <button
-                          type="button"
-                          className={QUIET_PILL_CLASS}
-                          onClick={() => void demote(task)}
-                        >
-                          Clear slot
-                        </button>
-                      </>
-                    )}
-                    <HorizonSelect task={task} />
-                    <button
-                      type="button"
-                      aria-label={`Remove ${task.title}`}
-                      className={QUIET_PILL_CLASS}
-                      onClick={() => void archiveTask(task)}
-                    >
-                      ×
-                    </button>
-                  </div>
-                </div>
+                          <button
+                            type="button"
+                            className={QUIET_PILL_CLASS}
+                            onClick={() => void demote(task)}
+                          >
+                            Move to inbox
+                          </button>
+                        </>
+                      )}
+                      <HorizonSelect task={task} />
+                      <button
+                        type="button"
+                        className={QUIET_PILL_CLASS}
+                        onClick={() => void archiveTask(task)}
+                      >
+                        Archive
+                      </button>
+                    </div>
+                  ) : null}
+                </>
               ) : (
                 <div className="flex items-center gap-2">
                   <span className="inline-flex min-h-11 min-w-11 items-center justify-center font-mono text-[13px] tabular-nums text-on-surface-muted">
@@ -640,79 +684,97 @@ export function TodayTasksPanel() {
             </button>
           </div>
           <ul className="mt-2 flex flex-col">
-            {fromYesterday.map((task) => (
-              <li
-                key={task.id}
-                className="flex flex-wrap items-center gap-1 border-t border-outline-subtle py-1 first:border-t-0"
-              >
-                <button
-                  type="button"
-                  role="checkbox"
-                  aria-checked={false}
-                  aria-label={`Complete ${task.title}`}
-                  className={CHECK_CLASS}
-                  onClick={() => void handleToggle(task)}
-                >
-                  <CheckMark checked={false} />
-                </button>
-                <div className="min-w-0 flex-1 py-2">
-                  {editingId === task.id ? (
-                    <input
-                      value={editTitle}
-                      onChange={(event) => setEditTitle(event.target.value)}
-                      onKeyDown={(event) => onEditKey(event, task)}
-                      aria-label={`Rename ${task.title}`}
-                      maxLength={200}
-                      autoFocus
-                      className={INPUT_CLASS}
-                    />
-                  ) : (
+            {fromYesterday.map((task) => {
+              const goal = task.goal_id ? goalsById.get(task.goal_id) : undefined;
+              const menuOpen = menuId === task.id;
+              return (
+                <li key={task.id} className="border-t border-outline-subtle py-1 first:border-t-0">
+                  <div className="flex items-start gap-1">
                     <button
                       type="button"
-                      className={`block max-w-full truncate text-left font-body text-[14px] text-on-surface ${FOCUS_CLASS}`}
-                      onClick={() => beginEdit(task)}
+                      role="checkbox"
+                      aria-checked={false}
+                      aria-label={`Complete ${task.title}`}
+                      className={CHECK_CLASS}
+                      onClick={() => void handleToggle(task)}
                     >
-                      {task.title}
+                      <CheckMark checked={false} />
                     </button>
-                  )}
-                  <DueDateEditor task={task} />
-                  <p className="font-mono text-[11px] tabular-nums text-on-surface-muted">
-                    {task.scheduled_date ? formatDateShort(task.scheduled_date) : ''}
-                  </p>
-                  <TaskMetaChips task={task} todayDate={todayDate} />
-                </div>
-                {openSlot ? (
-                  <button
-                    type="button"
-                    className={QUIET_PILL_CLASS}
-                    onClick={() => void promote(task)}
-                  >
-                    Top 3
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className={QUIET_PILL_CLASS}
-                  onClick={() => void sendToInbox(task)}
-                >
-                  Inbox
-                </button>
-                <button
-                  type="button"
-                  className={QUIET_PILL_CLASS}
-                  onClick={() => void dropTask(task)}
-                >
-                  Drop
-                </button>
-              </li>
-            ))}
+                    <div className="min-w-0 flex-1 py-2">
+                      {editingId === task.id ? (
+                        <input
+                          value={editTitle}
+                          onChange={(event) => setEditTitle(event.target.value)}
+                          onKeyDown={(event) => onEditKey(event, task)}
+                          aria-label={`Rename ${task.title}`}
+                          maxLength={200}
+                          autoFocus
+                          className={INPUT_CLASS}
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          className={`block max-w-full truncate text-left font-body text-[14px] text-on-surface ${FOCUS_CLASS}`}
+                          onClick={() => beginEdit(task)}
+                        >
+                          {task.title}
+                        </button>
+                      )}
+                      <DueDateEditor task={task} />
+                      <TaskMetaChips
+                        task={task}
+                        todayDate={todayDate}
+                        goalTitle={goal?.title}
+                        scheduledLabel={task.scheduled_date ? formatDateShort(task.scheduled_date) : undefined}
+                      />
+                    </div>
+                    <RowMenuButton task={task} />
+                  </div>
+                  {menuOpen ? (
+                    <div className="flex flex-wrap items-center gap-1 px-1 py-1">
+                      {openSlot ? (
+                        <button
+                          type="button"
+                          className={QUIET_PILL_CLASS}
+                          onClick={() => void promote(task)}
+                        >
+                          Top 3
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className={QUIET_PILL_CLASS}
+                        onClick={() => beginEdit(task)}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        className={QUIET_PILL_CLASS}
+                        onClick={() => void sendToInbox(task)}
+                      >
+                        Move to inbox
+                      </button>
+                      <HorizonSelect task={task} />
+                      <button
+                        type="button"
+                        className={QUIET_PILL_CLASS}
+                        onClick={() => void dropTask(task)}
+                      >
+                        Drop
+                      </button>
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
         </div>
       ) : null}
 
       <div className="mt-5">
         <h3 className="font-body text-[14px] font-semibold text-on-surface">Inbox</h3>
-        <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+        <div className="mt-2 flex flex-wrap items-center gap-2">
           <input
             id="today-inbox-input"
             value={inboxDraft}
@@ -721,43 +783,8 @@ export function TodayTasksPanel() {
             placeholder="Add a task to inbox…"
             aria-label="Add a task to inbox"
             maxLength={200}
-            className={`${INPUT_CLASS} sm:min-w-[180px] sm:flex-1`}
+            className={`${INPUT_CLASS} min-w-[180px] flex-1`}
           />
-          {activeGoals.length > 0 ? (
-            <select
-              value={inboxGoalId}
-              onChange={(event) => setInboxGoalId(event.target.value)}
-              aria-label="Inbox horizon"
-              className={`${INPUT_CLASS} sm:max-w-[180px]`}
-            >
-              <option value="">No horizon</option>
-              {activeGoals.map((goal) => (
-                <option key={goal.id} value={goal.id}>
-                  {goal.title}
-                </option>
-              ))}
-            </select>
-          ) : null}
-          <input
-            type="date"
-            value={inboxDueDate}
-            onChange={(event) => setInboxDueDate(event.target.value)}
-            aria-label="Due date"
-            className={`${INPUT_CLASS} sm:max-w-[160px]`}
-          />
-          <select
-            value={inboxEstimate}
-            onChange={(event) => setInboxEstimate(event.target.value)}
-            aria-label="Estimate minutes"
-            className={`${INPUT_CLASS} sm:max-w-[110px]`}
-          >
-            <option value="">—</option>
-            {ESTIMATE_OPTIONS.map((minutes) => (
-              <option key={minutes} value={String(minutes)}>
-                {minutes}m
-              </option>
-            ))}
-          </select>
           <button
             type="button"
             className={PRIMARY_PILL_CLASS}
@@ -766,7 +793,54 @@ export function TodayTasksPanel() {
           >
             Add
           </button>
+          <button
+            type="button"
+            className={QUIET_PILL_CLASS}
+            aria-expanded={inboxDetailsOpen}
+            onClick={() => setInboxDetailsOpen((open) => !open)}
+          >
+            Details
+          </button>
         </div>
+        {inboxDetailsOpen ? (
+          <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+            {activeGoals.length > 0 ? (
+              <select
+                value={inboxGoalId}
+                onChange={(event) => setInboxGoalId(event.target.value)}
+                aria-label="Inbox horizon"
+                className={`${INPUT_CLASS} sm:max-w-[180px]`}
+              >
+                <option value="">No horizon</option>
+                {activeGoals.map((goal) => (
+                  <option key={goal.id} value={goal.id}>
+                    {goal.title}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+            <input
+              type="date"
+              value={inboxDueDate}
+              onChange={(event) => setInboxDueDate(event.target.value)}
+              aria-label="Due date"
+              className={`${INPUT_CLASS} sm:max-w-[160px]`}
+            />
+            <select
+              value={inboxEstimate}
+              onChange={(event) => setInboxEstimate(event.target.value)}
+              aria-label="Estimate minutes"
+              className={`${INPUT_CLASS} sm:max-w-[110px]`}
+            >
+              <option value="">Estimate</option>
+              {ESTIMATE_OPTIONS.map((minutes) => (
+                <option key={minutes} value={String(minutes)}>
+                  {minutes}m
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
 
         {inboxTasks.length === 0 ? (
           <p className="mt-3 font-body text-[13px] text-on-surface-muted">Inbox is clear.</p>
@@ -774,67 +848,81 @@ export function TodayTasksPanel() {
           <ul className="mt-2 flex flex-col">
             {visibleInbox.map((task) => {
               const goal = task.goal_id ? goalsById.get(task.goal_id) : undefined;
+              const menuOpen = menuId === task.id;
               return (
-                <li key={task.id} className="flex flex-wrap items-center gap-1">
-                  <button
-                    type="button"
-                    role="checkbox"
-                    aria-checked={false}
-                    aria-label={`Complete ${task.title}`}
-                    className={CHECK_CLASS}
-                    onClick={() => void handleToggle(task)}
-                  >
-                    <CheckMark checked={false} />
-                  </button>
-                  <div className="min-w-0 flex-1">
-                    {editingId === task.id ? (
-                      <input
-                        value={editTitle}
-                        onChange={(event) => setEditTitle(event.target.value)}
-                        onKeyDown={(event) => onEditKey(event, task)}
-                        aria-label={`Rename ${task.title}`}
-                        maxLength={200}
-                        autoFocus
-                        className={INPUT_CLASS}
-                      />
-                    ) : (
-                      <button
-                        type="button"
-                        className={`block max-w-full truncate text-left font-body text-[14px] text-on-surface ${FOCUS_CLASS}`}
-                        onClick={() => beginEdit(task)}
-                      >
-                        {task.title}
-                      </button>
-                    )}
-                    <DueDateEditor task={task} />
-                    {goal ? <HorizonChip title={goal.title} /> : null}
-                    <TaskMetaChips task={task} todayDate={todayDate} />
-                  </div>
-                  <HorizonSelect task={task} />
-                  {openSlot ? (
+                <li key={task.id}>
+                  <div className="flex items-start gap-1">
                     <button
                       type="button"
-                      className={QUIET_PILL_CLASS}
-                      onClick={() => void promote(task)}
+                      role="checkbox"
+                      aria-checked={false}
+                      aria-label={`Complete ${task.title}`}
+                      className={CHECK_CLASS}
+                      onClick={() => void handleToggle(task)}
                     >
-                      Top 3
+                      <CheckMark checked={false} />
                     </button>
+                    <div className="min-w-0 flex-1 py-2">
+                      {editingId === task.id ? (
+                        <input
+                          value={editTitle}
+                          onChange={(event) => setEditTitle(event.target.value)}
+                          onKeyDown={(event) => onEditKey(event, task)}
+                          aria-label={`Rename ${task.title}`}
+                          maxLength={200}
+                          autoFocus
+                          className={INPUT_CLASS}
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          className={`block max-w-full truncate text-left font-body text-[14px] text-on-surface ${FOCUS_CLASS}`}
+                          onClick={() => beginEdit(task)}
+                        >
+                          {task.title}
+                        </button>
+                      )}
+                      <DueDateEditor task={task} />
+                      <TaskMetaChips task={task} todayDate={todayDate} goalTitle={goal?.title} />
+                    </div>
+                    <RowMenuButton task={task} />
+                  </div>
+                  {menuOpen ? (
+                    <div className="flex flex-wrap items-center gap-1 px-1 py-1">
+                      <button
+                        type="button"
+                        className={QUIET_PILL_CLASS}
+                        disabled={Boolean(activeFocus)}
+                        onClick={() => startMitFocus(task)}
+                      >
+                        Focus
+                      </button>
+                      {openSlot ? (
+                        <button
+                          type="button"
+                          className={QUIET_PILL_CLASS}
+                          onClick={() => void promote(task)}
+                        >
+                          Top 3
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className={QUIET_PILL_CLASS}
+                        onClick={() => beginEdit(task)}
+                      >
+                        Edit
+                      </button>
+                      <HorizonSelect task={task} />
+                      <button
+                        type="button"
+                        className={QUIET_PILL_CLASS}
+                        onClick={() => void archiveTask(task)}
+                      >
+                        Archive
+                      </button>
+                    </div>
                   ) : null}
-                  <button
-                    type="button"
-                    className={QUIET_PILL_CLASS}
-                    onClick={() => beginEdit(task)}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Remove ${task.title}`}
-                    className={QUIET_PILL_CLASS}
-                    onClick={() => void archiveTask(task)}
-                  >
-                    ×
-                  </button>
                 </li>
               );
             })}

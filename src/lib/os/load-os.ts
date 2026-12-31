@@ -115,6 +115,10 @@ export async function loadOSPayloadForUser(
     reviewsRes,
     experimentsRes,
     experimentDaysRes,
+    commitmentsRes,
+    decisionsRes,
+    bodyMetricsRes,
+    benchmarksRes,
   ] = await Promise.all([
     supabase
       .from('whoop_connections')
@@ -253,6 +257,30 @@ export async function loadOSPayloadForUser(
       .eq('user_id', user.id)
       .order('day_date', { ascending: false })
       .limit(1000),
+    supabase
+      .from('commitments')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('next_due_date', { ascending: true })
+      .limit(100),
+    supabase
+      .from('decisions')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('decided_date', { ascending: false })
+      .limit(200),
+    supabase
+      .from('body_metrics')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('day_date', { ascending: false })
+      .limit(180),
+    supabase
+      .from('benchmarks')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('day_date', { ascending: false })
+      .limit(200),
   ]);
 
   const queryError =
@@ -276,7 +304,11 @@ export async function loadOSPayloadForUser(
     vaultRes.error ||
     reviewsRes.error ||
     experimentsRes.error ||
-    experimentDaysRes.error;
+    experimentDaysRes.error ||
+    commitmentsRes.error ||
+    decisionsRes.error ||
+    bodyMetricsRes.error ||
+    benchmarksRes.error;
   if (queryError) {
     throw new Error(queryError.message || 'Database query failed');
   }
@@ -487,6 +519,10 @@ export async function loadOSPayloadForUser(
     weeklyReviews,
     experiments: experimentsRes.data ?? [],
     experimentDays: experimentDaysRes.data ?? [],
+    commitments: commitmentsRes.data ?? [],
+    decisions: decisionsRes.data ?? [],
+    bodyMetrics: bodyMetricsRes.data ?? [],
+    benchmarks: benchmarksRes.data ?? [],
     activeFocus,
     dayArchive,
     stats: {

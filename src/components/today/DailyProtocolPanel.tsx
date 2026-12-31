@@ -148,7 +148,7 @@ export function DailyProtocolPanel() {
   const [archiveId, setArchiveId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
-  const [editTimeOfDay, setEditTimeOfDay] = useState<HabitTimeOfDay>('anytime');
+  const [menuId, setMenuId] = useState<string | null>(null);
   const [restoreConflictId, setRestoreConflictId] = useState<string | null>(null);
   const [restoreName, setRestoreName] = useState('');
 
@@ -244,6 +244,7 @@ export function DailyProtocolPanel() {
     setError(null);
     const result = await archiveHabit(habit.id, true);
     setArchiveId(null);
+    setMenuId(null);
     if (!result.ok) setError(result.error || 'Could not archive habit.');
   }
 
@@ -276,7 +277,7 @@ export function DailyProtocolPanel() {
   function beginEdit(habit: Habit) {
     setEditingId(habit.id);
     setEditName(habit.name);
-    setEditTimeOfDay(asHabitWindow(habit.time_of_day));
+    setMenuId(null);
   }
 
   function onRenameKey(event: KeyboardEvent<HTMLInputElement>, habit: Habit) {
@@ -339,21 +340,22 @@ export function DailyProtocolPanel() {
         : streak > 0
           ? `${streak}d`
           : '—';
+    const menuOpen = menuId === habit.id;
     return (
-      <li key={habit.id} className="flex flex-wrap items-center gap-1 py-0.5">
-        <button
-          type="button"
-          role="checkbox"
-          aria-checked={checked}
-          aria-label={checked ? `Uncheck ${habit.name}` : `Complete ${habit.name}`}
-          className={CHECK_CLASS}
-          onClick={() => void handleToggle(habit, skipped ? true : undefined)}
-        >
-          <CheckMark checked={checked} />
-        </button>
-        <div className="min-w-0 flex-1">
-          {editingId === habit.id ? (
-            <div className="flex flex-col gap-1.5">
+      <li key={habit.id} className="py-0.5">
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={checked}
+            aria-label={checked ? `Uncheck ${habit.name}` : `Complete ${habit.name}`}
+            className={CHECK_CLASS}
+            onClick={() => void handleToggle(habit, skipped ? true : undefined)}
+          >
+            <CheckMark checked={checked} />
+          </button>
+          <div className="min-w-0 flex-1">
+            {editingId === habit.id ? (
               <input
                 value={editName}
                 onChange={(event) => setEditName(event.target.value)}
@@ -363,73 +365,83 @@ export function DailyProtocolPanel() {
                 autoFocus
                 className={INPUT_CLASS}
               />
-              <WindowSelect
-                value={editTimeOfDay}
-                label={`Window for ${habit.name}`}
-                onChange={(next) => {
-                  setEditTimeOfDay(next);
-                  void saveWindow(habit, next);
-                }}
-              />
-            </div>
-          ) : (
-            <button
-              type="button"
-              className={`block max-w-full truncate text-left font-body text-[14px] text-on-surface ${FOCUS_CLASS}`}
-              onClick={() => beginEdit(habit)}
-            >
-              {habit.name}
-            </button>
-          )}
-          <div
-            className="mt-1 flex items-center gap-[3px]"
-            role="img"
-            aria-label={`${completedIn14} of 14 days completed`}
-            title={`${completedIn14} of 14 days completed`}
-          >
-            {days.map((day) => {
-              const done = completedMap.get(`${habit.id}:${day}`) === true;
-              const isToday = day === todayDate;
-              return (
-                <span
-                  key={day}
-                  className={`h-2 w-2 rounded-[2px] ${
-                    done ? 'bg-on-surface' : 'bg-surface-container-high'
-                  } ${isToday ? 'ring-1 ring-on-surface-muted' : ''}`}
-                />
-              );
-            })}
+            ) : (
+              <button
+                type="button"
+                className={`block max-w-full truncate text-left font-body text-[14px] text-on-surface ${FOCUS_CLASS}`}
+                onClick={() => beginEdit(habit)}
+              >
+                {habit.name}
+              </button>
+            )}
           </div>
           {skipped ? (
-            <p className="mt-0.5 font-body text-[12px] text-on-surface-muted">Skipped</p>
+            <span className="rounded-full border border-outline-subtle px-2 py-0.5 font-body text-[11px] text-on-surface-muted">
+              Skipped
+            </span>
           ) : null}
-        </div>
-        <span className="shrink-0 font-mono text-[12px] tabular-nums text-on-surface-muted">
-          {progressLabel}
-        </span>
-        {habit.cadence === 'daily' && !logged ? (
+          <span className="shrink-0 font-mono text-[12px] tabular-nums text-on-surface-muted">
+            {progressLabel}
+          </span>
           <button
             type="button"
-            className={QUIET_PILL_CLASS}
-            onClick={() => void handleToggle(habit, false)}
+            aria-expanded={menuOpen}
+            aria-label={`More actions for ${habit.name}`}
+            className={`${QUIET_PILL_CLASS} min-w-11`}
+            onClick={() => {
+              setMenuId(menuOpen ? null : habit.id);
+              setArchiveId(null);
+            }}
           >
-            Skip
+            ⋯
           </button>
+        </div>
+        {menuOpen ? (
+          <div className="mt-1 flex flex-col gap-2 rounded-lg border border-outline-subtle bg-surface px-2.5 py-2">
+            <div
+              className="flex items-center gap-[3px]"
+              role="img"
+              aria-label={`${completedIn14} of 14 days completed`}
+              title={`${completedIn14} of 14 days completed`}
+            >
+              {days.map((day) => {
+                const done = completedMap.get(`${habit.id}:${day}`) === true;
+                const isToday = day === todayDate;
+                return (
+                  <span
+                    key={day}
+                    className={`h-2 w-2 rounded-[2px] ${
+                      done ? 'bg-on-surface' : 'bg-surface-container-high'
+                    } ${isToday ? 'ring-1 ring-on-surface-muted' : ''}`}
+                  />
+                );
+              })}
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {habit.cadence === 'daily' && !logged ? (
+                <button
+                  type="button"
+                  className={QUIET_PILL_CLASS}
+                  onClick={() => void handleToggle(habit, false)}
+                >
+                  Skip
+                </button>
+              ) : null}
+              <WindowSelect
+                value={asHabitWindow(habit.time_of_day)}
+                label={`Window for ${habit.name}`}
+                onChange={(next) => void saveWindow(habit, next)}
+              />
+              <button
+                type="button"
+                className={QUIET_PILL_CLASS}
+                onClick={() => void handleArchive(habit)}
+              >
+                {archiveId === habit.id ? 'Confirm' : 'Archive'}
+              </button>
+            </div>
+          </div>
         ) : null}
-        <button
-          type="button"
-          className={QUIET_PILL_CLASS}
-          onClick={() => beginEdit(habit)}
-        >
-          Rename
-        </button>
-        <button
-          type="button"
-          className={QUIET_PILL_CLASS}
-          onClick={() => void handleArchive(habit)}
-        >
-          {archiveId === habit.id ? 'Confirm' : 'Archive'}
-        </button>
       </li>
     );
   }
@@ -437,10 +449,10 @@ export function DailyProtocolPanel() {
   const showForm = addOpen || activeHabits.length === 0;
 
   return (
-    <section className="rounded-2xl border border-outline-subtle bg-surface/85 p-4 sm:p-5">
+    <section className="rounded-2xl border border-outline-subtle bg-surface/85 p-5 sm:p-6">
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-baseline gap-2">
-          <h2 className="font-headline text-[20px] leading-6 text-on-surface">Daily Protocol</h2>
+          <h2 className="font-headline text-[20px] leading-6 text-on-surface">Daily protocol</h2>
           <span className="font-mono text-[12px] tabular-nums text-on-surface-muted">
             {doneTodayCount}/{activeHabits.length}
           </span>

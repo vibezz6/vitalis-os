@@ -15,8 +15,9 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import { ChevronDown, ChevronLeft, ChevronRight, Search } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, MoreHorizontal, Search } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
+import { DecisionsPanel } from '@/components/journal/DecisionsPanel';
 import { WeeklyReviewPanel, ritualWeekStart } from '@/components/journal/WeeklyReviewPanel';
 import { useOS } from '@/components/OSProvider';
 import { StudyQuickLogger } from '@/components/StudyQuickLogger';
@@ -25,7 +26,6 @@ import { shiftDayDate } from '@/lib/analytics/insights';
 import {
   extractInlineTags,
   formatBottleAmount,
-  formatBottleCount,
   formatDateInTimeZone,
   formatDateLong,
   formatDateRelative,
@@ -101,11 +101,11 @@ const PROMPT_TEMPLATES: Array<{ label: string; markdown: string }> = [
 const inputClass =
   'min-h-11 w-full rounded-lg border border-outline-subtle bg-surface-container-low px-3 py-2 font-body text-[16px] sm:text-[14px] text-on-surface placeholder:text-on-surface-muted focus:border-outline';
 const quietButtonClass =
-  'inline-flex min-h-9 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3.5 py-1.5 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-50';
+  'inline-flex min-h-11 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3.5 py-1.5 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface disabled:opacity-50';
 const textButtonClass =
-  'inline-flex min-h-8 items-center justify-center rounded-full px-2 font-body text-xs text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:opacity-40';
+  'inline-flex min-h-11 items-center justify-center rounded-full px-2 font-body text-xs text-on-surface-muted transition-colors duration-100 hover:text-on-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface disabled:opacity-40';
 const chevronButtonClass =
-  'inline-flex h-9 w-9 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-30';
+  'inline-flex h-11 w-11 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface disabled:opacity-30';
 const archivePillClass =
   'rounded-full bg-surface-container-high px-2 py-0.5 font-mono text-[11px] tabular-nums';
 const editorSurfaceClass =
@@ -116,7 +116,7 @@ const viewToggleWrapClass =
   'inline-flex rounded-full border border-outline-subtle bg-surface-container-low p-0.5';
 
 function chipClass(active: boolean): string {
-  return `inline-flex min-h-8 items-center rounded-full border px-3 py-1 font-body text-xs transition-colors duration-100 disabled:opacity-40 ${
+  return `inline-flex min-h-11 items-center rounded-full border px-3 py-1 font-body text-xs transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface disabled:opacity-40 ${
     active
       ? 'border-primary bg-primary text-on-primary'
       : 'border-outline-subtle bg-surface-container text-on-surface-variant hover:text-on-surface'
@@ -489,7 +489,7 @@ function InlineNoteText({
 }
 
 function viewToggleButtonClass(active: boolean): string {
-  return `min-h-8 rounded-full px-3.5 font-body text-xs transition-colors duration-100 ${
+  return `min-h-11 rounded-full px-3.5 font-body text-xs transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface ${
     active ? 'bg-surface-container-high text-on-surface' : 'text-on-surface-muted hover:text-on-surface'
   }`;
 }
@@ -578,12 +578,14 @@ function shouldDefaultToReview(data: OSPayload): boolean {
   return weekHasData(data, weekStart);
 }
 
+type JournalView = 'days' | 'review' | 'decisions';
+
 function JournalViewSwitch({
   view,
   onChange,
 }: {
-  view: 'days' | 'review';
-  onChange: (next: 'days' | 'review') => void;
+  view: JournalView;
+  onChange: (next: JournalView) => void;
 }) {
   return (
     <div role="group" aria-label="Journal view" className={viewToggleWrapClass}>
@@ -602,6 +604,14 @@ function JournalViewSwitch({
         className={viewToggleButtonClass(view === 'review')}
       >
         Review
+      </button>
+      <button
+        type="button"
+        aria-pressed={view === 'decisions'}
+        onClick={() => onChange('decisions')}
+        className={viewToggleButtonClass(view === 'decisions')}
+      >
+        Decisions
       </button>
     </div>
   );
@@ -641,30 +651,39 @@ function JournalRoute() {
     router.replace(`/journal?date=${next}`, { scroll: false });
   }
 
-  const view: 'days' | 'review' =
-    requestedView === 'review'
-      ? 'review'
-      : requestedView === 'days' || requested
-        ? 'days'
-        : shouldDefaultToReview(data)
-          ? 'review'
-          : 'days';
+  const view: JournalView =
+    requestedView === 'decisions'
+      ? 'decisions'
+      : requestedView === 'review'
+        ? 'review'
+        : requestedView === 'days' || requested
+          ? 'days'
+          : shouldDefaultToReview(data)
+            ? 'review'
+            : 'days';
 
-  function setView(next: 'days' | 'review') {
+  function setView(next: JournalView) {
     if (next === view) return;
     if (next === 'review') {
       router.replace('/journal?view=review', { scroll: false });
+      return;
+    }
+    if (next === 'decisions') {
+      router.replace('/journal?view=decisions', { scroll: false });
       return;
     }
     router.replace('/journal?view=days', { scroll: false });
   }
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex justify-end pt-2">
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-3 pt-2">
+        <h1 className="font-headline text-[28px] leading-[34px] text-on-surface">Journal</h1>
         <JournalViewSwitch view={view} onChange={setView} />
       </div>
-      {view === 'review' ? (
+      {view === 'decisions' ? (
+        <DecisionsPanel />
+      ) : view === 'review' ? (
         <WeeklyReviewPanel />
       ) : (
         <JournalArchive
@@ -694,7 +713,7 @@ function DatePicker({
       : formatDateShort(selectedDate);
 
   return (
-    <label className="relative inline-flex min-h-10 min-w-0 flex-1 cursor-pointer items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3 font-mono text-[12px] tabular-nums text-on-surface focus-within:border-outline">
+    <label className="relative inline-flex min-h-11 min-w-0 flex-1 cursor-pointer items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3 font-mono text-[12px] tabular-nums text-on-surface focus-within:border-outline">
       <span className="truncate">{label}</span>
       <input
         type="date"
@@ -856,8 +875,7 @@ function JournalArchive({
   return (
     <div className="flex flex-col gap-4 pt-2">
       <div className="flex flex-col gap-3 lg:hidden">
-        <div className="flex items-center justify-between gap-3">
-          <h1 className="font-headline text-[28px] leading-[34px] text-on-surface">Journal</h1>
+        <div className="flex items-center justify-end gap-3">
           <button
             type="button"
             aria-expanded={archiveOpen}
@@ -875,7 +893,7 @@ function JournalArchive({
         <nav aria-label="Journal day navigation" className="flex items-center gap-2">
           <button
             type="button"
-            className={`${quietButtonClass} min-h-10 shrink-0`}
+            className={`${quietButtonClass} shrink-0`}
             onClick={() => onSelectDate(shiftDay(selectedDate, -1))}
           >
             ← Prev
@@ -883,7 +901,7 @@ function JournalArchive({
           <DatePicker selectedDate={selectedDate} todayDate={todayDate} onSelectDate={onSelectDate} />
           <button
             type="button"
-            className={`${quietButtonClass} min-h-10 shrink-0`}
+            className={`${quietButtonClass} shrink-0`}
             disabled={selectedDate >= todayDate}
             onClick={() => onSelectDate(shiftDay(selectedDate, 1))}
           >
@@ -898,8 +916,7 @@ function JournalArchive({
           aria-label="Day Archive"
           className={`${archiveOpen ? 'flex' : 'hidden lg:flex'} min-w-0 flex-col gap-4 lg:sticky lg:top-24 lg:col-span-4`}
         >
-          <div className="hidden items-baseline justify-between gap-3 lg:flex">
-            <h1 className="font-headline text-[28px] leading-[34px] text-on-surface">Journal</h1>
+          <div className="hidden items-baseline justify-end gap-3 lg:flex">
             <span className="font-mono text-[12px] tabular-nums text-on-surface-variant">
               {dayArchive.length} {dayArchive.length === 1 ? 'day' : 'days'}
             </span>
@@ -972,7 +989,7 @@ function JournalArchive({
                     type="button"
                     aria-pressed={active}
                     onClick={() => setActiveTag((current) => (current === tag ? null : tag))}
-                    className={`inline-flex min-h-8 items-center rounded-full border px-2.5 py-0.5 font-mono text-[11px] transition-colors duration-100 ${
+                    className={`inline-flex min-h-11 items-center rounded-full border px-2.5 py-0.5 font-mono text-[11px] transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface ${
                       active
                         ? 'border-outline bg-surface-container-high text-on-surface'
                         : 'border-outline-subtle bg-surface-container-low text-on-surface-muted hover:border-outline hover:text-on-surface'
@@ -986,7 +1003,7 @@ function JournalArchive({
                 <button
                   type="button"
                   onClick={() => setActiveTag(null)}
-                  className="inline-flex min-h-8 items-center rounded-full px-2 font-body text-xs text-on-surface-muted transition-colors duration-100 hover:text-on-surface"
+                  className="inline-flex min-h-11 items-center rounded-full px-2 font-body text-xs text-on-surface-muted transition-colors duration-100 hover:text-on-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface"
                 >
                   Clear
                 </button>
@@ -1009,8 +1026,6 @@ function JournalArchive({
                   <ArchiveRow
                     day={item}
                     todayDate={todayDate}
-                    bottleSizeMl={data.hydration.bottleSizeMl}
-                    goalBottles={data.hydration.goalBottles}
                     inExperiment={experimentDates.has(item.dayDate)}
                     active={item.dayDate === selectedDate}
                     onSelect={() => pickFromArchive(item.dayDate)}
@@ -1064,34 +1079,28 @@ function JournalArchive({
 function ArchiveRow({
   day,
   todayDate,
-  bottleSizeMl,
-  goalBottles,
   inExperiment,
   active,
   onSelect,
 }: {
   day: DaySummary;
   todayDate: string;
-  bottleSizeMl: number;
-  goalBottles: number;
   inExperiment: boolean;
   active: boolean;
   onSelect: () => void;
 }) {
   const relative = formatDateRelative(day.dayDate, todayDate);
   const relativeTag = relative === 'Today' || relative === 'Yesterday' ? relative : null;
-  const rating = day.entry?.day_rating ?? null;
   const recovery = toNumber(day.whoop?.recovery_score);
   const sleep = toNumber(day.whoop?.sleep_duration_min);
   const noteCount = day.entry?.quick_notes.length ?? 0;
-  const hasWorkout = day.whoopWorkouts.length > 0 || day.workoutSessions.length > 0;
 
   return (
     <button
       type="button"
       onClick={onSelect}
       aria-current={active ? 'date' : undefined}
-      className={`flex w-full flex-col gap-2 rounded-xl border p-4 text-left transition-colors duration-100 ${
+      className={`flex min-h-11 w-full flex-col gap-2 rounded-xl border p-4 text-left transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface ${
         active
           ? 'bg-surface-container border-outline'
           : 'bg-surface border-outline-subtle hover:bg-surface-container-low'
@@ -1106,39 +1115,25 @@ function ArchiveRow({
             <span className="font-mono text-[11px] text-on-surface-muted">{relativeTag}</span>
           ) : null}
         </span>
-        {rating != null ? (
-          <span className="font-mono text-[11px] tabular-nums text-on-surface-variant">
-            <span className="sr-only">Day rating </span>
-            {rating}/5
-          </span>
-        ) : null}
       </span>
 
       <span className="line-clamp-2 font-body text-[13px] leading-5 text-on-surface-variant">
         {dayPreview(day.entry)}
       </span>
 
-      {recovery != null ||
-      sleep != null ||
-      day.hydrationMl > 0 ||
-      noteCount > 0 ||
-      day.focusMinutes > 0 ||
-      day.tasksCompletedCount > 0 ||
-      day.habitCompletedCount > 0 ||
-      hasWorkout ||
-      inExperiment ? (
+      {recovery != null || sleep != null || noteCount > 0 || inExperiment ? (
         <span className="flex flex-wrap items-center gap-1">
           {inExperiment ? (
             <span
               className={`${archivePillClass} border border-outline-subtle text-on-surface-variant`}
               title="Experiment intervention day"
             >
-              <span className="sr-only">Experiment </span>E
+              Exp
             </span>
           ) : null}
           {recovery != null ? (
             <span className={`${archivePillClass} ${getRecoveryColorClass(recovery)}`}>
-              Rec {Math.round(recovery)}%
+              {Math.round(recovery)}%
             </span>
           ) : null}
           {sleep != null ? (
@@ -1147,33 +1142,10 @@ function ArchiveRow({
               {formatMinutes(sleep)}
             </span>
           ) : null}
-          {day.hydrationMl > 0 ? (
-            <span className={`${archivePillClass} text-water-cyan`}>
-              {formatBottleCount(day.hydrationMl, bottleSizeMl)}/{goalBottles} btl
-            </span>
-          ) : null}
           {noteCount > 0 ? (
             <span className={`${archivePillClass} text-on-surface-muted`}>
               {noteCount} note{noteCount === 1 ? '' : 's'}
             </span>
-          ) : null}
-          {day.focusMinutes > 0 ? (
-            <span className={`${archivePillClass} text-on-surface-muted`}>
-              {formatMinutes(day.focusMinutes)} focus
-            </span>
-          ) : null}
-          {day.tasksCompletedCount > 0 ? (
-            <span className={`${archivePillClass} text-on-surface-muted`}>
-              {day.tasksCompletedCount} {day.tasksCompletedCount === 1 ? 'task' : 'tasks'}
-            </span>
-          ) : null}
-          {day.habitCompletedCount > 0 ? (
-            <span className={`${archivePillClass} text-on-surface-muted`}>
-              {day.habitCompletedCount}/{day.habitLoggedCount} protocol
-            </span>
-          ) : null}
-          {hasWorkout ? (
-            <span className={`${archivePillClass} text-on-surface-muted`}>Workout</span>
           ) : null}
         </span>
       ) : null}
@@ -1259,6 +1231,7 @@ function DayWorkspace({
   const [tagText, setTagText] = useState('');
   const [undo, setUndo] = useState<UndoBanner | null>(null);
   const [sentTaskIds, setSentTaskIds] = useState<Record<string, true>>({});
+  const [openBulletMenuId, setOpenBulletMenuId] = useState<string | null>(null);
 
   const dirty = !draftsEqual(draft, saved);
 
@@ -1878,7 +1851,7 @@ function DayWorkspace({
           {dirty && !saving ? (
             <button
               type="button"
-              className={`${quietButtonClass} min-h-8 px-3 py-1 text-xs`}
+              className={`${quietButtonClass} px-3 py-1 text-xs`}
               title="Save (Cmd/Ctrl+S)"
               onClick={() => void flush({ includeTag: true })}
             >
@@ -1957,72 +1930,6 @@ function DayWorkspace({
         />
       ) : (
         <>
-      <section aria-label="Biometrics and hydration" className="flex flex-col gap-3">
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-5">
-          <Metric label="Recovery" tone={getRecoveryColorClass(recovery)}>
-            {recovery != null ? `${Math.round(recovery)}%` : '—'}
-          </Metric>
-          <Metric label="HRV" tone={hrv != null ? 'text-on-surface' : 'text-on-surface-muted'}>
-            {hrv != null ? `${Math.round(hrv)} ms` : '—'}
-          </Metric>
-          <Metric label="RHR" tone={rhr != null ? 'text-on-surface' : 'text-on-surface-muted'}>
-            {rhr != null ? `${Math.round(rhr)} bpm` : '—'}
-          </Metric>
-          <Metric label="Sleep" tone={sleep != null ? 'text-sleep-indigo' : 'text-on-surface-muted'}>
-            {formatMinutes(sleep)}
-          </Metric>
-          <Metric label="Strain" tone={strain != null ? 'text-on-surface' : 'text-on-surface-muted'}>
-            {strain != null ? strain.toFixed(1) : '—'}
-          </Metric>
-          {day.whoop && steps != null ? (
-            <Metric label="Steps">{`${Math.round(steps).toLocaleString()} steps`}</Metric>
-          ) : null}
-          {day.whoop && consistency != null ? (
-            <Metric label="Sleep consistency" tone="text-sleep-indigo">
-              {`${Math.round(consistency)}% consistency`}
-            </Metric>
-          ) : null}
-          {day.whoop && napMin != null && napMin > 0 ? (
-            <Metric label="Nap">{`+${Math.round(napMin)}m nap`}</Metric>
-          ) : null}
-        </dl>
-
-        {workoutChips.length > 0 ? (
-          <ul aria-label="Workouts this day" className="flex flex-wrap gap-1.5">
-            {workoutChips.map((chip) => (
-              <li
-                key={chip.key}
-                className="rounded-full border border-outline-subtle bg-surface-container-low px-2.5 py-1 font-mono text-[11px] tabular-nums text-on-surface-variant"
-              >
-                {chip.label}
-              </li>
-            ))}
-          </ul>
-        ) : null}
-
-        {day.tasksCompletedCount > 0 || day.habitLoggedCount > 0 || day.focusMinutes > 0 ? (
-          <p
-            aria-label="Execution this day"
-            className="flex flex-wrap items-center gap-2 font-mono text-[12px] tabular-nums text-on-surface-variant"
-          >
-            {day.tasksCompletedCount > 0 ? (
-              <span>
-                {day.tasksCompletedCount} tasks done
-                {day.mitCompletedCount > 0 ? ` (${day.mitCompletedCount} MIT)` : ''}
-              </span>
-            ) : null}
-            {day.habitLoggedCount > 0 ? (
-              <span>
-                {day.habitCompletedCount}/{day.habitLoggedCount} protocol
-              </span>
-            ) : null}
-            {day.focusMinutes > 0 ? <span>{formatMinutes(day.focusMinutes)} focus</span> : null}
-          </p>
-        ) : null}
-
-        <WaterBottleCard dayDate={selectedDate} variant="inline" />
-      </section>
-
       {error ? (
         <p
           role="alert"
@@ -2036,182 +1943,8 @@ function DayWorkspace({
       </p>
 
       <section
-        aria-labelledby={`${uid}-bullets`}
-        className="flex flex-col gap-3 border-t border-outline-subtle pt-6"
-      >
-        <h3 id={`${uid}-bullets`} className="font-body text-xs font-medium text-on-surface-muted">
-          Quick notes
-        </h3>
-        <form onSubmit={onBulletSubmit} className="flex items-center gap-2">
-          <label htmlFor={`${uid}-bullet`} className="sr-only">
-            New quick note
-          </label>
-          <input
-            id={`${uid}-bullet`}
-            type="text"
-            maxLength={600}
-            autoComplete="off"
-            enterKeyHint="send"
-            value={bulletText}
-            placeholder={
-              selectedDate === todayDate
-                ? 'Quick note for today…'
-                : 'Quick note for ' + formatDateShort(selectedDate) + '…'
-            }
-            onChange={(e) => setBulletText(e.target.value)}
-            onKeyDown={(e) => {
-              if (isImeSafeEnter(e)) {
-                e.preventDefault();
-                addBullet();
-              }
-            }}
-            className={`${inputClass} min-w-0 flex-1`}
-          />
-          <button type="submit" className={`${quietButtonClass} min-h-11`} disabled={!bulletText.trim()}>
-            Add
-          </button>
-        </form>
-
-        {bullets.length > 0 ? (
-          <ul className="flex flex-col divide-y divide-outline-subtle">
-            {bullets.map((b) => {
-              const disabled = busy !== null || Boolean(b.pending);
-              return (
-                <li key={b.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2">
-                  <span aria-hidden="true" className="font-mono text-sm text-on-surface-muted">
-                    -
-                  </span>
-                  {editingId === b.id ? (
-                    <form
-                      className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        saveEdit(b);
-                      }}
-                    >
-                      <label htmlFor={`${uid}-edit-${b.id}`} className="sr-only">
-                        Edit quick note
-                      </label>
-                      <input
-                        id={`${uid}-edit-${b.id}`}
-                        type="text"
-                        autoFocus
-                        maxLength={600}
-                        value={editingText}
-                        onChange={(e) => setEditingText(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (isImeSafeEnter(e)) {
-                            e.preventDefault();
-                            saveEdit(b);
-                          } else if (e.key === 'Escape') {
-                            setEditingId(null);
-                          }
-                        }}
-                        className={`${inputClass} min-w-0 flex-1`}
-                      />
-                      <button type="submit" className={quietButtonClass} disabled={busy !== null}>
-                        Save
-                      </button>
-                      <button type="button" className={textButtonClass} onClick={() => setEditingId(null)}>
-                        Cancel
-                      </button>
-                    </form>
-                  ) : (
-                    <>
-                      <div
-                        className={`min-w-0 flex-1 basis-40 break-words font-body text-sm leading-6 ${
-                          b.pending ? 'text-on-surface-variant' : 'text-on-surface'
-                        }`}
-                      >
-                        <InlineNoteText text={b.text} onSelectTag={onSelectTag} />
-                      </div>
-                      <div className="ml-auto flex items-center gap-1">
-                        <time
-                          dateTime={b.created_at}
-                          className="mr-1 font-mono text-[11px] tabular-nums text-on-surface-muted"
-                        >
-                          {formatTime24(b.created_at, data.timezone)}
-                        </time>
-                        <button
-                          type="button"
-                          onClick={() => startEdit(b)}
-                          disabled={disabled}
-                          aria-label={`Edit quick note: ${b.text}`}
-                          className={textButtonClass}
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => promoteBullet(b)}
-                          disabled={disabled}
-                          aria-label={`Expand quick note into journal: ${b.text}`}
-                          className="inline-flex min-h-8 items-center rounded-full border border-outline-subtle px-2.5 font-body text-xs text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-40"
-                        >
-                          Expand →
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => promoteBulletToTask(b)}
-                          disabled={disabled || Boolean(sentTaskIds[b.id])}
-                          aria-label={
-                            sentTaskIds[b.id]
-                              ? `Sent to Tasks: ${b.text}`
-                              : `Send quick note to Tasks: ${b.text}`
-                          }
-                          className={`${textButtonClass} min-h-11`}
-                        >
-                          {sentTaskIds[b.id] ? 'Sent to Tasks' : '→ Task'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => deleteBullet(b)}
-                          disabled={disabled}
-                          aria-label={`Delete quick note: ${b.text}`}
-                          className="inline-flex h-8 w-8 items-center justify-center rounded-full font-body text-[16px] text-on-surface-muted transition-colors duration-100 hover:bg-surface-container-high hover:text-on-surface disabled:opacity-40"
-                        >
-                          <span aria-hidden="true">×</span>
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        ) : null}
-
-        {undo ? (
-          <div
-            role="status"
-            className="flex items-center justify-between gap-3 rounded-xl border border-outline-subtle bg-surface-container-low px-3 py-1.5 font-body text-[13px] text-on-surface-variant"
-          >
-            <span>
-              {undo.kind === 'promote' ? 'Moved to journal' : 'Note deleted'} ·{' '}
-              <button
-                type="button"
-                disabled={busy !== null}
-                onClick={() => runUndo(undo)}
-                className="min-h-8 font-medium text-on-surface underline underline-offset-2 disabled:opacity-50"
-              >
-                Undo
-              </button>
-            </span>
-            <button
-              type="button"
-              aria-label="Dismiss"
-              onClick={() => setUndo(null)}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-full text-on-surface-muted hover:text-on-surface"
-            >
-              <span aria-hidden="true">×</span>
-            </button>
-          </div>
-        ) : null}
-      </section>
-
-      <section
         aria-labelledby={`${uid}-studio`}
-        className="flex flex-col gap-4 border-t border-outline-subtle pt-6"
+        className="flex flex-col gap-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 id={`${uid}-studio`} className="font-body text-xs font-medium text-on-surface-muted">
@@ -2228,11 +1961,7 @@ function DayWorkspace({
                 type="button"
                 aria-pressed={mode === m}
                 onClick={() => setMode(m)}
-                className={`min-h-8 rounded-full px-3.5 font-body text-xs transition-colors duration-100 ${
-                  mode === m
-                    ? 'bg-surface-container-high text-on-surface'
-                    : 'text-on-surface-muted hover:text-on-surface'
-                }`}
+                className={viewToggleButtonClass(mode === m)}
               >
                 {m === 'write' ? 'Write' : 'Read'}
               </button>
@@ -2240,101 +1969,28 @@ function DayWorkspace({
           </div>
         </div>
 
-        <fieldset
-          disabled={locked}
-          className="flex min-w-0 flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-low p-3 sm:p-4"
+        <div
+          role="group"
+          aria-label="Journal templates"
+          className="flex flex-wrap items-center gap-1.5"
         >
-          <legend className="sr-only">Journal templates and check-in</legend>
-          <ControlRow label="Template">
-            {PROMPT_TEMPLATES.map((t) => {
-              const inserted = findHeading(draft.markdown, t.label) >= 0;
-              return (
-                <button
-                  key={t.label}
-                  type="button"
-                  className={chipClass(false)}
-                  aria-disabled={inserted}
-                  title={inserted ? `${t.label} is already in this entry` : `Insert ${t.label}`}
-                  onClick={() => insertTemplate(t)}
-                >
-                  {inserted ? `✓ ${t.label}` : t.label}
-                </button>
-              );
-            })}
-          </ControlRow>
-
-          <div className="flex flex-wrap gap-x-6 gap-y-3 border-t border-outline-subtle pt-3">
-            <RatingSelector
-              label="Day Rating"
-              value={draft.day_rating}
-              onChange={(day_rating) => update({ day_rating })}
-            />
-            <RatingSelector
-              label="Energy"
-              value={draft.energy_level}
-              onChange={(energy_level) => update({ energy_level })}
-            />
-            <RatingSelector
-              label="Focus"
-              value={draft.focus_level}
-              onChange={(focus_level) => update({ focus_level })}
-            />
-          </div>
-
-          <ControlRow label="Mood">
-            {moods.map((mood) => (
+          {PROMPT_TEMPLATES.map((t) => {
+            const inserted = findHeading(draft.markdown, t.label) >= 0;
+            return (
               <button
-                key={mood}
+                key={t.label}
                 type="button"
-                aria-pressed={draft.mood === mood}
-                className={chipClass(draft.mood === mood)}
-                onClick={() => update({ mood: draft.mood === mood ? null : mood })}
+                className={chipClass(false)}
+                aria-disabled={inserted}
+                disabled={locked}
+                title={inserted ? `${t.label} is already in this entry` : `Insert ${t.label}`}
+                onClick={() => insertTemplate(t)}
               >
-                {mood}
+                {inserted ? `✓ ${t.label}` : t.label}
               </button>
-            ))}
-          </ControlRow>
-
-          <ControlRow label="Tags">
-            {Array.from(new Set(draft.tags)).map((tag) => (
-              <span
-                key={tag}
-                className="inline-flex min-h-8 items-center gap-1 rounded-full border border-outline-subtle bg-surface-container pr-1 pl-2.5 font-mono text-[11px] text-on-surface-variant"
-              >
-                #{tag}
-                <button
-                  type="button"
-                  aria-label={`Remove tag ${tag}`}
-                  onClick={() => update({ tags: draft.tags.filter((t) => t !== tag) })}
-                  className="inline-flex h-6 w-6 items-center justify-center rounded-full text-on-surface-muted hover:text-on-surface"
-                >
-                  ×
-                </button>
-              </span>
-            ))}
-            <label htmlFor={`${uid}-tag`} className="sr-only">
-              Add tag
-            </label>
-            <input
-              id={`${uid}-tag`}
-              type="text"
-              maxLength={33}
-              autoComplete="off"
-              value={tagText}
-              placeholder="#tags"
-              disabled={draft.tags.length >= 15}
-              onChange={(e) => onTagChange(e.target.value)}
-              onBlur={finishTag}
-              onKeyDown={(e) => {
-                if (isImeSafeEnter(e) || (e.key === ',' && !isComposing(e))) {
-                  e.preventDefault();
-                  finishTag();
-                }
-              }}
-              className="min-h-8 w-28 rounded-full border border-outline-subtle bg-surface px-3 py-0.5 font-mono text-[16px] sm:text-[14px] text-on-surface placeholder:text-on-surface-muted focus:border-outline disabled:opacity-40"
-            />
-          </ControlRow>
-        </fieldset>
+            );
+          })}
+        </div>
 
         {conflictPaused ? (
           <div
@@ -2421,6 +2077,356 @@ function DayWorkspace({
             <MarkdownPreview source={draft.markdown} />
           )}
         </div>
+
+        <fieldset
+          disabled={locked}
+          className="flex min-w-0 flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-low p-3 sm:p-4"
+        >
+          <legend className="sr-only">Daily check-in</legend>
+          <div className="flex flex-wrap gap-x-6 gap-y-3">
+            <RatingSelector
+              label="Day Rating"
+              value={draft.day_rating}
+              onChange={(day_rating) => update({ day_rating })}
+            />
+            <RatingSelector
+              label="Energy"
+              value={draft.energy_level}
+              onChange={(energy_level) => update({ energy_level })}
+            />
+            <RatingSelector
+              label="Focus"
+              value={draft.focus_level}
+              onChange={(focus_level) => update({ focus_level })}
+            />
+          </div>
+
+          <ControlRow label="Mood">
+            {moods.map((mood) => (
+              <button
+                key={mood}
+                type="button"
+                aria-pressed={draft.mood === mood}
+                className={chipClass(draft.mood === mood)}
+                onClick={() => update({ mood: draft.mood === mood ? null : mood })}
+              >
+                {mood}
+              </button>
+            ))}
+          </ControlRow>
+
+          <ControlRow label="Tags">
+            {Array.from(new Set(draft.tags)).map((tag) => (
+              <span
+                key={tag}
+                className="inline-flex min-h-11 items-center gap-1 rounded-full border border-outline-subtle bg-surface-container pr-1 pl-2.5 font-mono text-[11px] text-on-surface-variant"
+              >
+                #{tag}
+                <button
+                  type="button"
+                  aria-label={`Remove tag ${tag}`}
+                  onClick={() => update({ tags: draft.tags.filter((t) => t !== tag) })}
+                  className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-on-surface-muted hover:text-on-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface"
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+            <label htmlFor={`${uid}-tag`} className="sr-only">
+              Add tag
+            </label>
+            <input
+              id={`${uid}-tag`}
+              type="text"
+              maxLength={33}
+              autoComplete="off"
+              value={tagText}
+              placeholder="#tags"
+              disabled={draft.tags.length >= 15}
+              onChange={(e) => onTagChange(e.target.value)}
+              onBlur={finishTag}
+              onKeyDown={(e) => {
+                if (isImeSafeEnter(e) || (e.key === ',' && !isComposing(e))) {
+                  e.preventDefault();
+                  finishTag();
+                }
+              }}
+              className="min-h-11 w-28 rounded-full border border-outline-subtle bg-surface px-3 py-0.5 font-mono text-[16px] sm:text-[14px] text-on-surface placeholder:text-on-surface-muted focus:border-outline disabled:opacity-40"
+            />
+          </ControlRow>
+        </fieldset>
+      </section>
+
+      <section aria-label="Biometrics and hydration" className="flex flex-col gap-3 border-t border-outline-subtle pt-6">
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-5">
+          <Metric label="Recovery" tone={getRecoveryColorClass(recovery)}>
+            {recovery != null ? `${Math.round(recovery)}%` : '—'}
+          </Metric>
+          <Metric label="HRV" tone={hrv != null ? 'text-on-surface' : 'text-on-surface-muted'}>
+            {hrv != null ? `${Math.round(hrv)} ms` : '—'}
+          </Metric>
+          <Metric label="RHR" tone={rhr != null ? 'text-on-surface' : 'text-on-surface-muted'}>
+            {rhr != null ? `${Math.round(rhr)} bpm` : '—'}
+          </Metric>
+          <Metric label="Sleep" tone={sleep != null ? 'text-sleep-indigo' : 'text-on-surface-muted'}>
+            {formatMinutes(sleep)}
+          </Metric>
+          <Metric label="Strain" tone={strain != null ? 'text-on-surface' : 'text-on-surface-muted'}>
+            {strain != null ? strain.toFixed(1) : '—'}
+          </Metric>
+          {day.whoop && steps != null ? (
+            <Metric label="Steps">{`${Math.round(steps).toLocaleString()} steps`}</Metric>
+          ) : null}
+          {day.whoop && consistency != null ? (
+            <Metric label="Sleep consistency" tone="text-sleep-indigo">
+              {`${Math.round(consistency)}% consistency`}
+            </Metric>
+          ) : null}
+          {day.whoop && napMin != null && napMin > 0 ? (
+            <Metric label="Nap">{`+${Math.round(napMin)}m nap`}</Metric>
+          ) : null}
+        </dl>
+
+        {workoutChips.length > 0 ? (
+          <ul aria-label="Workouts this day" className="flex flex-wrap gap-1.5">
+            {workoutChips.map((chip) => (
+              <li
+                key={chip.key}
+                className="rounded-full border border-outline-subtle bg-surface-container-low px-2.5 py-1 font-mono text-[11px] tabular-nums text-on-surface-variant"
+              >
+                {chip.label}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+
+        {day.tasksCompletedCount > 0 || day.habitLoggedCount > 0 || day.focusMinutes > 0 ? (
+          <p
+            aria-label="Execution this day"
+            className="flex flex-wrap items-center gap-2 font-mono text-[12px] tabular-nums text-on-surface-variant"
+          >
+            {day.tasksCompletedCount > 0 ? (
+              <span>
+                {day.tasksCompletedCount} tasks done
+                {day.mitCompletedCount > 0 ? ` (${day.mitCompletedCount} MIT)` : ''}
+              </span>
+            ) : null}
+            {day.habitLoggedCount > 0 ? (
+              <span>
+                {day.habitCompletedCount}/{day.habitLoggedCount} protocol
+              </span>
+            ) : null}
+            {day.focusMinutes > 0 ? <span>{formatMinutes(day.focusMinutes)} focus</span> : null}
+          </p>
+        ) : null}
+
+        <WaterBottleCard dayDate={selectedDate} variant="inline" />
+      </section>
+
+      <section
+        aria-labelledby={`${uid}-bullets`}
+        className="flex flex-col gap-3 border-t border-outline-subtle pt-6"
+      >
+        <h3 id={`${uid}-bullets`} className="font-body text-xs font-medium text-on-surface-muted">
+          Quick notes
+        </h3>
+        <form onSubmit={onBulletSubmit} className="flex items-center gap-2">
+          <label htmlFor={`${uid}-bullet`} className="sr-only">
+            New quick note
+          </label>
+          <input
+            id={`${uid}-bullet`}
+            type="text"
+            maxLength={600}
+            autoComplete="off"
+            enterKeyHint="send"
+            value={bulletText}
+            placeholder={
+              selectedDate === todayDate
+                ? 'Quick note for today…'
+                : 'Quick note for ' + formatDateShort(selectedDate) + '…'
+            }
+            onChange={(e) => setBulletText(e.target.value)}
+            onKeyDown={(e) => {
+              if (isImeSafeEnter(e)) {
+                e.preventDefault();
+                addBullet();
+              }
+            }}
+            className={`${inputClass} min-w-0 flex-1`}
+          />
+          <button type="submit" className={`${quietButtonClass} min-h-11`} disabled={!bulletText.trim()}>
+            Add
+          </button>
+        </form>
+
+        {bullets.length > 0 ? (
+          <ul className="flex flex-col divide-y divide-outline-subtle">
+            {bullets.map((b) => {
+              const disabled = busy !== null || Boolean(b.pending);
+              return (
+                <li
+                  key={b.id}
+                  className="group flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2"
+                >
+                  <span aria-hidden="true" className="font-mono text-sm text-on-surface-muted">
+                    -
+                  </span>
+                  {editingId === b.id ? (
+                    <form
+                      className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        saveEdit(b);
+                      }}
+                    >
+                      <label htmlFor={`${uid}-edit-${b.id}`} className="sr-only">
+                        Edit quick note
+                      </label>
+                      <input
+                        id={`${uid}-edit-${b.id}`}
+                        type="text"
+                        autoFocus
+                        maxLength={600}
+                        value={editingText}
+                        onChange={(e) => setEditingText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (isImeSafeEnter(e)) {
+                            e.preventDefault();
+                            saveEdit(b);
+                          } else if (e.key === 'Escape') {
+                            setEditingId(null);
+                          }
+                        }}
+                        className={`${inputClass} min-w-0 flex-1`}
+                      />
+                      <button type="submit" className={quietButtonClass} disabled={busy !== null}>
+                        Save
+                      </button>
+                      <button type="button" className={textButtonClass} onClick={() => setEditingId(null)}>
+                        Cancel
+                      </button>
+                    </form>
+                  ) : (
+                    <>
+                      <div
+                        className={`min-w-0 flex-1 basis-40 break-words font-body text-sm leading-6 ${
+                          b.pending ? 'text-on-surface-variant' : 'text-on-surface'
+                        }`}
+                      >
+                        <InlineNoteText text={b.text} onSelectTag={onSelectTag} />
+                      </div>
+                      <time
+                        dateTime={b.created_at}
+                        className="ml-auto font-mono text-[11px] tabular-nums text-on-surface-muted"
+                      >
+                        {formatTime24(b.created_at, data.timezone)}
+                      </time>
+                      <button
+                        type="button"
+                        aria-label={`More actions for quick note: ${b.text}`}
+                        aria-expanded={openBulletMenuId === b.id}
+                        aria-controls={`${uid}-bullet-actions-${b.id}`}
+                        onClick={() =>
+                          setOpenBulletMenuId((current) => (current === b.id ? null : b.id))
+                        }
+                        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-on-surface-muted transition-colors duration-100 hover:bg-surface-container-high hover:text-on-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface"
+                      >
+                        <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                      <div
+                        id={`${uid}-bullet-actions-${b.id}`}
+                        className={`${
+                          openBulletMenuId === b.id ? 'flex' : 'hidden'
+                        } w-full flex-wrap items-center gap-1 group-hover:flex group-focus-within:flex`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenBulletMenuId(null);
+                            startEdit(b);
+                          }}
+                          disabled={disabled}
+                          aria-label={`Edit quick note: ${b.text}`}
+                          className={textButtonClass}
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenBulletMenuId(null);
+                            promoteBullet(b);
+                          }}
+                          disabled={disabled}
+                          aria-label={`Expand quick note into journal: ${b.text}`}
+                          className="inline-flex min-h-11 items-center rounded-full border border-outline-subtle px-2.5 font-body text-xs text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface disabled:opacity-40"
+                        >
+                          Expand
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenBulletMenuId(null);
+                            promoteBulletToTask(b);
+                          }}
+                          disabled={disabled || Boolean(sentTaskIds[b.id])}
+                          aria-label={
+                            sentTaskIds[b.id]
+                              ? `Sent to Tasks: ${b.text}`
+                              : `Send quick note to Tasks: ${b.text}`
+                          }
+                          className={textButtonClass}
+                        >
+                          {sentTaskIds[b.id] ? 'Sent to Tasks' : '→ Task'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenBulletMenuId(null);
+                            deleteBullet(b);
+                          }}
+                          disabled={disabled}
+                          aria-label={`Delete quick note: ${b.text}`}
+                          className={`${textButtonClass} hover:text-on-surface`}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
+
+        {undo ? (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-3 rounded-xl border border-outline-subtle bg-surface-container-low px-3 py-1.5 font-body text-[13px] text-on-surface-variant"
+          >
+            <span>
+              {undo.kind === 'promote' ? 'Moved to journal' : 'Note deleted'} ·{' '}
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => runUndo(undo)}
+                className="min-h-11 font-medium text-on-surface underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface disabled:opacity-50"
+              >
+                Undo
+              </button>
+            </span>
+            <button
+              type="button"
+              aria-label="Dismiss"
+              onClick={() => setUndo(null)}
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-on-surface-muted hover:text-on-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface"
+            >
+              <span aria-hidden="true">×</span>
+            </button>
+          </div>
+        ) : null}
       </section>
 
       <section aria-label="Study sessions for this day" className="border-t border-outline-subtle pt-6">
@@ -2746,7 +2752,7 @@ function RatingSelector({
               aria-pressed={active}
               aria-label={`${label} ${n} of 5`}
               onClick={() => onChange(active ? null : n)}
-              className={`h-8 w-8 rounded-full border font-mono text-[11px] tabular-nums transition-colors duration-100 ${
+              className={`min-h-11 min-w-11 rounded-full border font-mono text-[11px] tabular-nums transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface ${
                 active
                   ? 'border-primary bg-primary text-on-primary'
                   : 'border-outline-subtle bg-surface-container text-on-surface-variant hover:text-on-surface'

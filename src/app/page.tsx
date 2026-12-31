@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useId, useMemo, useState, type KeyboardEvent, type SubmitEvent } from 'react';
+import { useEffect, useId, useMemo, useState, type KeyboardEvent, type ReactNode, type SubmitEvent } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { HologramMount } from '@/components/HologramMount';
@@ -23,7 +23,7 @@ import {
 import type { DailyEntry, OSPayload, PersonalInsights, QuickNoteItem } from '@/types/os';
 
 const GRID_CLASS = 'grid grid-cols-1 lg:grid-cols-12 gap-6 items-start pt-2';
-const CARD_CLASS = 'rounded-2xl bg-surface/85 border border-outline-subtle p-6 flex flex-col gap-3.5';
+const CARD_CLASS = 'rounded-2xl bg-surface/85 border border-outline-subtle p-5 sm:p-6 flex flex-col gap-3.5';
 const TITLE_CLASS = 'font-body text-[16px] font-semibold text-on-surface';
 const MONO_CLASS = 'font-mono text-[12px] text-on-surface-muted tabular-nums';
 const HEADLINE_CLASS = 'font-headline text-[28px] leading-[34px] tabular-nums text-on-surface';
@@ -105,10 +105,13 @@ function shortTime(iso: string | null | undefined, timeZone: string): string | n
 }
 
 function handleImeSafeEnter(e: KeyboardEvent<HTMLInputElement>) {
-  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+  if (e.key !== 'Enter') return;
+  if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) {
     e.preventDefault();
-    e.currentTarget.form?.requestSubmit();
+    return;
   }
+  e.preventDefault();
+  e.currentTarget.form?.requestSubmit();
 }
 
 interface RecentBullet extends QuickNoteItem {
@@ -185,6 +188,25 @@ function SecondaryLine({ parts }: { parts: Array<string | null> }) {
   const visible = parts.filter((part): part is string => Boolean(part));
   if (visible.length === 0) return null;
   return <p className={MONO_CLASS}>{visible.join(' · ')}</p>;
+}
+
+function QuietDetails({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <details className="group">
+      <summary
+        className={`flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 font-body text-[12px] text-on-surface-muted marker:hidden ${FOCUS_CLASS}`}
+      >
+        <span>{label}</span>
+        <span
+          aria-hidden="true"
+          className="text-on-surface-muted transition-transform duration-100 group-open:rotate-180"
+        >
+          ▾
+        </span>
+      </summary>
+      <div className="flex flex-col gap-1.5 pb-0.5">{children}</div>
+    </details>
+  );
 }
 
 function SkeletonCard({ tall = false }: { tall?: boolean }) {
@@ -269,10 +291,10 @@ function WhoopStatus({ data }: { data: OSPayload }) {
       {!data.whoop.connected ? (
         <div className="flex flex-col gap-3 rounded-2xl border border-outline-subtle bg-surface-container-low/60 p-4">
           <p className="font-body text-[13px] leading-5 text-on-surface-variant">
-            Connect WHOOP in Settings to sync recovery, sleep, and strain
+            Connect WHOOP in settings to sync recovery, sleep, and strain
           </p>
           <Link href="/settings#whoop-sync" className={`${SECONDARY_PILL_CLASS} self-start`}>
-            Open Settings
+            Open settings
           </Link>
         </div>
       ) : null}
@@ -318,7 +340,7 @@ function RecoveryCard({ data, insights }: { data: OSPayload; insights: PersonalI
   return (
     <article className={CARD_CLASS}>
       <header className="flex min-h-6 flex-wrap items-center justify-between gap-2">
-        <h2 className={TITLE_CLASS}>WHOOP Recovery</h2>
+        <h2 className={TITLE_CLASS}>WHOOP recovery</h2>
         {showDate || calibrating ? (
           <div className="flex flex-wrap items-center gap-1.5">
             {showDate && primary ? (
@@ -390,13 +412,17 @@ function RecoveryCard({ data, insights }: { data: OSPayload; insights: PersonalI
         </dl>
       ) : null}
 
-      <SecondaryLine
-        parts={[
-          spo2 != null ? `SpO₂ ${spo2.toFixed(1)}%` : null,
-          skin != null ? `Skin ${skin.toFixed(1)}°C` : null,
-        ]}
-      />
-      {pacingCue ? <p className={MONO_CLASS}>{pacingCue}</p> : null}
+      {spo2 != null || skin != null || pacingCue ? (
+        <QuietDetails label="Vitals & context">
+          <SecondaryLine
+            parts={[
+              spo2 != null ? `SpO₂ ${spo2.toFixed(1)}%` : null,
+              skin != null ? `Skin ${skin.toFixed(1)}°C` : null,
+            ]}
+          />
+          {pacingCue ? <p className={MONO_CLASS}>{pacingCue}</p> : null}
+        </QuietDetails>
+      ) : null}
     </article>
   );
 }
@@ -426,20 +452,27 @@ function SleepCard({ data }: { data: OSPayload }) {
   const segments = stages.filter((stage) => stage.minutes > 0);
 
   const windowLabel = start && end ? `${start}–${end}` : start ? `From ${start}` : end ? `Until ${end}` : null;
+  const napLabel =
+    primary?.nap_total_min != null && primary.nap_total_min > 0
+      ? primary.nap_count != null && primary.nap_count > 0
+        ? `${primary.nap_count} nap · ${primary.nap_total_min}m`
+        : `+${primary.nap_total_min}m nap`
+      : null;
+  const sleepDetailParts = [
+    performance != null ? `Performance ${Math.round(performance)}%` : null,
+    sleepDebt != null ? `Debt ${formatMinutes(sleepDebt)}` : null,
+    consistency != null ? `Consistency ${Math.round(consistency)}%` : null,
+    needMin != null ? `Need ${formatMinutes(needMin)}` : null,
+    inBed != null ? `In bed ${formatMinutes(inBed)}` : null,
+    napLabel,
+    respiratory != null ? `${respiratory.toFixed(1)} rpm` : null,
+  ];
+  const hasSleepDetails = sleepDetailParts.some((part) => Boolean(part));
 
   return (
     <article className={CARD_CLASS}>
       <header className="flex min-h-6 items-center justify-between gap-2">
         <h2 className={TITLE_CLASS}>Sleep</h2>
-        {performance != null ? (
-          <span
-            title="Sleep performance"
-            className="inline-flex items-center rounded-full border border-outline-subtle bg-surface-container-low px-2 py-0.5 font-mono text-[11px] leading-4 text-sleep-indigo tabular-nums"
-          >
-            <span className="sr-only">Sleep performance </span>
-            {Math.round(performance)}% perf
-          </span>
-        ) : null}
       </header>
 
       <p className="flex flex-wrap items-baseline gap-x-2.5">
@@ -476,20 +509,15 @@ function SleepCard({ data }: { data: OSPayload }) {
 
       <SecondaryLine
         parts={[
-          efficiency != null ? `${Math.round(efficiency)}% eff` : null,
-          consistency != null ? `Consistency ${Math.round(consistency)}%` : null,
-          needMin != null ? `Need ${formatMinutes(needMin)}` : null,
-          inBed != null ? `In bed ${formatMinutes(inBed)}` : null,
-          respiratory != null ? `${respiratory.toFixed(1)} rpm` : null,
-          sleepDebt != null && sleepDebt > 0 ? `Debt ${formatMinutes(sleepDebt)}` : null,
-          primary?.nap_total_min != null && primary.nap_total_min > 0
-            ? primary.nap_count != null && primary.nap_count > 0
-              ? `${primary.nap_count} nap · ${primary.nap_total_min}m`
-              : `+${primary.nap_total_min}m nap`
-            : null,
           windowLabel,
+          efficiency != null ? `${Math.round(efficiency)}% eff` : null,
         ]}
       />
+      {hasSleepDetails ? (
+        <QuietDetails label="Sleep details">
+          <SecondaryLine parts={sleepDetailParts} />
+        </QuietDetails>
+      ) : null}
     </article>
   );
 }
@@ -515,7 +543,7 @@ function StrainCard({ data }: { data: OSPayload }) {
   return (
     <article className={CARD_CLASS}>
       <header className="flex min-h-6 items-center justify-between gap-2">
-        <h2 className={TITLE_CLASS}>Day Strain</h2>
+        <h2 className={TITLE_CLASS}>Day strain</h2>
         {showInProgress ? <span className={CHIP_CLASS}>In progress</span> : null}
       </header>
 
@@ -621,7 +649,7 @@ function QuickJournalCard({ data }: { data: OSPayload }) {
   return (
     <article className={CARD_CLASS}>
       <header className="flex min-h-6 items-center justify-between gap-2">
-        <h2 className={TITLE_CLASS}>Quick Journal</h2>
+        <h2 className={TITLE_CLASS}>Quick journal</h2>
         <Link
           href="/journal"
           className={`-my-2 inline-flex min-h-10 items-center rounded-full px-2 text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
@@ -690,7 +718,7 @@ function QuickJournalCard({ data }: { data: OSPayload }) {
                   disabled={Boolean(b.pending)}
                   aria-label={`Delete quick note: ${b.text}`}
                   onClick={() => handleDelete(b)}
-                  className={`inline-flex h-11 w-9 shrink-0 items-center justify-center self-center rounded-full font-body text-[16px] text-on-surface-muted transition-colors duration-100 hover:bg-surface-container-high hover:text-on-surface disabled:cursor-not-allowed disabled:opacity-40 ${FOCUS_CLASS}`}
+                  className={`inline-flex h-11 w-11 shrink-0 items-center justify-center self-center rounded-full font-body text-[16px] text-on-surface-muted opacity-60 transition-opacity duration-100 hover:bg-surface-container-high hover:text-on-surface hover:opacity-100 focus-visible:opacity-100 disabled:cursor-not-allowed disabled:opacity-40 ${FOCUS_CLASS}`}
                 >
                   <span aria-hidden="true">×</span>
                 </button>

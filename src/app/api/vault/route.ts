@@ -44,12 +44,20 @@ const PatchVaultSchema = z.discriminatedUnion('action', [
     notes: z.string().max(4000).nullable().optional(),
     goal_id: UuidString.nullable().optional(),
     sort_order: z.number().int().optional(),
+    takeaway: z.string().max(1000).nullable().optional(),
   }),
   z.object({
     action: z.literal('status'),
     id: UuidString,
     status: VaultStatusSchema,
     day_date: DateString,
+  }),
+  z.object({
+    action: z.literal('review'),
+    id: UuidString,
+    review_action: z.enum(['schedule', 'keep', 'later', 'dismiss']),
+    day_date: DateString,
+    takeaway: z.string().max(1000).nullable().optional(),
   }),
 ]);
 
@@ -180,6 +188,29 @@ export async function PATCH(request: Request) {
     }
 
     metric('vault.updated', 1, { outcome: 'success' });
+    return NextResponse.json({ item: data });
+  }
+
+  if (payload.action === 'review') {
+    const { data, error } = await supabase.rpc('advance_vault_review', {
+      p_id: payload.id,
+      p_action: payload.review_action,
+      p_day_date: payload.day_date,
+      p_takeaway:
+        payload.takeaway !== undefined
+          ? (payload.takeaway ?? '')
+          : (null as unknown as string),
+    });
+
+    if (error || !data) {
+      metric('vault.reviewed', 1, { outcome: 'error' });
+      return NextResponse.json(
+        { error: error?.message || 'Could not advance vault review' },
+        { status: statusForDbError(error?.code) },
+      );
+    }
+
+    metric('vault.reviewed', 1, { outcome: 'success' });
     return NextResponse.json({ item: data });
   }
 

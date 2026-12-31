@@ -2,7 +2,15 @@
 
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
 import { AppShell } from '@/components/AppShell';
 import { useOS } from '@/components/OSProvider';
 import { DailyProtocolPanel } from '@/components/today/DailyProtocolPanel';
@@ -11,7 +19,7 @@ import { HorizonsPanel } from '@/components/today/HorizonsPanel';
 import { ScratchpadPanel } from '@/components/today/ScratchpadPanel';
 import { TodayTasksPanel } from '@/components/today/TodayTasksPanel';
 import { VaultPanel } from '@/components/today/VaultPanel';
-import { computeExperimentReport } from '@/lib/analytics/insights';
+import { computeExperimentReport, shiftDayDate } from '@/lib/analytics/insights';
 import {
   formatDateLong,
   formatMinutes,
@@ -20,17 +28,20 @@ import {
   getRecoveryColorClass,
   getTimeOfDayNow,
 } from '@/lib/format';
-import type { Experiment, ExperimentReport, OSPayload, TimeOfDay } from '@/types/os';
+import type { Commitment, Experiment, ExperimentReport, OSPayload, TimeOfDay, VaultItem } from '@/types/os';
 
 const GRID_CLASS = 'mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start';
-const CARD_CLASS = 'rounded-2xl bg-surface/85 border border-outline-subtle p-6 flex flex-col gap-3.5';
+const CARD_CLASS =
+  'rounded-2xl bg-surface/85 border border-outline-subtle p-5 sm:p-6 flex flex-col gap-3.5';
 const TITLE_CLASS = 'font-body text-[16px] font-semibold text-on-surface';
 const FOCUS_CLASS =
   'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
 const PRIMARY_PILL_CLASS = `inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-full bg-primary px-4 text-[14px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`;
 const SECONDARY_PILL_CLASS = `inline-flex min-h-11 items-center justify-center gap-2 rounded-full border border-outline-subtle bg-surface-container-low px-4 text-[13px] font-medium text-on-surface transition-colors duration-100 hover:border-outline hover:bg-surface-container-high disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`;
+const QUIET_PILL_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full px-3 font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:opacity-50 ${FOCUS_CLASS}`;
 const VIEW_TOGGLE_WRAP =
   'inline-flex rounded-full border border-outline-subtle bg-surface-container-low p-0.5';
+const INPUT_CLASS = `min-h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline sm:text-[14px] ${FOCUS_CLASS}`;
 
 const TIME_OF_DAY_LABELS: Record<TimeOfDay, string> = {
   morning: 'Morning',
@@ -62,10 +73,71 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return Boolean(target.closest('input, textarea, select, [contenteditable="true"]'));
 }
 
+function isImeComposing(event: ReactKeyboardEvent<HTMLInputElement>): boolean {
+  return event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+}
+
+function dayDelta(fromDate: string, toDate: string): number {
+  const fromMs = Date.parse(`${fromDate}T12:00:00Z`);
+  const toMs = Date.parse(`${toDate}T12:00:00Z`);
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) return 0;
+  return Math.round((toMs - fromMs) / 86_400_000);
+}
+
 function viewToggleClass(active: boolean): string {
   return `inline-flex min-h-11 items-center gap-1.5 rounded-full px-3.5 font-body text-[13px] transition-colors duration-100 ${FOCUS_CLASS} ${
     active ? 'bg-surface-container-high text-on-surface' : 'text-on-surface-muted hover:text-on-surface'
   }`;
+}
+
+function reviewStageLabel(stage: number): string {
+  if (stage <= 1) return '+1d';
+  if (stage === 2) return '+7d';
+  if (stage === 3) return '+21d';
+  return '+60d';
+}
+
+function dueCommitments(data: OSPayload): Commitment[] {
+  const horizon = shiftDayDate(data.todayDate, 7);
+  return (data.commitments ?? [])
+    .filter((commitment) => commitment.status === 'active' && commitment.next_due_date <= horizon)
+    .slice()
+    .sort((a, b) => (a.next_due_date < b.next_due_date ? -1 : a.next_due_date > b.next_due_date ? 1 : 0));
+}
+
+function dueDecisions(data: OSPayload) {
+  return (data.decisions ?? []).filter(
+    (decision) =>
+      decision.status === 'open' &&
+      decision.review_date != null &&
+      decision.review_date <= data.todayDate,
+  );
+}
+
+function commitmentDueCopy(commitments: Commitment[], todayDate: string): string {
+  if (commitments.length === 1) {
+    const delta = dayDelta(todayDate, commitments[0].next_due_date);
+    if (delta < 0) return '1 commitment overdue';
+    if (delta === 0) return '1 commitment due today';
+    return `1 commitment in ${delta}d`;
+  }
+  return `${commitments.length} commitments due`;
+}
+
+function decisionDueCopy(count: number): string {
+  return count === 1 ? '1 decision ready for review' : `${count} decisions ready for review`;
+}
+
+function dueVaultReviews(items: VaultItem[], todayDate: string): VaultItem[] {
+  return items
+    .filter((item) => item.next_review_date != null && item.next_review_date <= todayDate)
+    .slice()
+    .sort((a, b) => {
+      const aDate = a.next_review_date ?? '';
+      const bDate = b.next_review_date ?? '';
+      if (aDate !== bDate) return aDate < bDate ? -1 : 1;
+      return a.title.localeCompare(b.title);
+    });
 }
 
 function SkeletonCard({ tall = false }: { tall?: boolean }) {
@@ -103,7 +175,7 @@ function TodaySkeleton() {
 }
 
 function experimentPillClass(active: boolean): string {
-  return `inline-flex min-h-9 items-center justify-center rounded-full border px-3 font-body text-[12px] transition-colors duration-100 ${FOCUS_CLASS} ${
+  return `inline-flex min-h-11 items-center justify-center rounded-full border px-3 font-body text-[12px] transition-colors duration-100 ${FOCUS_CLASS} ${
     active
       ? 'border-outline bg-surface-container-high text-on-surface'
       : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
@@ -174,7 +246,7 @@ function ActiveExperimentStrip({ data }: { data: OSPayload }) {
               </button>
               <Link
                 href="/charts?view=lab"
-                className={`inline-flex min-h-9 items-center font-body text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+                className={`inline-flex min-h-11 items-center font-body text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
               >
                 Lab →
               </Link>
@@ -187,6 +259,169 @@ function ActiveExperimentStrip({ data }: { data: OSPayload }) {
           {error}
         </p>
       ) : null}
+    </section>
+  );
+}
+
+function QuietDueStrip({ data }: { data: OSPayload }) {
+  const commitments = dueCommitments(data);
+  const decisions = dueDecisions(data);
+  if (commitments.length === 0 && decisions.length === 0) return null;
+
+  return (
+    <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 font-body text-[13px] text-on-surface-muted">
+      <span>Due</span>
+      {commitments.length > 0 ? (
+        <>
+          <span aria-hidden="true">·</span>
+          <Link
+            href="/settings#commitments"
+            className={`text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+          >
+            {commitmentDueCopy(commitments, data.todayDate)}
+          </Link>
+        </>
+      ) : null}
+      {decisions.length > 0 ? (
+        <>
+          <span aria-hidden="true">·</span>
+          <Link
+            href="/journal?view=decisions"
+            className={`text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+          >
+            {decisionDueCopy(decisions.length)}
+          </Link>
+        </>
+      ) : null}
+    </p>
+  );
+}
+
+function SpacedReviewQueue({ data }: { data: OSPayload }) {
+  const { advanceVaultReview } = useOS();
+  const dueReviews = useMemo(
+    () => dueVaultReviews(data.vaultItems ?? [], data.todayDate),
+    [data.todayDate, data.vaultItems],
+  );
+  const item = dueReviews[0] ?? null;
+  const [editing, setEditing] = useState(false);
+  const [takeawayDraft, setTakeawayDraft] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [activeReviewId, setActiveReviewId] = useState<string | null>(null);
+
+  if (item && activeReviewId !== item.id) {
+    setActiveReviewId(item.id);
+    setEditing(false);
+    setTakeawayDraft(item.takeaway ?? item.notes ?? '');
+    setError(null);
+  }
+  if (!item && activeReviewId != null) {
+    setActiveReviewId(null);
+  }
+
+  if (!item) return null;
+
+  const savedCopy = item.takeaway?.trim() || item.notes?.trim() || null;
+
+  async function runReview(action: 'keep' | 'later' | 'dismiss') {
+    if (!item) return;
+    setBusy(true);
+    setError(null);
+    const takeaway = action === 'keep' && editing ? takeawayDraft : undefined;
+    const result = await advanceVaultReview(item.id, action, data.todayDate, takeaway);
+    setBusy(false);
+    if (!result.ok) {
+      setError(result.error || 'Could not update this review.');
+      return;
+    }
+    setEditing(false);
+  }
+
+  function onTakeawayKey(event: ReactKeyboardEvent<HTMLInputElement>) {
+    if (event.key === 'Enter' && !isImeComposing(event)) {
+      event.preventDefault();
+      void runReview('keep');
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setEditing(false);
+      setTakeawayDraft(item.takeaway ?? item.notes ?? '');
+    }
+  }
+
+  return (
+    <section
+      aria-label="Spaced review"
+      className="rounded-2xl border border-outline-subtle bg-surface/85 p-5 sm:p-6"
+    >
+      <div className="flex items-baseline justify-between gap-3">
+        <h2 className="font-headline text-[20px] leading-6 text-on-surface">
+          Spaced review · {dueReviews.length} due
+        </h2>
+        <span className="rounded-full border border-outline-subtle px-2 py-0.5 font-mono text-[11px] tabular-nums text-on-surface-muted">
+          {reviewStageLabel(item.review_stage)}
+        </span>
+      </div>
+      <p className="mt-3 font-body text-[15px] text-on-surface">{item.title}</p>
+      {editing ? (
+        <input
+          value={takeawayDraft}
+          onChange={(event) => setTakeawayDraft(event.target.value)}
+          onKeyDown={onTakeawayKey}
+          aria-label={`Edit takeaway for ${item.title}`}
+          maxLength={1000}
+          autoFocus
+          className={`${INPUT_CLASS} mt-2`}
+        />
+      ) : savedCopy ? (
+        <p className="mt-1.5 font-body text-[13px] text-on-surface-variant">{savedCopy}</p>
+      ) : (
+        <p className="mt-1.5 font-body text-[13px] text-on-surface-muted">No takeaway saved yet.</p>
+      )}
+      {error ? (
+        <p role="alert" className="mt-2 font-body text-[13px] text-on-surface-variant">
+          {error}
+        </p>
+      ) : null}
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className={PRIMARY_PILL_CLASS}
+          disabled={busy}
+          onClick={() => void runReview('keep')}
+        >
+          Keep
+        </button>
+        <button
+          type="button"
+          className={SECONDARY_PILL_CLASS}
+          disabled={busy}
+          onClick={() => void runReview('later')}
+        >
+          Later (+3d)
+        </button>
+        <button
+          type="button"
+          className={SECONDARY_PILL_CLASS}
+          disabled={busy}
+          aria-pressed={editing}
+          onClick={() => {
+            setEditing((open) => !open);
+            setTakeawayDraft(item.takeaway ?? item.notes ?? '');
+          }}
+        >
+          Edit
+        </button>
+        <button
+          type="button"
+          className={QUIET_PILL_CLASS}
+          disabled={busy}
+          onClick={() => void runReview('dismiss')}
+        >
+          Dismiss
+        </button>
+      </div>
     </section>
   );
 }
@@ -217,7 +452,7 @@ function EveningShutdownStrip({ data }: { data: OSPayload }) {
   const showWeeklyReview = isoDow === 7 || isoDow === 1;
 
   return (
-    <section className="rounded-2xl border border-outline-subtle bg-surface/85 p-4 sm:p-5">
+    <section className="rounded-2xl border border-outline-subtle bg-surface/85 p-5 sm:p-6">
       <h2 className="font-headline text-[20px] leading-6 text-on-surface">Evening shutdown</h2>
       <dl className="mt-3 grid grid-cols-3 gap-3">
         <div>
@@ -242,14 +477,14 @@ function EveningShutdownStrip({ data }: { data: OSPayload }) {
           href={`/journal?date=${todayDate}`}
           className={`inline-flex min-h-11 items-center font-body text-[14px] text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
         >
-          Open Evening Review →
+          Open evening review →
         </Link>
         {showWeeklyReview ? (
           <Link
             href="/journal?view=review"
             className={`inline-flex min-h-11 items-center font-body text-[14px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
           >
-            Weekly Review →
+            Weekly review →
           </Link>
         ) : null}
       </div>
@@ -267,32 +502,6 @@ function TodayWorkbench({ data, view }: { data: OSPayload; view: TodayView }) {
   const focusRunning = activeFocus != null;
   const pendingInboxFocus = useRef(false);
   const openVaultCount = data.vaultItems.filter((item) => item.status !== 'done').length;
-
-  const header = useMemo(
-    () => (
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-subtle pb-4">
-        <div className="flex min-w-0 flex-col gap-1">
-          <div className="flex flex-wrap items-baseline gap-3">
-            <h1 className="font-headline text-[28px] leading-[34px] text-on-surface">Today</h1>
-            <span className="font-body text-sm text-on-surface-variant">
-              {formatDateLong(todayDate)}
-            </span>
-          </div>
-          <p className="font-body text-[13px] text-on-surface-muted">{timeOfDay}</p>
-        </div>
-        {recovery != null ? (
-          <span className="inline-flex items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1 font-mono text-[12px] tabular-nums">
-            <span
-              aria-hidden="true"
-              className={`inline-block h-2 w-2 rounded-full ${getRecoveryBgClass(recovery)}`}
-            />
-            <span className={getRecoveryColorClass(recovery)}>{Math.round(recovery)}% recovery</span>
-          </span>
-        ) : null}
-      </header>
-    ),
-    [recovery, timeOfDay, todayDate],
-  );
 
   const replaceView = useCallback(
     (next: TodayView) => {
@@ -355,33 +564,53 @@ function TodayWorkbench({ data, view }: { data: OSPayload; view: TodayView }) {
 
   return (
     <>
-      {header}
-      <ActiveExperimentStrip data={data} />
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-        <div className={VIEW_TOGGLE_WRAP} role="group" aria-label="Today view">
-          <button
-            type="button"
-            aria-pressed={view === 'day'}
-            className={viewToggleClass(view === 'day')}
-            onClick={() => replaceView('day')}
-          >
-            Day
-          </button>
-          <button
-            type="button"
-            aria-pressed={view === 'vault'}
-            className={viewToggleClass(view === 'vault')}
-            onClick={() => replaceView('vault')}
-          >
-            Vault
-            {openVaultCount > 0 ? (
-              <span className="font-mono text-[11px] tabular-nums text-on-surface-muted">
-                {openVaultCount}
-              </span>
-            ) : null}
-          </button>
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-subtle pb-4">
+        <div className="flex min-w-0 flex-col gap-1">
+          <div className="flex flex-wrap items-baseline gap-3">
+            <h1 className="font-headline text-[28px] leading-[34px] text-on-surface">Today</h1>
+            <span className="font-body text-sm text-on-surface-variant">
+              {formatDateLong(todayDate)}
+            </span>
+          </div>
+          <p className="font-body text-[13px] text-on-surface-muted">{timeOfDay}</p>
         </div>
-      </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className={VIEW_TOGGLE_WRAP} role="group" aria-label="Today view">
+            <button
+              type="button"
+              aria-pressed={view === 'day'}
+              className={viewToggleClass(view === 'day')}
+              onClick={() => replaceView('day')}
+            >
+              Day
+            </button>
+            <button
+              type="button"
+              aria-pressed={view === 'vault'}
+              className={viewToggleClass(view === 'vault')}
+              onClick={() => replaceView('vault')}
+            >
+              Vault
+              {openVaultCount > 0 ? (
+                <span className="font-mono text-[11px] tabular-nums text-on-surface-muted">
+                  {openVaultCount}
+                </span>
+              ) : null}
+            </button>
+          </div>
+          {recovery != null ? (
+            <span className="inline-flex items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1 font-mono text-[12px] tabular-nums">
+              <span
+                aria-hidden="true"
+                className={`inline-block h-2 w-2 rounded-full ${getRecoveryBgClass(recovery)}`}
+              />
+              <span className={getRecoveryColorClass(recovery)}>{Math.round(recovery)}% recovery</span>
+            </span>
+          ) : null}
+        </div>
+      </header>
+      <QuietDueStrip data={data} />
+      <ActiveExperimentStrip data={data} />
       <div
         id="today-focus-bar"
         className={`mt-4 ${focusRunning ? 'lg:sticky lg:top-[76px] z-20' : ''}`}
@@ -389,7 +618,8 @@ function TodayWorkbench({ data, view }: { data: OSPayload; view: TodayView }) {
         <FocusBar />
       </div>
       {view === 'vault' ? (
-        <div className="mt-6">
+        <div className="mt-6 flex flex-col gap-6">
+          <SpacedReviewQueue data={data} />
           <VaultPanel />
         </div>
       ) : (
@@ -399,6 +629,7 @@ function TodayWorkbench({ data, view }: { data: OSPayload; view: TodayView }) {
           </div>
           <div className="flex min-w-0 flex-col gap-6 lg:col-span-5">
             <DailyProtocolPanel />
+            <SpacedReviewQueue data={data} />
             <HorizonsPanel />
             <ScratchpadPanel />
             {showEvening ? <EveningShutdownStrip data={data} /> : null}

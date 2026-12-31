@@ -9,7 +9,11 @@ export type OSSearchKind =
   | 'workout'
   | 'review'
   | 'horizon'
-  | 'habit';
+  | 'habit'
+  | 'experiment'
+  | 'decision'
+  | 'commitment'
+  | 'benchmark';
 
 export interface OSSearchResult {
   id: string;
@@ -330,6 +334,86 @@ function collectDocs(data: OSPayload): SearchDoc[] {
       badge: 'Habit',
       date: habit.created_at,
       body: [habit.name, habit.cadence, habit.time_of_day ?? ''].join('\n'),
+      tags: [],
+    });
+  }
+
+  for (const experiment of data.experiments ?? []) {
+    docs.push({
+      id: `experiment:${experiment.id}`,
+      kind: 'experiment',
+      title: experiment.title,
+      subtitle: [experiment.status, experiment.start_date, experiment.hypothesis]
+        .filter(Boolean)
+        .join(' · '),
+      href: '/charts?view=lab',
+      badge: 'Lab',
+      date: experiment.start_date,
+      body: [
+        experiment.title,
+        experiment.protocol ?? '',
+        experiment.hypothesis ?? '',
+        experiment.conclusion ?? '',
+        experiment.status,
+      ].join('\n'),
+      tags: [],
+    });
+  }
+
+  for (const decision of data.decisions ?? []) {
+    docs.push({
+      id: `decision:${decision.id}`,
+      kind: 'decision',
+      title: decision.title,
+      subtitle: [decision.decided_date, decision.choice, decision.status].filter(Boolean).join(' · '),
+      href: '/journal?view=decisions',
+      badge: decision.status === 'reviewed' ? 'Reviewed' : 'Decision',
+      date: decision.decided_date,
+      body: [
+        decision.title,
+        decision.choice,
+        decision.context ?? '',
+        decision.expected_outcome ?? '',
+        decision.actual_outcome ?? '',
+      ].join('\n'),
+      tags: [],
+    });
+  }
+
+  for (const commitment of data.commitments ?? []) {
+    if (commitment.status === 'canceled') continue;
+    docs.push({
+      id: `commitment:${commitment.id}`,
+      kind: 'commitment',
+      title: commitment.name,
+      subtitle: [commitment.category, commitment.cadence, commitment.next_due_date]
+        .filter(Boolean)
+        .join(' · '),
+      href: '/settings#commitments',
+      badge: 'Commitment',
+      date: commitment.next_due_date,
+      body: [
+        commitment.name,
+        commitment.category,
+        commitment.cadence,
+        commitment.notes ?? '',
+      ].join('\n'),
+      tags: [],
+    });
+  }
+
+  for (const benchmark of data.benchmarks ?? []) {
+    docs.push({
+      id: `benchmark:${benchmark.id}`,
+      kind: 'benchmark',
+      title: benchmark.name,
+      subtitle: [`${benchmark.metric_value} ${benchmark.unit}`, benchmark.day_date, benchmark.notes]
+        .filter(Boolean)
+        .join(' · '),
+      href: '/workout',
+      badge: 'Benchmark',
+      date: benchmark.day_date,
+      body: [benchmark.name, benchmark.notes ?? '', benchmark.unit].join('\n'),
       tags: [],
     });
   }

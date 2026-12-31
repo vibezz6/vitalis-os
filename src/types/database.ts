@@ -14,6 +14,123 @@ export type Database = {
   }
   public: {
     Tables: {
+      benchmarks: {
+        Row: {
+          created_at: string
+          day_date: string
+          higher_is_better: boolean
+          id: string
+          metric_value: number
+          name: string
+          notes: string | null
+          unit: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          day_date: string
+          higher_is_better?: boolean
+          id?: string
+          metric_value: number
+          name: string
+          notes?: string | null
+          unit?: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          day_date?: string
+          higher_is_better?: boolean
+          id?: string
+          metric_value?: number
+          name?: string
+          notes?: string | null
+          unit?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      body_metrics: {
+        Row: {
+          body_fat_pct: number | null
+          created_at: string
+          day_date: string
+          id: string
+          notes: string | null
+          source: string
+          updated_at: string
+          user_id: string
+          weight_lb: number | null
+        }
+        ComputedFields: never
+        Insert: {
+          body_fat_pct?: number | null
+          created_at?: string
+          day_date: string
+          id?: string
+          notes?: string | null
+          source?: string
+          updated_at?: string
+          user_id: string
+          weight_lb?: number | null
+        }
+        Update: {
+          body_fat_pct?: number | null
+          created_at?: string
+          day_date?: string
+          id?: string
+          notes?: string | null
+          source?: string
+          updated_at?: string
+          user_id?: string
+          weight_lb?: number | null
+        }
+        Relationships: []
+      }
+      commitments: {
+        Row: {
+          amount_cents: number
+          cadence: string
+          category: string
+          created_at: string
+          id: string
+          name: string
+          next_due_date: string
+          notes: string | null
+          status: string
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          amount_cents: number
+          cadence?: string
+          category?: string
+          created_at?: string
+          id?: string
+          name: string
+          next_due_date: string
+          notes?: string | null
+          status?: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          amount_cents?: number
+          cadence?: string
+          category?: string
+          created_at?: string
+          id?: string
+          name?: string
+          next_due_date?: string
+          notes?: string | null
+          status?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       custom_exercises: {
         Row: {
           created_at: string
@@ -108,6 +225,72 @@ export type Database = {
           user_id?: string
         }
         Relationships: []
+      }
+      decisions: {
+        Row: {
+          actual_outcome: string | null
+          choice: string
+          confidence: number
+          context: string | null
+          created_at: string
+          decided_date: string
+          expected_outcome: string | null
+          goal_id: string | null
+          id: string
+          outcome_score: number | null
+          review_date: string | null
+          reviewed_at: string | null
+          status: string
+          title: string
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          actual_outcome?: string | null
+          choice: string
+          confidence?: number
+          context?: string | null
+          created_at?: string
+          decided_date: string
+          expected_outcome?: string | null
+          goal_id?: string | null
+          id?: string
+          outcome_score?: number | null
+          review_date?: string | null
+          reviewed_at?: string | null
+          status?: string
+          title: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          actual_outcome?: string | null
+          choice?: string
+          confidence?: number
+          context?: string | null
+          created_at?: string
+          decided_date?: string
+          expected_outcome?: string | null
+          goal_id?: string | null
+          id?: string
+          outcome_score?: number | null
+          review_date?: string | null
+          reviewed_at?: string | null
+          status?: string
+          title?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "decisions_goal_same_user"
+            columns: ["goal_id", "user_id"]
+            isOneToOne: false
+            referencedRelation: "goals"
+            referencedColumns: ["id", "user_id"]
+          },
+        ]
       }
       experiment_days: {
         Row: {
@@ -738,10 +921,13 @@ export type Database = {
           goal_id: string | null
           id: string
           kind: string
+          next_review_date: string | null
           notes: string | null
+          review_stage: number
           sort_order: number
           started_at: string | null
           status: string
+          takeaway: string | null
           title: string
           updated_at: string
           url: string | null
@@ -755,10 +941,13 @@ export type Database = {
           goal_id?: string | null
           id?: string
           kind?: string
+          next_review_date?: string | null
           notes?: string | null
+          review_stage?: number
           sort_order?: number
           started_at?: string | null
           status?: string
+          takeaway?: string | null
           title: string
           updated_at?: string
           url?: string | null
@@ -771,10 +960,13 @@ export type Database = {
           goal_id?: string | null
           id?: string
           kind?: string
+          next_review_date?: string | null
           notes?: string | null
+          review_stage?: number
           sort_order?: number
           started_at?: string | null
           status?: string
+          takeaway?: string | null
           title?: string
           updated_at?: string
           url?: string | null
@@ -1279,6 +1471,39 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      advance_vault_review: {
+        Args: {
+          p_action: string
+          p_day_date: string
+          p_id: string
+          p_takeaway?: string
+        }
+        Returns: {
+          completed_at: string | null
+          completed_day_date: string | null
+          created_at: string
+          goal_id: string | null
+          id: string
+          kind: string
+          next_review_date: string | null
+          notes: string | null
+          review_stage: number
+          sort_order: number
+          started_at: string | null
+          status: string
+          takeaway: string | null
+          title: string
+          updated_at: string
+          url: string | null
+          user_id: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "vault_items"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
       append_quick_note: {
         Args: {
           p_bullet_id: string
@@ -1608,10 +1833,13 @@ export type Database = {
           goal_id: string | null
           id: string
           kind: string
+          next_review_date: string | null
           notes: string | null
+          review_stage: number
           sort_order: number
           started_at: string | null
           status: string
+          takeaway: string | null
           title: string
           updated_at: string
           url: string | null
@@ -1670,6 +1898,32 @@ export type Database = {
         SetofOptions: {
           from: "*"
           to: "daily_entries"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      upsert_body_metric: {
+        Args: {
+          p_body_fat_pct?: number
+          p_day_date: string
+          p_notes?: string
+          p_source?: string
+          p_weight_lb: number
+        }
+        Returns: {
+          body_fat_pct: number | null
+          created_at: string
+          day_date: string
+          id: string
+          notes: string | null
+          source: string
+          updated_at: string
+          user_id: string
+          weight_lb: number | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "body_metrics"
           isOneToOne: true
           isSetofReturn: false
         }

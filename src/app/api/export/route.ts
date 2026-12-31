@@ -39,6 +39,10 @@ export async function GET(request: Request) {
     weeklyReviews,
     experiments,
     experimentDays,
+    commitments,
+    decisions,
+    bodyMetrics,
+    benchmarks,
   ] = await Promise.all([
     supabase.from('profiles').select('*').eq('id', user.id).maybeSingle(),
     supabase
@@ -129,6 +133,26 @@ export async function GET(request: Request) {
       .select('*')
       .eq('user_id', user.id)
       .order('day_date', { ascending: false }),
+    supabase
+      .from('commitments')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('next_due_date', { ascending: true }),
+    supabase
+      .from('decisions')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('decided_date', { ascending: false }),
+    supabase
+      .from('body_metrics')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('day_date', { ascending: false }),
+    supabase
+      .from('benchmarks')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('day_date', { ascending: false }),
   ]);
 
   const queryError =
@@ -152,7 +176,11 @@ export async function GET(request: Request) {
     vaultItems.error ||
     weeklyReviews.error ||
     experiments.error ||
-    experimentDays.error;
+    experimentDays.error ||
+    commitments.error ||
+    decisions.error ||
+    bodyMetrics.error ||
+    benchmarks.error;
   if (queryError) {
     return NextResponse.json({ error: queryError.message }, { status: 500 });
   }
@@ -321,6 +349,10 @@ export async function GET(request: Request) {
     weeklyReviews: weeklyReviews.data ?? [],
     experiments: experiments.data ?? [],
     experimentDays: experimentDays.data ?? [],
+    commitments: commitments.data ?? [],
+    decisions: decisions.data ?? [],
+    bodyMetrics: bodyMetrics.data ?? [],
+    benchmarks: benchmarks.data ?? [],
   };
 
   return new NextResponse(JSON.stringify(exportPayload, null, 2), {

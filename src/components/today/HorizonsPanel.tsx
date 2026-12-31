@@ -46,7 +46,7 @@ function compoundingCopy(exec: HorizonExecutionSummary | undefined): string {
   if (!exec) return 'No linked focus or tasks yet';
   const parts: string[] = [];
   if (exec.focusMinutes > 0) parts.push(`${formatMinutes(exec.focusMinutes)} focus`);
-  if (exec.tasksDone > 0) parts.push(`${exec.tasksDone} tasks done`);
+  if (exec.tasksDone > 0) parts.push(`${exec.tasksDone} done`);
   if (exec.tasksOpen > 0) parts.push(`${exec.tasksOpen} open`);
   return parts.length > 0 ? parts.join(' · ') : 'No linked focus or tasks yet';
 }
@@ -239,6 +239,7 @@ export function HorizonsPanel() {
   const [editDate, setEditDate] = useState('');
   const [editingMilestoneId, setEditingMilestoneId] = useState<string | null>(null);
   const [editMilestoneTitle, setEditMilestoneTitle] = useState('');
+  const [expandedGoalId, setExpandedGoalId] = useState<string | null>(null);
 
   const activeGoals = useMemo(
     () => (data?.goals ?? []).filter((goal) => goal.status === 'active'),
@@ -309,6 +310,7 @@ export function HorizonsPanel() {
   }
 
   function beginGoalEdit(goal: Goal) {
+    setExpandedGoalId(goal.id);
     setEditingGoalId(goal.id);
     setEditTitle(goal.title);
     setEditTarget(goal.target_value != null ? String(goal.target_value) : '');
@@ -398,6 +400,12 @@ export function HorizonsPanel() {
     }
   }
 
+  function toggleExpanded(goalId: string) {
+    setExpandedGoalId((current) => (current === goalId ? null : goalId));
+    setRemoveId(null);
+    if (editingGoalId === goalId) setEditingGoalId(null);
+  }
+
   const visibleGoals = showInactive ? [...activeGoals, ...inactiveGoals] : activeGoals;
   const quarterGroups = QUARTER_DOMAINS.map((domain) => ({
     label: domain.label,
@@ -417,7 +425,7 @@ export function HorizonsPanel() {
     .sort()[0];
 
   return (
-    <section className="rounded-2xl border border-outline-subtle bg-surface/85 p-4 sm:p-5">
+    <section className="rounded-2xl border border-outline-subtle bg-surface/85 p-5 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-baseline gap-2">
           <h2 className="font-headline text-[20px] leading-6 text-on-surface">Horizons</h2>
@@ -553,7 +561,7 @@ export function HorizonsPanel() {
             </section>
           ))}
           <p className="border-t border-outline-subtle pt-3 font-body text-[12px] text-on-surface-muted">
-            {activeGoals.length} active {activeGoals.length === 1 ? 'Horizon' : 'Horizons'} ·{' '}
+            {activeGoals.length} active {activeGoals.length === 1 ? 'horizon' : 'horizons'} ·{' '}
             {formatMinutes(quarterFocusMinutes)} linked focus · Next milestone{' '}
             {nextMilestoneDate ? formatDateShort(nextMilestoneDate) : 'none'}
           </p>
@@ -572,6 +580,24 @@ export function HorizonsPanel() {
               : 0;
             const exec = execution[goal.id];
             const currentValue = Number(goal.current_value);
+            const expanded = expandedGoalId === goal.id;
+            const linkedTasks = payload.tasks.filter(
+              (task) => task.goal_id === goal.id && task.status !== 'archived',
+            );
+            const openTasks = linkedTasks.filter((task) => task.status === 'todo');
+            const recentDoneTasks = linkedTasks
+              .filter((task) => task.status === 'done')
+              .slice()
+              .sort((a, b) => {
+                const aDate = a.completed_day_date ?? '';
+                const bDate = b.completed_day_date ?? '';
+                return aDate < bDate ? 1 : aDate > bDate ? -1 : 0;
+              })
+              .slice(0, 5);
+            const linkedVault = (payload.vaultItems ?? []).filter((item) => item.goal_id === goal.id);
+            const linkedDecisions = (payload.decisions ?? []).filter(
+              (decision) => decision.goal_id === goal.id,
+            );
             return (
               <li
                 key={goal.id}
@@ -638,8 +664,9 @@ export function HorizonsPanel() {
                       <>
                         <button
                           type="button"
+                          aria-expanded={expanded}
                           className={`text-left font-body text-[15px] text-on-surface ${FOCUS_CLASS}`}
-                          onClick={() => beginGoalEdit(goal)}
+                          onClick={() => toggleExpanded(goal.id)}
                         >
                           {goal.title}
                         </button>
@@ -661,6 +688,15 @@ export function HorizonsPanel() {
                       </>
                     )}
                   </div>
+                  <button
+                    type="button"
+                    aria-expanded={expanded}
+                    aria-label={`More actions for ${goal.title}`}
+                    className={`${QUIET_PILL_CLASS} min-w-11`}
+                    onClick={() => toggleExpanded(goal.id)}
+                  >
+                    ⋯
+                  </button>
                 </div>
 
                 <p className="mt-2 font-body text-[12px] text-on-surface-muted">
@@ -710,123 +746,221 @@ export function HorizonsPanel() {
                   </div>
                 ) : null}
 
-                {milestones.length > 0 ? (
-                  <ul className="mt-2 flex flex-col">
-                    {milestones.map((milestone) => (
-                      <li key={milestone.id} className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          role="checkbox"
-                          aria-checked={milestone.done}
-                          aria-label={
-                            milestone.done
-                              ? `Mark ${milestone.title} incomplete`
-                              : `Complete ${milestone.title}`
-                          }
-                          className={CHECK_CLASS}
-                          onClick={() =>
-                            void toggleGoalMilestone(milestone.id, !milestone.done, payload.todayDate)
-                          }
-                        >
-                          <CheckMark checked={milestone.done} />
-                        </button>
-                        {editingMilestoneId === milestone.id ? (
+                {expanded ? (
+                  <div className="mt-3 flex flex-col gap-3 border-t border-outline-subtle pt-3">
+                    <div>
+                      <h3 className="font-body text-[12px] text-on-surface-muted">Milestones</h3>
+                      {milestones.length > 0 ? (
+                        <ul className="mt-1 flex flex-col">
+                          {milestones.map((milestone) => (
+                            <li key={milestone.id} className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                role="checkbox"
+                                aria-checked={milestone.done}
+                                aria-label={
+                                  milestone.done
+                                    ? `Mark ${milestone.title} incomplete`
+                                    : `Complete ${milestone.title}`
+                                }
+                                className={CHECK_CLASS}
+                                onClick={() =>
+                                  void toggleGoalMilestone(
+                                    milestone.id,
+                                    !milestone.done,
+                                    payload.todayDate,
+                                  )
+                                }
+                              >
+                                <CheckMark checked={milestone.done} />
+                              </button>
+                              {editingMilestoneId === milestone.id ? (
+                                <input
+                                  value={editMilestoneTitle}
+                                  onChange={(event) => setEditMilestoneTitle(event.target.value)}
+                                  onKeyDown={(event) => onMilestoneEditKey(event, milestone)}
+                                  aria-label={`Rename ${milestone.title}`}
+                                  maxLength={160}
+                                  autoFocus
+                                  className={INPUT_CLASS}
+                                />
+                              ) : (
+                                <button
+                                  type="button"
+                                  className={`min-w-0 flex-1 truncate text-left font-body text-[13px] ${FOCUS_CLASS} ${
+                                    milestone.done
+                                      ? 'text-on-surface-muted line-through'
+                                      : 'text-on-surface'
+                                  }`}
+                                  onClick={() => {
+                                    setEditingMilestoneId(milestone.id);
+                                    setEditMilestoneTitle(milestone.title);
+                                  }}
+                                >
+                                  {milestone.title}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                aria-label={`Delete ${milestone.title}`}
+                                className={QUIET_PILL_CLASS}
+                                onClick={() => void deleteGoalMilestone(milestone.id)}
+                              >
+                                ×
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="mt-1 font-body text-[13px] text-on-surface-muted">
+                          No milestones yet.
+                        </p>
+                      )}
+                      {goal.status === 'active' ? (
+                        <div className="mt-2 flex gap-2">
                           <input
-                            value={editMilestoneTitle}
-                            onChange={(event) => setEditMilestoneTitle(event.target.value)}
-                            onKeyDown={(event) => onMilestoneEditKey(event, milestone)}
-                            aria-label={`Rename ${milestone.title}`}
+                            value={milestoneDrafts[goal.id] ?? ''}
+                            onChange={(event) =>
+                              setMilestoneDrafts((prev) => ({
+                                ...prev,
+                                [goal.id]: event.target.value,
+                              }))
+                            }
+                            onKeyDown={(event) => onMilestoneEnter(event, goal.id)}
+                            placeholder="+ Milestone"
+                            aria-label={`Add milestone to ${goal.title}`}
                             maxLength={160}
-                            autoFocus
                             className={INPUT_CLASS}
                           />
-                        ) : (
+                        </div>
+                      ) : null}
+                    </div>
+
+                    <div>
+                      <h3 className="font-body text-[12px] text-on-surface-muted">Linked tasks</h3>
+                      {openTasks.length === 0 && recentDoneTasks.length === 0 ? (
+                        <p className="mt-1 font-body text-[13px] text-on-surface-muted">
+                          No linked tasks.
+                        </p>
+                      ) : (
+                        <ul className="mt-1 flex flex-col gap-1">
+                          {openTasks.map((task) => (
+                            <li
+                              key={task.id}
+                              className="truncate font-body text-[13px] text-on-surface"
+                            >
+                              {task.title}
+                            </li>
+                          ))}
+                          {recentDoneTasks.map((task) => (
+                            <li
+                              key={task.id}
+                              className="truncate font-body text-[13px] text-on-surface-muted line-through"
+                            >
+                              {task.title}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+
+                    <div>
+                      <h3 className="font-body text-[12px] text-on-surface-muted">Vault</h3>
+                      {linkedVault.length === 0 ? (
+                        <p className="mt-1 font-body text-[13px] text-on-surface-muted">
+                          No linked vault items.
+                        </p>
+                      ) : (
+                        <ul className="mt-1 flex flex-col gap-1">
+                          {linkedVault.map((item) => (
+                            <li
+                              key={item.id}
+                              className="truncate font-body text-[13px] text-on-surface"
+                            >
+                              {item.title}
+                              <span className="ml-2 font-body text-[11px] text-on-surface-muted">
+                                {item.status}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+
+                    <div>
+                      <h3 className="font-body text-[12px] text-on-surface-muted">Decisions</h3>
+                      {linkedDecisions.length === 0 ? (
+                        <p className="mt-1 font-body text-[13px] text-on-surface-muted">
+                          No linked decisions.
+                        </p>
+                      ) : (
+                        <ul className="mt-1 flex flex-col gap-1">
+                          {linkedDecisions.map((decision) => (
+                            <li
+                              key={decision.id}
+                              className="truncate font-body text-[13px] text-on-surface"
+                            >
+                              {decision.title}
+                              <span className="ml-2 font-body text-[11px] text-on-surface-muted">
+                                {decision.status === 'reviewed' ? 'Reviewed' : 'Open'}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+
+                    <p className="font-body text-[12px] text-on-surface-muted">
+                      Focus · {formatMinutes(exec?.focusMinutes ?? 0)}
+                      {exec?.focusSessions
+                        ? ` · ${exec.focusSessions} ${exec.focusSessions === 1 ? 'session' : 'sessions'}`
+                        : ''}
+                    </p>
+
+                    <div className="flex flex-wrap gap-1">
+                      <button
+                        type="button"
+                        className={QUIET_PILL_CLASS}
+                        onClick={() => beginGoalEdit(goal)}
+                      >
+                        Edit
+                      </button>
+                      {goal.status === 'active' ? (
+                        <>
                           <button
                             type="button"
-                            className={`min-w-0 flex-1 truncate text-left font-body text-[13px] ${FOCUS_CLASS} ${
-                              milestone.done
-                                ? 'text-on-surface-muted line-through'
-                                : 'text-on-surface'
-                            }`}
-                            onClick={() => {
-                              setEditingMilestoneId(milestone.id);
-                              setEditMilestoneTitle(milestone.title);
-                            }}
+                            className={QUIET_PILL_CLASS}
+                            onClick={() => void handlePause(goal)}
                           >
-                            {milestone.title}
+                            Pause
                           </button>
-                        )}
+                          <button
+                            type="button"
+                            className={QUIET_PILL_CLASS}
+                            onClick={() => void handleComplete(goal)}
+                          >
+                            Complete
+                          </button>
+                        </>
+                      ) : (
                         <button
                           type="button"
-                          aria-label={`Delete ${milestone.title}`}
                           className={QUIET_PILL_CLASS}
-                          onClick={() => void deleteGoalMilestone(milestone.id)}
+                          onClick={() => void updateGoal(goal.id, { status: 'active' })}
                         >
-                          ×
+                          Reopen
                         </button>
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-
-                {goal.status === 'active' ? (
-                  <div className="mt-2 flex gap-2">
-                    <input
-                      value={milestoneDrafts[goal.id] ?? ''}
-                      onChange={(event) =>
-                        setMilestoneDrafts((prev) => ({ ...prev, [goal.id]: event.target.value }))
-                      }
-                      onKeyDown={(event) => onMilestoneEnter(event, goal.id)}
-                      placeholder="+ Milestone"
-                      aria-label={`Add milestone to ${goal.title}`}
-                      maxLength={160}
-                      className={INPUT_CLASS}
-                    />
+                      )}
+                      <button
+                        type="button"
+                        className={QUIET_PILL_CLASS}
+                        onClick={() => void handleRemove(goal)}
+                      >
+                        {removeId === goal.id ? 'Confirm remove' : 'Remove'}
+                      </button>
+                    </div>
                   </div>
                 ) : null}
-
-                <div className="mt-2 flex flex-wrap gap-1">
-                  <button
-                    type="button"
-                    className={QUIET_PILL_CLASS}
-                    onClick={() => beginGoalEdit(goal)}
-                  >
-                    Edit
-                  </button>
-                  {goal.status === 'active' ? (
-                    <>
-                      <button
-                        type="button"
-                        className={QUIET_PILL_CLASS}
-                        onClick={() => void handlePause(goal)}
-                      >
-                        Pause
-                      </button>
-                      <button
-                        type="button"
-                        className={QUIET_PILL_CLASS}
-                        onClick={() => void handleComplete(goal)}
-                      >
-                        Complete
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className={QUIET_PILL_CLASS}
-                      onClick={() => void updateGoal(goal.id, { status: 'active' })}
-                    >
-                      Reopen
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className={QUIET_PILL_CLASS}
-                    onClick={() => void handleRemove(goal)}
-                  >
-                    {removeId === goal.id ? 'Confirm remove' : 'Remove'}
-                  </button>
-                </div>
               </li>
             );
           })}

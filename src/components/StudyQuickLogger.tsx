@@ -196,7 +196,7 @@ export function StudyQuickLogger({
     <div className="flex flex-col gap-3.5">
       <header className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-0.5">
-          <h2 className="font-body text-[16px] font-semibold text-on-surface">
+          <h2 className="font-headline text-[20px] leading-6 text-on-surface">
             {variant === 'card' ? 'Study' : 'Study Sessions'}
           </h2>
           <p className="font-mono text-[12px] text-on-surface-muted tabular-nums">
@@ -264,7 +264,7 @@ export function StudyQuickLogger({
                       key={item}
                       type="button"
                       onClick={() => setSubject(item)}
-                      className={`rounded-full border px-3 py-1 text-[12px] transition-colors duration-100 ${FOCUS_CLASS} ${
+                      className={`inline-flex min-h-11 items-center rounded-full border px-3 py-1 text-[12px] transition-colors duration-100 ${FOCUS_CLASS} ${
                         active
                           ? 'border-primary bg-surface-container-high text-on-surface'
                           : 'border-outline-subtle bg-surface-container-low text-on-surface-muted hover:text-on-surface'

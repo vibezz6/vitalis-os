@@ -355,7 +355,7 @@ export default function LoginPage() {
               type="button"
               onClick={() => switchMode(isClaim ? 'signin' : 'claim')}
               disabled={busy}
-              className={`inline-flex min-h-10 items-center rounded-full px-3 text-center font-body text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:opacity-50 ${FOCUS_CLASS}`}
+              className={`inline-flex min-h-11 items-center rounded-full px-3 text-center font-body text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:opacity-50 ${FOCUS_CLASS}`}
             >
               {isClaim ? 'Back to sign in' : 'First time setting up? Claim owner account'}
             </button>
