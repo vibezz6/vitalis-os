@@ -12,6 +12,7 @@ import {
 import { formatFocusClock } from '@/components/AmbientTabController';
 import { useOS } from '@/components/OSProvider';
 import { formatMinutes } from '@/lib/format';
+import { useWakeLock } from '@/lib/hooks/useWakeLock';
 import type { ActiveFocusSession, FocusKind, FocusMode, Goal, OSPayload, Task } from '@/types/os';
 
 const FOCUS_CLASS =
@@ -68,6 +69,11 @@ interface PipLiveState {
   data: OSPayload | null;
   pauseFocus: () => void;
   resumeFocus: () => void;
+  logWater: (
+    amountMl: number,
+    dayDate?: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  completeFocus: (options?: Record<string, never>) => Promise<{ ok: boolean; error?: string }>;
 }
 
 function isImeComposing(event: KeyboardEvent<HTMLInputElement>): boolean {
@@ -165,7 +171,26 @@ function setPipText(doc: Document, id: string, value: string) {
   if (el) el.textContent = value;
 }
 
-function mountPipDocument(pip: Window, onToggle: () => void) {
+const PIP_BUTTON_CSS =
+  `min-height:44px;border:1px solid #47464B;border-radius:999px;background:#1C1B1C;color:${PIP_TEXT};padding:0 14px;font:inherit;cursor:pointer;`;
+
+function flashPipWater(doc: Document) {
+  const waterBtn = doc.getElementById('pip-water-add');
+  const waterEl = doc.getElementById('pip-water');
+  if (waterBtn) {
+    waterBtn.style.borderColor = '#22D3EE';
+    waterBtn.style.color = '#22D3EE';
+  }
+  if (waterEl) waterEl.style.color = '#22D3EE';
+  window.setTimeout(() => {
+    if (waterBtn) {
+      waterBtn.style.borderColor = '#47464B';
+      waterBtn.style.color = PIP_TEXT;
+    }
+  }, 700);
+}
+
+function mountPipDocument(pip: Window, liveRef: { current: PipLiveState }) {
   const doc = pip.document;
   doc.title = 'Focus';
   doc.body.replaceChildren();
@@ -193,14 +218,69 @@ function mountPipDocument(pip: Window, onToggle: () => void) {
 
   meta.append(recovery, water);
 
+  const actions = doc.createElement('div');
+  actions.style.cssText = 'margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;';
+
   const toggle = doc.createElement('button');
   toggle.id = 'pip-toggle';
   toggle.type = 'button';
-  toggle.style.cssText =
-    `margin-top:10px;min-height:32px;border:1px solid #47464B;border-radius:999px;background:#1C1B1C;color:${PIP_TEXT};padding:0 12px;font:inherit;cursor:pointer;`;
-  toggle.addEventListener('click', onToggle);
+  toggle.style.cssText = PIP_BUTTON_CSS;
+  toggle.addEventListener('click', () => {
+    const session = liveRef.current.activeFocus;
+    if (!session) return;
+    if (session.pausedAt) liveRef.current.resumeFocus();
+    else liveRef.current.pauseFocus();
+  });
 
-  doc.body.append(clock, subject, meta, toggle);
+  const waterAdd = doc.createElement('button');
+  waterAdd.id = 'pip-water-add';
+  waterAdd.type = 'button';
+  waterAdd.textContent = '+1';
+  waterAdd.setAttribute('aria-label', 'Log one water bottle');
+  waterAdd.style.cssText = PIP_BUTTON_CSS;
+  waterAdd.addEventListener('click', () => {
+    void (async () => {
+      const live = liveRef.current;
+      const payload = live.data;
+      if (!payload) return;
+      const bottleSizeMl = payload.hydration.bottleSizeMl || 500;
+      const result = await live.logWater(bottleSizeMl, payload.todayDate);
+      if (!result.ok) return;
+      flashPipWater(doc);
+      const latest = liveRef.current.data ?? payload;
+      const todayMl =
+        latest.hydration.todayMl > payload.hydration.todayMl
+          ? latest.hydration.todayMl
+          : payload.hydration.todayMl + bottleSizeMl;
+      updatePipDocument(pip, {
+        ...liveRef.current,
+        data: {
+          ...latest,
+          hydration: { ...latest.hydration, todayMl },
+        },
+      });
+    })();
+  });
+
+  const endBtn = doc.createElement('button');
+  endBtn.id = 'pip-end';
+  endBtn.type = 'button';
+  endBtn.textContent = 'End';
+  endBtn.style.cssText = PIP_BUTTON_CSS;
+  endBtn.addEventListener('click', () => {
+    void (async () => {
+      const session = liveRef.current.activeFocus;
+      if (!session) return;
+      if (elapsedFocusMs(session, Date.now()) < 30_000) {
+        window.focus();
+        return;
+      }
+      await liveRef.current.completeFocus({});
+    })();
+  });
+
+  actions.append(toggle, waterAdd, endBtn);
+  doc.body.append(clock, subject, meta, actions);
 }
 
 function updatePipDocument(pip: Window, live: PipLiveState) {
@@ -232,7 +312,9 @@ export function FocusBar() {
     completeFocus,
     deleteStudySession,
     toggleTaskComplete,
+    logWater,
   } = useOS();
+  useWakeLock(Boolean(activeFocus && !activeFocus.pausedAt));
   const subjectId = useId();
   const mitSelectId = useId();
   const goalSelectId = useId();
@@ -268,6 +350,8 @@ export function FocusBar() {
     data: null,
     pauseFocus: () => undefined,
     resumeFocus: () => undefined,
+    logWater: async () => ({ ok: false }),
+    completeFocus: async () => ({ ok: false }),
   });
 
   const todayDate = data?.todayDate ?? '';
@@ -310,8 +394,8 @@ export function FocusBar() {
   const todayFocusMin = todaySessions.reduce((acc, session) => acc + session.duration_min, 0);
 
   useEffect(() => {
-    pipLiveRef.current = { activeFocus, data, pauseFocus, resumeFocus };
-  }, [activeFocus, data, pauseFocus, resumeFocus]);
+    pipLiveRef.current = { activeFocus, data, pauseFocus, resumeFocus, logWater, completeFocus };
+  }, [activeFocus, completeFocus, data, logWater, pauseFocus, resumeFocus]);
 
   useEffect(() => {
     if (!activeFocus || activeFocus.pausedAt) return;
@@ -462,14 +546,9 @@ export function FocusBar() {
       return;
     }
     try {
-      const pip = await api.requestWindow({ width: 320, height: 170 });
+      const pip = await api.requestWindow({ width: 340, height: 210 });
       pipWindowRef.current = pip;
-      mountPipDocument(pip, () => {
-        const session = pipLiveRef.current.activeFocus;
-        if (!session) return;
-        if (session.pausedAt) pipLiveRef.current.resumeFocus();
-        else pipLiveRef.current.pauseFocus();
-      });
+      mountPipDocument(pip, pipLiveRef);
       pip.addEventListener('pagehide', () => {
         if (pipWindowRef.current === pip) pipWindowRef.current = null;
       });
@@ -803,6 +882,18 @@ export function FocusBar() {
       {deleteError ? (
         <p role="alert" className="mt-3 font-body text-[13px] text-on-surface-variant">
           {deleteError}
+        </p>
+      ) : null}
+
+      {insights?.deepWorkStats && insights.deepWorkStats.sampleSessions > 0 ? (
+        <p className="mt-3 font-mono text-[12px] tabular-nums text-on-surface-muted">
+          Deep work
+          {insights.deepWorkStats.ratioPct != null
+            ? ` ${Math.round(insights.deepWorkStats.ratioPct)}%`
+            : ' —'}
+          {insights.deepWorkStats.longestBlockMin != null
+            ? ` · longest ${formatMinutes(insights.deepWorkStats.longestBlockMin)}`
+            : ''}
         </p>
       ) : null}
 

@@ -11,6 +11,7 @@ import { WaterBottleCard } from '@/components/WaterBottleCard';
 import {
   formatDateLong,
   formatDateRelative,
+  formatDateShort,
   formatMinutes,
   formatTimeShort,
   getClientTodayDate,
@@ -326,15 +327,24 @@ function RecoveryCard({ data, insights }: { data: OSPayload; insights: PersonalI
       ? formatBaselineDelta(insights.baselines.rhr.delta)
       : null;
   const zone = recoveryScore != null ? recoveryZoneFromScore(recoveryScore) : null;
-  const zoneRow =
-    insights != null &&
-    insights.recoveryZoneExecution.state !== 'locked' &&
-    zone != null
-      ? insights.recoveryZoneExecution.zones.find((row) => row.zone === zone)
-      : undefined;
   const pacingCue =
-    zoneRow != null && zoneRow.days >= 3 && zoneRow.avgFocusMin != null
-      ? `On ${zoneRow.zone} days · avg ${formatMinutes(zoneRow.avgFocusMin)} focus (n=${zoneRow.days})`
+    zone === 'green'
+      ? 'Green · Planned session & full focus blocks'
+      : zone === 'amber'
+        ? 'Amber · Drop 1 set per lift; steady focus'
+        : zone === 'red'
+          ? 'Red · Lighter session or walk; protect recovery'
+          : null;
+  const wearCoverage = insights?.wearCoverage14d;
+  const showWearCoverage =
+    data.whoop.connected && wearCoverage != null && wearCoverage.isLow;
+  const illness = insights?.illnessSignal;
+  const illnessDates = illness?.active
+    ? Array.from(new Set(illness.signals.flatMap((signal) => signal.dates))).sort()
+    : [];
+  const illnessMetrics =
+    illness?.active === true
+      ? illness.signals.map((signal) => `${signal.label} ${signal.deltaText}`).join(', ')
       : null;
 
   return (
@@ -381,6 +391,35 @@ function RecoveryCard({ data, insights }: { data: OSPayload; insights: PersonalI
         label="WHOOP recovery"
       />
 
+      {pacingCue ? <p className={MONO_CLASS}>{pacingCue}</p> : null}
+
+      {illness?.active && illnessMetrics ? (
+        <div className="border-t border-outline-subtle pt-2">
+          <p className={`${MONO_CLASS} leading-5`}>
+            {illness.consecutiveNights}-night baseline shift · {illnessMetrics}
+            {illnessDates.length > 0 ? ' · ' : null}
+            {illnessDates.map((date, index) => (
+              <span key={date}>
+                {index > 0 ? ', ' : null}
+                <Link
+                  href={`/charts?date=${date}`}
+                  className={`underline underline-offset-2 transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+                >
+                  {formatDateShort(date)}
+                </Link>
+              </span>
+            ))}
+            {' · '}
+            <Link
+              href={`/charts?date=${illnessDates[illnessDates.length - 1] ?? data.todayDate}`}
+              className={`underline underline-offset-2 transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+            >
+              Inspect →
+            </Link>
+          </p>
+        </div>
+      ) : null}
+
       {hrv != null || rhr != null ? (
         <dl className="grid grid-cols-2 gap-3 pt-0.5">
           <div className="flex flex-col gap-0.5">
@@ -412,7 +451,7 @@ function RecoveryCard({ data, insights }: { data: OSPayload; insights: PersonalI
         </dl>
       ) : null}
 
-      {spo2 != null || skin != null || pacingCue ? (
+      {spo2 != null || skin != null ? (
         <QuietDetails label="Vitals & context">
           <SecondaryLine
             parts={[
@@ -420,8 +459,13 @@ function RecoveryCard({ data, insights }: { data: OSPayload; insights: PersonalI
               skin != null ? `Skin ${skin.toFixed(1)}°C` : null,
             ]}
           />
-          {pacingCue ? <p className={MONO_CLASS}>{pacingCue}</p> : null}
         </QuietDetails>
+      ) : null}
+
+      {showWearCoverage && wearCoverage ? (
+        <p className={MONO_CLASS}>
+          Wear coverage · {wearCoverage.coveredDays}/14 days — insights need consistent wear
+        </p>
       ) : null}
     </article>
   );

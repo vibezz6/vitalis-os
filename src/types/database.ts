@@ -179,7 +179,10 @@ export type Database = {
           created_at: string
           day_date: string
           day_rating: number | null
+          deleted_at: string | null
           energy_level: number | null
+          evening_open_loops: string | null
+          evening_wins: string | null
           focus_level: number | null
           id: string
           journal_markdown: string
@@ -187,7 +190,10 @@ export type Database = {
           pinned: boolean
           quick_notes: NonNullable<Json>
           revision: number
+          ritual_evening_done_at: string | null
+          ritual_morning_done_at: string | null
           tags: string[]
+          tomorrow_mit_drafts: NonNullable<Json>
           updated_at: string
           user_id: string
         }
@@ -196,7 +202,10 @@ export type Database = {
           created_at?: string
           day_date: string
           day_rating?: number | null
+          deleted_at?: string | null
           energy_level?: number | null
+          evening_open_loops?: string | null
+          evening_wins?: string | null
           focus_level?: number | null
           id?: string
           journal_markdown?: string
@@ -204,7 +213,10 @@ export type Database = {
           pinned?: boolean
           quick_notes?: NonNullable<Json>
           revision?: number
+          ritual_evening_done_at?: string | null
+          ritual_morning_done_at?: string | null
           tags?: string[]
+          tomorrow_mit_drafts?: NonNullable<Json>
           updated_at?: string
           user_id: string
         }
@@ -212,7 +224,10 @@ export type Database = {
           created_at?: string
           day_date?: string
           day_rating?: number | null
+          deleted_at?: string | null
           energy_level?: number | null
+          evening_open_loops?: string | null
+          evening_wins?: string | null
           focus_level?: number | null
           id?: string
           journal_markdown?: string
@@ -220,7 +235,10 @@ export type Database = {
           pinned?: boolean
           quick_notes?: NonNullable<Json>
           revision?: number
+          ritual_evening_done_at?: string | null
+          ritual_morning_done_at?: string | null
           tags?: string[]
+          tomorrow_mit_drafts?: NonNullable<Json>
           updated_at?: string
           user_id?: string
         }
@@ -493,6 +511,7 @@ export type Database = {
         Row: {
           completed: boolean
           day_date: string
+          exempt_reason: string | null
           habit_id: string
           habit_key: string
           id: string
@@ -505,6 +524,7 @@ export type Database = {
         Insert: {
           completed?: boolean
           day_date?: string
+          exempt_reason?: string | null
           habit_id: string
           habit_key: string
           id?: string
@@ -516,6 +536,7 @@ export type Database = {
         Update: {
           completed?: boolean
           day_date?: string
+          exempt_reason?: string | null
           habit_id?: string
           habit_key?: string
           id?: string
@@ -705,6 +726,7 @@ export type Database = {
           max_hr: number
           rest_target_pct: number
           timezone: string | null
+          travel_until: string | null
           updated_at: string
           voice_coach_enabled: boolean
           water_bottle_ml: number
@@ -724,6 +746,7 @@ export type Database = {
           max_hr?: number
           rest_target_pct?: number
           timezone?: string | null
+          travel_until?: string | null
           updated_at?: string
           voice_coach_enabled?: boolean
           water_bottle_ml?: number
@@ -742,6 +765,7 @@ export type Database = {
           max_hr?: number
           rest_target_pct?: number
           timezone?: string | null
+          travel_until?: string | null
           updated_at?: string
           voice_coach_enabled?: boolean
           water_bottle_ml?: number
@@ -854,6 +878,9 @@ export type Database = {
           is_priority: boolean
           notes: string | null
           priority_slot: number | null
+          recur_parent_id: string | null
+          recur_rule: string | null
+          recur_weekday: number | null
           scheduled_date: string | null
           sort_order: number
           status: string
@@ -875,6 +902,9 @@ export type Database = {
           is_priority?: boolean
           notes?: string | null
           priority_slot?: number | null
+          recur_parent_id?: string | null
+          recur_rule?: string | null
+          recur_weekday?: number | null
           scheduled_date?: string | null
           sort_order?: number
           status?: string
@@ -895,6 +925,9 @@ export type Database = {
           is_priority?: boolean
           notes?: string | null
           priority_slot?: number | null
+          recur_parent_id?: string | null
+          recur_rule?: string | null
+          recur_weekday?: number | null
           scheduled_date?: string | null
           sort_order?: number
           status?: string
@@ -918,6 +951,7 @@ export type Database = {
           completed_at: string | null
           completed_day_date: string | null
           created_at: string
+          deleted_at: string | null
           goal_id: string | null
           id: string
           kind: string
@@ -938,6 +972,7 @@ export type Database = {
           completed_at?: string | null
           completed_day_date?: string | null
           created_at?: string
+          deleted_at?: string | null
           goal_id?: string | null
           id?: string
           kind?: string
@@ -957,6 +992,7 @@ export type Database = {
           completed_at?: string | null
           completed_day_date?: string | null
           created_at?: string
+          deleted_at?: string | null
           goal_id?: string | null
           id?: string
           kind?: string
@@ -1319,6 +1355,7 @@ export type Database = {
           avg_live_hr: number | null
           created_at: string
           day_date: string
+          deleted_at: string | null
           duration_min: number | null
           ended_at: string | null
           focus: string | null
@@ -1337,6 +1374,7 @@ export type Database = {
           avg_live_hr?: number | null
           created_at?: string
           day_date: string
+          deleted_at?: string | null
           duration_min?: number | null
           ended_at?: string | null
           focus?: string | null
@@ -1354,6 +1392,7 @@ export type Database = {
           avg_live_hr?: number | null
           created_at?: string
           day_date?: string
+          deleted_at?: string | null
           duration_min?: number | null
           ended_at?: string | null
           focus?: string | null
@@ -1494,6 +1533,7 @@ export type Database = {
           completed_at: string | null
           completed_day_date: string | null
           created_at: string
+          deleted_at: string | null
           goal_id: string | null
           id: string
           kind: string
@@ -1527,7 +1567,10 @@ export type Database = {
           created_at: string
           day_date: string
           day_rating: number | null
+          deleted_at: string | null
           energy_level: number | null
+          evening_open_loops: string | null
+          evening_wins: string | null
           focus_level: number | null
           id: string
           journal_markdown: string
@@ -1535,7 +1578,10 @@ export type Database = {
           pinned: boolean
           quick_notes: NonNullable<Json>
           revision: number
+          ritual_evening_done_at: string | null
+          ritual_morning_done_at: string | null
           tags: string[]
+          tomorrow_mit_drafts: NonNullable<Json>
           updated_at: string
           user_id: string
         }
@@ -1564,6 +1610,9 @@ export type Database = {
           is_priority: boolean
           notes: string | null
           priority_slot: number | null
+          recur_parent_id: string | null
+          recur_rule: string | null
+          recur_weekday: number | null
           scheduled_date: string | null
           sort_order: number
           status: string
@@ -1585,7 +1634,10 @@ export type Database = {
           created_at: string
           day_date: string
           day_rating: number | null
+          deleted_at: string | null
           energy_level: number | null
+          evening_open_loops: string | null
+          evening_wins: string | null
           focus_level: number | null
           id: string
           journal_markdown: string
@@ -1593,7 +1645,10 @@ export type Database = {
           pinned: boolean
           quick_notes: NonNullable<Json>
           revision: number
+          ritual_evening_done_at: string | null
+          ritual_morning_done_at: string | null
           tags: string[]
+          tomorrow_mit_drafts: NonNullable<Json>
           updated_at: string
           user_id: string
         }
@@ -1677,6 +1732,9 @@ export type Database = {
           is_priority: boolean
           notes: string | null
           priority_slot: number | null
+          recur_parent_id: string | null
+          recur_rule: string | null
+          recur_weekday: number | null
           scheduled_date: string | null
           sort_order: number
           status: string
@@ -1704,7 +1762,10 @@ export type Database = {
           created_at: string
           day_date: string
           day_rating: number | null
+          deleted_at: string | null
           energy_level: number | null
+          evening_open_loops: string | null
+          evening_wins: string | null
           focus_level: number | null
           id: string
           journal_markdown: string
@@ -1712,7 +1773,10 @@ export type Database = {
           pinned: boolean
           quick_notes: NonNullable<Json>
           revision: number
+          ritual_evening_done_at: string | null
+          ritual_morning_done_at: string | null
           tags: string[]
+          tomorrow_mit_drafts: NonNullable<Json>
           updated_at: string
           user_id: string
         }
@@ -1722,6 +1786,10 @@ export type Database = {
           isOneToOne: true
           isSetofReturn: false
         }
+      }
+      restore_soft_deleted: {
+        Args: { p_entity: string; p_id: string }
+        Returns: boolean
       }
       rollover_open_tasks: {
         Args: { p_today: string }
@@ -1737,6 +1805,9 @@ export type Database = {
           is_priority: boolean
           notes: string | null
           priority_slot: number | null
+          recur_parent_id: string | null
+          recur_rule: string | null
+          recur_weekday: number | null
           scheduled_date: string | null
           sort_order: number
           status: string
@@ -1762,7 +1833,10 @@ export type Database = {
           created_at: string
           day_date: string
           day_rating: number | null
+          deleted_at: string | null
           energy_level: number | null
+          evening_open_loops: string | null
+          evening_wins: string | null
           focus_level: number | null
           id: string
           journal_markdown: string
@@ -1770,7 +1844,48 @@ export type Database = {
           pinned: boolean
           quick_notes: NonNullable<Json>
           revision: number
+          ritual_evening_done_at: string | null
+          ritual_morning_done_at: string | null
           tags: string[]
+          tomorrow_mit_drafts: NonNullable<Json>
+          updated_at: string
+          user_id: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "daily_entries"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      save_daily_ritual: {
+        Args: {
+          p_day_date: string
+          p_evening_open_loops?: string
+          p_evening_wins?: string
+          p_ritual_evening_done_at?: string
+          p_ritual_morning_done_at?: string
+          p_tomorrow_mit_drafts?: Json
+        }
+        Returns: {
+          created_at: string
+          day_date: string
+          day_rating: number | null
+          deleted_at: string | null
+          energy_level: number | null
+          evening_open_loops: string | null
+          evening_wins: string | null
+          focus_level: number | null
+          id: string
+          journal_markdown: string
+          mood: string | null
+          pinned: boolean
+          quick_notes: NonNullable<Json>
+          revision: number
+          ritual_evening_done_at: string | null
+          ritual_morning_done_at: string | null
+          tags: string[]
+          tomorrow_mit_drafts: NonNullable<Json>
           updated_at: string
           user_id: string
         }
@@ -1807,6 +1922,31 @@ export type Database = {
           isSetofReturn: false
         }
       }
+      set_habit_log_exempt: {
+        Args: {
+          p_day_date: string
+          p_exempt_reason?: string
+          p_habit_id: string
+        }
+        Returns: {
+          completed: boolean
+          day_date: string
+          exempt_reason: string | null
+          habit_id: string
+          habit_key: string
+          id: string
+          logged_at: string
+          note: string | null
+          updated_at: string
+          user_id: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "habit_logs"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
       set_task_priority: {
         Args: { p_scheduled_date: string; p_slot: number; p_task_id: string }
         Returns: {
@@ -1821,6 +1961,9 @@ export type Database = {
           is_priority: boolean
           notes: string | null
           priority_slot: number | null
+          recur_parent_id: string | null
+          recur_rule: string | null
+          recur_weekday: number | null
           scheduled_date: string | null
           sort_order: number
           status: string
@@ -1842,6 +1985,7 @@ export type Database = {
           completed_at: string | null
           completed_day_date: string | null
           created_at: string
+          deleted_at: string | null
           goal_id: string | null
           id: string
           kind: string
@@ -1874,6 +2018,7 @@ export type Database = {
         Returns: {
           completed: boolean
           day_date: string
+          exempt_reason: string | null
           habit_id: string
           habit_key: string
           id: string
@@ -1895,7 +2040,10 @@ export type Database = {
           created_at: string
           day_date: string
           day_rating: number | null
+          deleted_at: string | null
           energy_level: number | null
+          evening_open_loops: string | null
+          evening_wins: string | null
           focus_level: number | null
           id: string
           journal_markdown: string
@@ -1903,7 +2051,10 @@ export type Database = {
           pinned: boolean
           quick_notes: NonNullable<Json>
           revision: number
+          ritual_evening_done_at: string | null
+          ritual_morning_done_at: string | null
           tags: string[]
+          tomorrow_mit_drafts: NonNullable<Json>
           updated_at: string
           user_id: string
         }

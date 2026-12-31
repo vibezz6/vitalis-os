@@ -1,0 +1,239 @@
+'use client';
+
+import { useMemo, useState } from 'react';
+import { shiftDayDate } from '@/lib/analytics/insights';
+import { formatDateLong, formatMinutes } from '@/lib/format';
+import type { DaySummary } from '@/types/os';
+
+type HeatmapMode = 'recovery' | 'protocol' | 'focus';
+
+const WEEKS = 13;
+const DAYS_PER_WEEK = 7;
+const WINDOW_DAYS = WEEKS * DAYS_PER_WEEK;
+const WEEKDAY_SHORT = ['S', 'M', 'T', 'W', 'T', 'F', 'S'] as const;
+const MODES: Array<{ id: HeatmapMode; label: string }> = [
+  { id: 'recovery', label: 'Recovery' },
+  { id: 'protocol', label: 'Protocol' },
+  { id: 'focus', label: 'Focus' },
+];
+
+const NO_DATA = '#1C1B1C';
+const RECOVERY_GREEN = '#1FD66C';
+const RECOVERY_AMBER = '#F59E0B';
+const RECOVERY_RED = '#EF4444';
+const MONO_STEPS = ['#1C1B1C', '#2B2A2A', '#47464B', '#9A9695', '#E5E2E1'] as const;
+
+const FOCUS =
+  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
+const PANEL = 'min-w-0 rounded-2xl border border-outline-subtle bg-surface-container-low';
+const LABEL = 'font-body text-[12px] leading-4 text-on-surface-muted';
+const METRIC_SM = 'font-mono text-[12px] leading-4 tabular-nums';
+const GRID_ROWS = { gridTemplateRows: 'repeat(7, minmax(0, 1fr))' } as const;
+
+function weekdayIndex(dayDate: string): number {
+  const dt = new Date(`${dayDate}T12:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return 0;
+  return dt.getUTCDay();
+}
+
+function formatHeatmapDate(dayDate: string): string {
+  const dt = new Date(`${dayDate}T12:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return dayDate;
+  return new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+  }).format(dt);
+}
+
+function recoveryScore(day: DaySummary | undefined): number | null {
+  const raw = day?.whoop?.recovery_score;
+  if (raw == null) return null;
+  return Number.isFinite(raw) ? raw : null;
+}
+
+function protocolCopy(day: DaySummary | undefined): string {
+  if (!day || day.habitLoggedCount <= 0) return '—';
+  return `${day.habitCompletedCount}/${day.habitLoggedCount}`;
+}
+
+function focusCopy(day: DaySummary | undefined): string {
+  if (!day || day.focusMinutes <= 0) return '—';
+  return formatMinutes(day.focusMinutes);
+}
+
+function recoveryCopy(score: number | null): string {
+  return score == null ? '—' : `${Math.round(score)}%`;
+}
+
+function recoveryFill(score: number | null): string {
+  if (score == null) return NO_DATA;
+  if (score >= 67) return RECOVERY_GREEN;
+  if (score >= 34) return RECOVERY_AMBER;
+  return RECOVERY_RED;
+}
+
+function protocolFill(day: DaySummary | undefined): string {
+  if (!day || day.habitLoggedCount <= 0 || day.habitCompletionRate == null) return NO_DATA;
+  const rate = day.habitCompletionRate;
+  if (rate <= 0) return MONO_STEPS[1];
+  if (rate < 0.34) return MONO_STEPS[1];
+  if (rate < 0.67) return MONO_STEPS[2];
+  if (rate < 1) return MONO_STEPS[3];
+  return MONO_STEPS[4];
+}
+
+function focusFill(day: DaySummary | undefined, peakFocus: number): string {
+  const minutes = day?.focusMinutes ?? 0;
+  if (minutes <= 0) return NO_DATA;
+  const scale = Math.max(peakFocus, 1);
+  const t = minutes / scale;
+  if (t < 0.25) return MONO_STEPS[1];
+  if (t < 0.5) return MONO_STEPS[2];
+  if (t < 0.75) return MONO_STEPS[3];
+  return MONO_STEPS[4];
+}
+
+function cellFill(mode: HeatmapMode, day: DaySummary | undefined, peakFocus: number): string {
+  if (mode === 'recovery') return recoveryFill(recoveryScore(day));
+  if (mode === 'protocol') return protocolFill(day);
+  return focusFill(day, peakFocus);
+}
+
+function dayAriaLabel(dayDate: string, day: DaySummary | undefined): string {
+  return `${formatDateLong(dayDate)}, Recovery ${recoveryCopy(recoveryScore(day))}, Protocol ${protocolCopy(day)}, Focus ${focusCopy(day)}`;
+}
+
+function summaryLine(dayDate: string, day: DaySummary | undefined): string {
+  return `${formatHeatmapDate(dayDate)} · Recovery ${recoveryCopy(recoveryScore(day))} · Protocol ${protocolCopy(day)} · Focus ${focusCopy(day)}`;
+}
+
+function modePillClass(active: boolean): string {
+  return `inline-flex min-h-11 items-center rounded-full px-3.5 font-body text-[13px] transition-colors duration-100 ${FOCUS} ${
+    active ? 'bg-surface-container-high text-on-surface' : 'text-on-surface-muted hover:text-on-surface'
+  }`;
+}
+
+export function ConsistencyHeatmap({
+  dayArchive,
+  todayDate,
+  selectedDate,
+  onSelectDate,
+}: {
+  dayArchive: DaySummary[];
+  todayDate: string;
+  selectedDate: string | null;
+  onSelectDate: (date: string) => void;
+}) {
+  const [mode, setMode] = useState<HeatmapMode>('recovery');
+
+  const byDate = useMemo(() => {
+    const map = new Map<string, DaySummary>();
+    for (const day of dayArchive) {
+      if (!map.has(day.dayDate)) map.set(day.dayDate, day);
+    }
+    return map;
+  }, [dayArchive]);
+
+  const windowStart = shiftDayDate(todayDate, -(WINDOW_DAYS - 1));
+  const dates = useMemo(
+    () => Array.from({ length: WINDOW_DAYS }, (_, index) => shiftDayDate(windowStart, index)),
+    [windowStart],
+  );
+  const startWeekday = weekdayIndex(windowStart);
+  const weekdayLabels = Array.from(
+    { length: DAYS_PER_WEEK },
+    (_, row) => WEEKDAY_SHORT[(startWeekday + row) % DAYS_PER_WEEK],
+  );
+
+  const peakFocus = useMemo(() => {
+    let peak = 0;
+    for (const date of dates) {
+      peak = Math.max(peak, byDate.get(date)?.focusMinutes ?? 0);
+    }
+    return peak;
+  }, [byDate, dates]);
+
+  const summaryDate = selectedDate ?? todayDate;
+  const summaryDay = byDate.get(summaryDate);
+  const modeLabel = MODES.find((item) => item.id === mode)?.label ?? 'Recovery';
+
+  return (
+    <section aria-labelledby="consistency-heatmap" className={`${PANEL} flex flex-col gap-4 p-5 sm:p-6`}>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-col gap-1">
+          <h2 id="consistency-heatmap" className="font-headline text-[20px] leading-[26px] text-on-surface">
+            Consistency
+          </h2>
+          <p className={LABEL}>Last 91 days · Recovery, protocol, and focus</p>
+        </div>
+        <div
+          role="group"
+          aria-label="Heatmap mode"
+          className="inline-flex rounded-full border border-outline-subtle bg-surface p-0.5"
+        >
+          {MODES.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              aria-pressed={mode === item.id}
+              onClick={() => setMode(item.id)}
+              className={modePillClass(mode === item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </header>
+
+      <div className="-mx-1 overflow-x-auto px-1 pb-1">
+        <div className="flex min-w-max gap-2">
+          <div
+            className="grid shrink-0 gap-1 font-mono text-[10px] leading-none text-on-surface-muted tabular-nums"
+            style={GRID_ROWS}
+            aria-hidden="true"
+          >
+            {weekdayLabels.map((label, index) => (
+              <span key={`${label}-${index}`} className="flex min-h-8 items-center sm:min-h-3.5">
+                {label}
+              </span>
+            ))}
+          </div>
+          <div
+            role="group"
+            aria-label={`${modeLabel} consistency over the last 91 days`}
+            className="grid grid-flow-col gap-1"
+            style={{
+              ...GRID_ROWS,
+              gridTemplateColumns: `repeat(${WEEKS}, minmax(0, 1fr))`,
+            }}
+          >
+            {dates.map((date) => {
+              const day = byDate.get(date);
+              const selected = selectedDate === date;
+              const isToday = date === todayDate;
+              return (
+                <button
+                  key={date}
+                  type="button"
+                  aria-label={dayAriaLabel(date, day)}
+                  aria-pressed={selected}
+                  onClick={() => onSelectDate(date)}
+                  onFocus={() => onSelectDate(date)}
+                  className={`min-h-8 min-w-8 rounded-[3px] transition-opacity duration-100 sm:h-3.5 sm:w-3.5 sm:min-h-0 sm:min-w-0 ${FOCUS} ${
+                    selected ? 'ring-1 ring-on-surface ring-offset-1 ring-offset-surface-container-low' : ''
+                  } ${isToday && !selected ? 'ring-1 ring-outline' : ''}`}
+                  style={{ backgroundColor: cellFill(mode, day, peakFocus) }}
+                />
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      <p aria-live="polite" className={`${METRIC_SM} text-on-surface-variant`}>
+        {summaryLine(summaryDate, summaryDay)}
+      </p>
+    </section>
+  );
+}

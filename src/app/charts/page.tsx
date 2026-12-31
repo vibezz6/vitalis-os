@@ -4,16 +4,14 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Suspense,
-  useId,
   useMemo,
   useState,
-  type FormEvent,
   type KeyboardEvent,
-  type MouseEvent,
   type ReactNode,
 } from 'react';
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
+import { ConsistencyHeatmap } from '@/components/charts/ConsistencyHeatmap';
 import { ExperimentsPanel } from '@/components/charts/ExperimentsPanel';
 import { useOS } from '@/components/OSProvider';
 import {
@@ -38,6 +36,7 @@ import type {
   BaselineMetric,
   BodyMetric,
   CalibrationProgress,
+  DeepWorkStats,
   CircadianFocusWindow,
   ConsistencyExecutionCoupling,
   ExecutionConsistency,
@@ -56,7 +55,6 @@ import type {
   StrainExecutionCoupling,
   StrainLoadSummary,
   StrengthAnalytics,
-  StrengthStrainBridge,
   SubjectMasteryRow,
   WhoopDailyMetric,
   WhoopWorkout,
@@ -96,10 +94,6 @@ const FOCUS =
   'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
 const VIEW_TOGGLE_WRAP =
   'inline-flex rounded-full border border-outline-subtle bg-surface-container-low p-0.5';
-const INPUT = `min-h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container px-3 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted focus:border-outline sm:text-[14px] ${FOCUS}`;
-const PRIMARY = `inline-flex min-h-11 items-center justify-center rounded-full bg-primary px-3.5 font-body text-[13px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40 ${FOCUS}`;
-const QUIET = `inline-flex min-h-11 items-center justify-center rounded-full px-3 font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:cursor-not-allowed disabled:opacity-40 ${FOCUS}`;
-
 const SLEEP_STAGES = {
   deep: { label: 'Deep', text: 'text-sleep-indigo', bg: 'bg-sleep-indigo' },
   rem: { label: 'REM', text: 'text-sleep-indigo/70', bg: 'bg-sleep-indigo/70' },
@@ -159,12 +153,23 @@ function weekdayShort(dayDate: string): string {
   return new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' }).format(dt);
 }
 
-function isComposingKey(event: KeyboardEvent<HTMLElement>): boolean {
+function isComposingKey(event: KeyboardEvent<Element>): boolean {
   return event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
 }
 
-function isReady(state: InsightReadiness): boolean {
-  return state === 'ready';
+function formatCv(value: number | null | undefined): string {
+  const v = num(value);
+  if (v == null) return '—';
+  return `${v.toFixed(1)}%`;
+}
+
+function formatClockFromMinutes(min: number | null | undefined): string {
+  const v = num(min);
+  if (v == null) return '—';
+  const wrapped = ((Math.round(v) % 1440) + 1440) % 1440;
+  const hours = Math.floor(wrapped / 60);
+  const minutes = wrapped % 60;
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -366,12 +371,39 @@ function AnchorDot({
   );
 }
 
-function indexFromPointer(event: MouseEvent<SVGSVGElement>, count: number): number {
+function indexFromPointer(
+  event: { currentTarget: SVGSVGElement; clientX: number },
+  count: number,
+): number {
   const rect = event.currentTarget.getBoundingClientRect();
   if (rect.width <= 0) return count - 1;
   const x = ((event.clientX - rect.left) / rect.width) * CHART_W;
   const i = Math.floor((x - PLOT_L) / slotWidth(count));
   return Math.min(count - 1, Math.max(0, i));
+}
+
+function parseDayDateParam(value: string | null): string | null {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const ms = Date.parse(`${value}T12:00:00Z`);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString().slice(0, 10) === value ? value : null;
+}
+
+function selectedDayReadout(day: CalendarDay | undefined): string {
+  if (!day) return 'No day selected';
+  const date = formatDateShort(day.date);
+  const metric = day.metric;
+  if (!metric) return `${date} · No WHOOP score`;
+  const recovery = num(metric.recovery_score);
+  const hrv = num(metric.hrv_rmssd_milli);
+  const sleep = num(metric.sleep_duration_min);
+  const strain = num(metric.strain);
+  const parts = [date];
+  if (recovery != null) parts.push(`Recovery ${fmt(recovery, 0, '%')}`);
+  if (hrv != null) parts.push(`HRV ${fmt(hrv, 0, ' ms')}`);
+  if (sleep != null) parts.push(`Sleep ${formatMinutes(sleep)}`);
+  if (strain != null) parts.push(`Strain ${fmt(strain, 1)}`);
+  return parts.join(' · ');
 }
 
 function CalendarChart({
@@ -382,44 +414,82 @@ function CalendarChart({
 }: ChartProps & { label: string; children: ReactNode }) {
   const count = days.length;
   const slot = slotWidth(count);
-  const cursorX = xAt(selection.index, count);
+  const cursorIndex = selection.index >= 0 ? selection.index : count - 1;
+  const cursorX = xAt(cursorIndex, count);
   const mid = Math.floor((count - 1) / 2);
   const ticks = [0, mid, count - 1];
+  const selectedDay = days.find((day) => day.date === selection.date) ?? days[cursorIndex];
 
-  const selectAt = (event: MouseEvent<SVGSVGElement>) => {
+  const selectAt = (event: { currentTarget: SVGSVGElement; clientX: number }) => {
     const day = days[indexFromPointer(event, count)];
     if (day && day.date !== selection.date) selection.select(day.date);
   };
 
+  const moveSelection = (nextIndex: number) => {
+    const day = days[Math.min(count - 1, Math.max(0, nextIndex))];
+    if (day && day.date !== selection.date) selection.select(day.date);
+  };
+
+  const onKeyDown = (event: KeyboardEvent<SVGSVGElement>) => {
+    if (isComposingKey(event) || count === 0) return;
+    const current = selection.index >= 0 ? selection.index : count - 1;
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      moveSelection(current - (event.shiftKey ? 7 : 1));
+      return;
+    }
+    if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      moveSelection(current + (event.shiftKey ? 7 : 1));
+      return;
+    }
+    if (event.key === 'Home') {
+      event.preventDefault();
+      moveSelection(0);
+      return;
+    }
+    if (event.key === 'End') {
+      event.preventDefault();
+      moveSelection(count - 1);
+    }
+  };
+
   return (
+    <>
     <svg
       viewBox="0 0 560 190"
-      className="block h-auto w-full cursor-crosshair touch-pan-y select-none"
-      role="img"
+      className={`block h-auto w-full cursor-crosshair touch-pan-y select-none ${FOCUS}`}
+      tabIndex={0}
+      role="group"
       aria-label={label}
+      onKeyDown={onKeyDown}
       onPointerMove={(event) => {
         if (event.pointerType === 'mouse') selectAt(event);
       }}
       onClick={selectAt}
     >
-      <rect
-        x={cursorX - slot / 2}
-        y={PLOT_T - 8}
-        width={slot}
-        height={PLOT_B - PLOT_T + 8}
-        rx={2}
-        fill="currentColor"
-        className="text-on-surface/5"
-      />
-      <line
-        x1={cursorX}
-        x2={cursorX}
-        y1={PLOT_T - 8}
-        y2={PLOT_B}
-        stroke="currentColor"
-        strokeWidth={1}
-        className="text-outline-subtle"
-      />
+      {selection.index >= 0 ? (
+        <>
+          <rect
+            x={cursorX - slot / 2}
+            y={PLOT_T - 8}
+            width={slot}
+            height={PLOT_B - PLOT_T + 8}
+            rx={2}
+            fill="currentColor"
+            className="text-on-surface/5"
+          />
+          <line
+            x1={cursorX}
+            x2={cursorX}
+            y1={PLOT_T - 8}
+            y2={PLOT_B}
+            stroke="currentColor"
+            strokeWidth={1}
+            className="text-outline-subtle"
+          />
+        </>
+      ) : null}
       {children}
       <g className="font-mono text-on-surface-muted tabular-nums">
         {ticks.map((i, pos) => (
@@ -436,6 +506,10 @@ function CalendarChart({
         ))}
       </g>
     </svg>
+      <p aria-live="polite" className={`${METRIC_SM} text-on-surface-variant`}>
+        {selectedDayReadout(selectedDay)}
+      </p>
+    </>
   );
 }
 
@@ -496,6 +570,7 @@ function ChartsRoute() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const view = searchParams.get('view') === 'lab' ? 'lab' : 'overview';
+  const dateParam = parseDayDateParam(searchParams.get('date'));
   const early =
     data != null && data.allHistoryMetrics.filter(isSubstantiveWhoopDay).length < EARLY_HISTORY_DAYS;
   const activeExperimentCount =
@@ -503,7 +578,11 @@ function ChartsRoute() {
 
   function setView(next: 'overview' | 'lab') {
     if (next === view) return;
-    router.replace(next === 'lab' ? '/charts?view=lab' : '/charts', { scroll: false });
+    const params = new URLSearchParams();
+    if (next === 'lab') params.set('view', 'lab');
+    if (dateParam) params.set('date', dateParam);
+    const query = params.toString();
+    router.replace(query ? `/charts?${query}` : '/charts', { scroll: false });
   }
 
   return (
@@ -604,7 +683,13 @@ function ChartsRoute() {
             <ExperimentsPanel />
           </div>
         ) : (
-          <ChartsContent data={data} insights={insights} range={range} />
+          <ChartsContent
+            key={dateParam ?? 'charts-overview'}
+            data={data}
+            insights={insights}
+            range={range}
+            initialDate={dateParam}
+          />
         )
       ) : loading ? (
         <ChartsFallback />
@@ -627,10 +712,12 @@ function ChartsContent({
   data,
   insights,
   range,
+  initialDate,
 }: {
   data: OSPayload;
   insights: PersonalInsights;
   range: OSRange;
+  initialDate: string | null;
 }) {
   const { allHistoryMetrics, todayDate } = data;
   const days = useMemo(
@@ -647,25 +734,51 @@ function ChartsContent({
     );
     const habitDates = new Set(data.habitLogs.map((log) => log.day_date));
     const studyDates = new Set(data.studySessions.map((session) => session.day_date));
-    return days
+    const archiveDates = data.dayArchive.map((day) => day.dayDate);
+    const windowDates = new Set([
+      ...days.map((d) => d.date),
+      ...archiveDates,
+      ...(initialDate ? [initialDate] : []),
+    ]);
+    return Array.from(windowDates)
       .filter(
-        (d) =>
-          d.metric != null ||
-          (data.hydration.byDay[d.date] ?? 0) > 0 ||
-          entryDates.has(d.date) ||
-          taskDates.has(d.date) ||
-          habitDates.has(d.date) ||
-          studyDates.has(d.date),
+        (date) =>
+          days.some((d) => d.date === date && d.metric != null) ||
+          (data.hydration.byDay[date] ?? 0) > 0 ||
+          entryDates.has(date) ||
+          taskDates.has(date) ||
+          habitDates.has(date) ||
+          studyDates.has(date) ||
+          archiveDates.includes(date) ||
+          date === initialDate,
       )
-      .map((d) => d.date);
-  }, [days, data.dailyEntries, data.hydration.byDay, data.tasks, data.habitLogs, data.studySessions]);
+      .sort();
+  }, [
+    days,
+    data.dailyEntries,
+    data.hydration.byDay,
+    data.tasks,
+    data.habitLogs,
+    data.studySessions,
+    data.dayArchive,
+    initialDate,
+  ]);
 
   const [chosenDate, setChosenDate] = useState<string | null>(null);
   const defaultDate =
     syncedDates[syncedDates.length - 1] ?? navigableDates[navigableDates.length - 1] ?? todayDate;
-  const chosenIndex = chosenDate ? days.findIndex((d) => d.date === chosenDate) : -1;
-  const selectedDate = chosenIndex >= 0 && chosenDate ? chosenDate : defaultDate;
-  const selectedIndex = chosenIndex >= 0 ? chosenIndex : days.findIndex((d) => d.date === selectedDate);
+  const selectedDate = chosenDate ?? initialDate ?? defaultDate;
+  const selectedIndex = days.findIndex((d) => d.date === selectedDate);
+  const selectedDay: CalendarDay =
+    selectedIndex >= 0
+      ? days[selectedIndex]
+      : {
+          date: selectedDate,
+          metric:
+            allHistoryMetrics.find(
+              (metric) => metric.day_date === selectedDate && isSubstantiveWhoopDay(metric),
+            ) ?? null,
+        };
   const selection: DaySelection = { date: selectedDate, index: selectedIndex, select: setChosenDate };
 
   return (
@@ -674,7 +787,7 @@ function ChartsContent({
       {insights.calibration.isBaselineReady ? null : <CalibrationBar calibration={insights.calibration} />}
       <SelectedDayBar
         data={data}
-        day={days[selectedIndex]}
+        day={selectedDay}
         selectedDate={selectedDate}
         syncedDates={navigableDates}
         onSelect={setChosenDate}
@@ -686,6 +799,13 @@ function ChartsContent({
         <SleepCard days={days} selection={selection} insights={insights} timezone={data.timezone} />
         <HydrationRecordsCard data={data} selection={selection} />
       </div>
+
+      <ConsistencyHeatmap
+        dayArchive={data.dayArchive}
+        todayDate={todayDate}
+        selectedDate={selectedDate}
+        onSelectDate={setChosenDate}
+      />
 
       <WeeklySnapshotCard data={data} insights={insights} />
 
@@ -1199,6 +1319,18 @@ function HrvCard({ days, selection, insights }: ChartProps & { insights: Persona
           <span className="text-on-surface-muted">Peak {fmt(insights.hrvPeak, 0, ' ms')}</span>
         ) : null}
       </footer>
+      {insights.hrvCv && insights.hrvCv.state !== 'locked' ? (
+        <div className="flex flex-col gap-1">
+          <p className={`${METRIC_SM} text-on-surface-variant`}>
+            HRV CV (14d / 30d) {formatCv(insights.hrvCv.cv14d)} / {formatCv(insights.hrvCv.cv30d)}
+            <span className="text-on-surface-muted">
+              {' '}
+              · n={insights.hrvCv.sampleDays14d}/{insights.hrvCv.sampleDays30d}
+            </span>
+          </p>
+          <p className={LABEL}>Variability, not a diagnosis</p>
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -1269,6 +1401,25 @@ function SleepCard({
             {sleep.avgNeedMin != null ? formatMinutes(sleep.avgNeedMin) : '—'}
           </dd>
         </div>
+        {insights.sleepTiming && insights.sleepTiming.state !== 'locked' ? (
+          <>
+            <div className="flex flex-col gap-0.5">
+              <dt className={LABEL}>Sleep Midpoint</dt>
+              <dd className={`${METRIC_SM} text-sleep-indigo`}>
+                {formatClockFromMinutes(insights.sleepTiming.avgMidpointMin)}
+              </dd>
+            </div>
+            <div className="flex flex-col gap-0.5">
+              <dt className={LABEL}>Social Jetlag</dt>
+              <dd className={`${METRIC_SM} text-on-surface`}>
+                {insights.sleepTiming.socialJetlagHours != null
+                  ? `${insights.sleepTiming.socialJetlagHours.toFixed(1)}h`
+                  : '—'}
+              </dd>
+              <p className={`${METRIC_SM} text-on-surface-muted`}>Weekday vs weekend</p>
+            </div>
+          </>
+        ) : null}
       </dl>
 
       {nights.length >= 1 && nights.length <= 3 ? (
@@ -1692,26 +1843,13 @@ function BodyMetricSparkline({ values }: { values: number[] }) {
 }
 
 function BodyMetricsPanel({ data }: { data: OSPayload }) {
-  const { logBodyMetric, deleteBodyMetric } = useOS();
-  const uid = useId();
-  const [formOpen, setFormOpen] = useState(false);
-  const [weight, setWeight] = useState('');
-  const [bodyFat, setBodyFat] = useState('');
-  const [dayDate, setDayDate] = useState(data.todayDate);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [confirmId, setConfirmId] = useState<string | null>(null);
-
   const logs = chronologicalBodyMetrics(data.bodyMetrics ?? []);
   const weightLogs = logs
-    .map((row) => ({ date: row.day_date, weight: num(row.weight_lb), id: row.id }))
-    .filter((row): row is { date: string; weight: number; id: string } => row.weight != null);
+    .map((row) => ({ date: row.day_date, weight: num(row.weight_lb) }))
+    .filter((row): row is { date: string; weight: number } => row.weight != null);
   const latestWeightLog = weightLogs[weightLogs.length - 1] ?? null;
   const latestWeight = latestWeightLog?.weight ?? num(data.profile.weight_lb);
-  const latestFatLog = [...logs].reverse().find((row) => num(row.body_fat_pct) != null) ?? null;
-  const latestFat = latestFatLog ? num(latestFatLog.body_fat_pct) : null;
   const sparkValues = weightLogs.map((row) => row.weight);
-  const recent = [...logs].reverse().slice(0, 5);
 
   const delta30 =
     weightLogs.length >= 2 && latestWeightLog
@@ -1728,61 +1866,6 @@ function BodyMetricsPanel({ data }: { data: OSPayload }) {
         })()
       : null;
 
-  function handleFormKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key !== 'Enter') return;
-    event.preventDefault();
-    if (isComposingKey(event)) return;
-    event.currentTarget.form?.requestSubmit();
-  }
-
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const weightValue = weight.trim() === '' ? null : Number(weight);
-    const fatValue = bodyFat.trim() === '' ? null : Number(bodyFat);
-    if (weightValue == null && fatValue == null) {
-      setFormError('Enter weight or body fat.');
-      return;
-    }
-    if (weightValue != null && (!Number.isFinite(weightValue) || weightValue <= 40 || weightValue >= 700)) {
-      setFormError('Weight must be between 40 and 700 lb.');
-      return;
-    }
-    if (fatValue != null && (!Number.isFinite(fatValue) || fatValue < 2 || fatValue > 70)) {
-      setFormError('Body fat must be between 2 and 70%.');
-      return;
-    }
-    const payload = {
-      day_date: dayDate || data.todayDate,
-      ...(weightValue != null ? { weight_lb: weightValue } : {}),
-      ...(fatValue != null ? { body_fat_pct: fatValue } : {}),
-    };
-    setBusy('log');
-    setFormError(null);
-    void logBodyMetric(payload).then((result) => {
-      setBusy(null);
-      if (!result.ok) {
-        setFormError(result.error || 'Could not log body metric.');
-        return;
-      }
-      setWeight('');
-      setBodyFat('');
-      setDayDate(data.todayDate);
-      setFormOpen(false);
-    });
-  }
-
-  async function handleDelete(id: string) {
-    if (busy) return;
-    setBusy(id);
-    const result = await deleteBodyMetric(id);
-    setBusy(null);
-    if (!result.ok) {
-      setFormError(result.error || 'Could not delete body metric.');
-      return;
-    }
-    setConfirmId(null);
-  }
-
   return (
     <section aria-labelledby="body-metrics" className={`${PANEL} flex flex-col gap-5 p-5 sm:p-6`}>
       <header className="flex flex-wrap items-start justify-between gap-3">
@@ -1790,25 +1873,15 @@ function BodyMetricsPanel({ data }: { data: OSPayload }) {
           <h2 id="body-metrics" className={CARD_TITLE}>
             Body metrics
           </h2>
-          <p className={LABEL}>Weight and optional body fat from logged weigh-ins</p>
+          <p className={LABEL}>Logged weigh-ins</p>
         </div>
-        <button
-          type="button"
-          aria-expanded={formOpen}
-          aria-controls={`${uid}-weigh-in`}
-          onClick={() => {
-            setFormOpen((open) => !open);
-            setFormError(null);
-            setDayDate(data.todayDate);
-          }}
-          className={formOpen ? QUIET : PRIMARY}
-        >
-          {formOpen ? 'Close' : '+ Weigh-in'}
-        </button>
+        <Link href="/settings#profile-body" className={`${TEXT_LINK} min-h-11`}>
+          Log weigh-in in Settings →
+        </Link>
       </header>
 
       <div className="flex flex-wrap items-end justify-between gap-4">
-        <dl className="grid min-w-0 flex-1 grid-cols-2 gap-4 sm:grid-cols-4">
+        <dl className="grid min-w-0 flex-1 grid-cols-3 gap-4">
           <div className="flex flex-col gap-1">
             <dt className={LABEL}>Latest weight</dt>
             <dd className={`${METRIC_LG} text-on-surface`}>
@@ -1827,133 +1900,9 @@ function BodyMetricsPanel({ data }: { data: OSPayload }) {
               {delta90 != null ? signed(delta90, 1, ' lb') : '—'}
             </dd>
           </div>
-          <div className="flex flex-col gap-1">
-            <dt className={LABEL}>Body fat</dt>
-            <dd className={`${METRIC_LG} text-on-surface`}>
-              {latestFat != null ? `${latestFat.toFixed(1)}%` : '—'}
-            </dd>
-          </div>
         </dl>
         {sparkValues.length > 0 ? <BodyMetricSparkline values={sparkValues} /> : null}
       </div>
-
-      {formOpen ? (
-        <form
-          id={`${uid}-weigh-in`}
-          onSubmit={handleSubmit}
-          className={`${INNER} grid grid-cols-1 gap-3 p-4 sm:grid-cols-3`}
-        >
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor={`${uid}-weight`} className={LABEL}>
-              Weight lb
-            </label>
-            <input
-              id={`${uid}-weight`}
-              name="weight_lb"
-              type="number"
-              inputMode="decimal"
-              step="0.1"
-              min="40.1"
-              max="699.9"
-              autoComplete="off"
-              value={weight}
-              onChange={(event) => setWeight(event.target.value)}
-              onKeyDown={handleFormKeyDown}
-              className={INPUT}
-            />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor={`${uid}-fat`} className={LABEL}>
-              Body fat % <span className="text-on-surface-muted">(optional)</span>
-            </label>
-            <input
-              id={`${uid}-fat`}
-              name="body_fat_pct"
-              type="number"
-              inputMode="decimal"
-              step="0.1"
-              min="2"
-              max="70"
-              autoComplete="off"
-              value={bodyFat}
-              onChange={(event) => setBodyFat(event.target.value)}
-              onKeyDown={handleFormKeyDown}
-              className={INPUT}
-            />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor={`${uid}-date`} className={LABEL}>
-              Date
-            </label>
-            <input
-              id={`${uid}-date`}
-              name="day_date"
-              type="date"
-              value={dayDate || data.todayDate}
-              onChange={(event) => setDayDate(event.target.value)}
-              className={INPUT}
-            />
-          </div>
-          {formError ? (
-            <p role="alert" className="font-body text-[13px] text-on-surface-variant sm:col-span-3">
-              {formError}
-            </p>
-          ) : null}
-          <button type="submit" disabled={busy !== null} className={`${PRIMARY} self-start sm:col-span-3`}>
-            Save weigh-in
-          </button>
-        </form>
-      ) : formError ? (
-        <p role="alert" className="font-body text-[13px] text-on-surface-variant">
-          {formError}
-        </p>
-      ) : null}
-
-      {recent.length > 0 ? (
-        <ul className="flex flex-col divide-y divide-outline-subtle">
-          {recent.map((row) => {
-            const rowWeight = num(row.weight_lb);
-            const rowFat = num(row.body_fat_pct);
-            return (
-              <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0">
-                <span className={`${METRIC_SM} text-on-surface-variant`}>
-                  {formatDateShort(row.day_date)}
-                  {rowWeight != null ? ` · ${formatWeight(rowWeight)} lb` : ''}
-                  {rowFat != null ? ` · ${rowFat.toFixed(1)}%` : ''}
-                </span>
-                {confirmId === row.id ? (
-                  <span className="inline-flex flex-wrap items-center gap-1">
-                    <button
-                      type="button"
-                      disabled={busy !== null}
-                      onClick={() => void handleDelete(row.id)}
-                      className={QUIET}
-                    >
-                      Confirm
-                    </button>
-                    <button type="button" onClick={() => setConfirmId(null)} className={QUIET}>
-                      Keep
-                    </button>
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={busy !== null}
-                    onClick={() => setConfirmId(row.id)}
-                    className={QUIET}
-                  >
-                    Delete
-                  </button>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      ) : (
-        <p className="font-body text-[13px] leading-5 text-on-surface-muted">
-          Log a weigh-in to start a monochrome weight trend.
-        </p>
-      )}
     </section>
   );
 }
@@ -2296,6 +2245,118 @@ function CircadianFocusLine({ window }: { window: CircadianFocusWindow }) {
   );
 }
 
+function lockedInsightRows(insights: PersonalInsights): Array<{ key: string; label: string; remaining: string }> {
+  const rows: Array<{ key: string; label: string; remaining: string }> = [];
+  const { workoutTiming, sleepToStudy, hydrationImpact, habitRecoveryImpact, lagDiscovery } = insights;
+  const { consistencyExecution, strainExecution, strengthAnalytics, recoveryZoneExecution } = insights;
+
+  if (workoutTiming.state === 'locked') {
+    rows.push({
+      key: 'timing',
+      label: 'Workout Timing',
+      remaining: `${workoutTiming.qualifyingBuckets}/2 time windows ready (need ${workoutTiming.minBucketSamples}+ paired days per window)`,
+    });
+  }
+  if (sleepToStudy.state === 'locked') {
+    const n = sleepToStudy.minGroupSamples;
+    rows.push({
+      key: 'study',
+      label: 'Sleep → Study Focus',
+      remaining: `${sleepToStudy.highSleepStudyDays}/${n} after 7.5h+ sleep · ${sleepToStudy.lowSleepStudyDays}/${n} after <7h sleep`,
+    });
+  }
+  if (hydrationImpact.state === 'locked') {
+    const n = hydrationImpact.minGroupSamples;
+    rows.push({
+      key: 'water',
+      label: 'Hydration → Recovery',
+      remaining: `${hydrationImpact.highHydrationDays}/${n} goal-met days · ${hydrationImpact.lowHydrationDays}/${n} lower-intake days`,
+    });
+  }
+  if (habitRecoveryImpact.state === 'locked') {
+    const best = [...habitRecoveryImpact.habits].sort(
+      (a, b) => Math.min(b.nCompleted, b.nSkipped) - Math.min(a.nCompleted, a.nSkipped),
+    )[0];
+    rows.push({
+      key: 'habit-recovery',
+      label: 'Habit → Next-Day Recovery',
+      remaining:
+        habitRecoveryImpact.habits.length === 0
+          ? 'Add habits on Today to correlate with WHOOP recovery'
+          : `${best?.nCompleted ?? 0}/3 completed · ${best?.nSkipped ?? 0}/3 skipped paired days`,
+    });
+  }
+  if (lagDiscovery.state === 'locked') {
+    const lagNeed = lagDiscovery.rows
+      .map((row) => `${row.label}: n=${row.lag1Samples}/${row.lag2Samples}`)
+      .join(' · ');
+    rows.push({
+      key: 'lag',
+      label: 'Lag discovery',
+      remaining: lagNeed || 'Need 5+ paired lag-1 and lag-2 recovery days',
+    });
+  }
+  if (consistencyExecution.state === 'locked') {
+    rows.push({
+      key: 'consistency',
+      label: 'Sleep Consistency × Execution',
+      remaining: `Need 5+ high-consistency and 5+ lower-consistency nights (have n=${consistencyExecution.highConsistencyDays}/${consistencyExecution.lowConsistencyDays})`,
+    });
+  }
+  if (strainExecution.state === 'locked') {
+    rows.push({
+      key: 'strain',
+      label: 'Strain × Execution',
+      remaining: `Need 5+ high-strain and 5+ baseline-strain days (have n=${strainExecution.highStrainDays}/${strainExecution.baselineStrainDays})`,
+    });
+  }
+  if (strengthAnalytics.strainBridge.state === 'locked') {
+    rows.push({
+      key: 'bridge',
+      label: 'WHOOP Strain ↔ Lifting Volume',
+      remaining: `Paired sessions ${strengthAnalytics.strainBridge.pairedSessions}`,
+    });
+  }
+  if (recoveryZoneExecution.state === 'locked') {
+    const green = recoveryZoneExecution.zones.find((row) => row.zone === 'green')?.days ?? 0;
+    const amber = recoveryZoneExecution.zones.find((row) => row.zone === 'amber')?.days ?? 0;
+    const red = recoveryZoneExecution.zones.find((row) => row.zone === 'red')?.days ?? 0;
+    rows.push({
+      key: 'recovery-zone',
+      label: 'Recovery → Execution',
+      remaining: `${green} green / ${amber} amber / ${red} red days`,
+    });
+  }
+  return rows;
+}
+
+function DeepWorkPanel({ stats }: { stats: DeepWorkStats }) {
+  return (
+    <section aria-labelledby="intel-deep-work" className={`${PANEL} flex flex-col gap-4 p-5 sm:p-6`}>
+      <h3 id="intel-deep-work" className={CARD_TITLE}>
+        Deep work
+      </h3>
+      <dl className="grid grid-cols-2 gap-4">
+        <div className="flex flex-col gap-1">
+          <dt className={LABEL}>Deep Work Ratio</dt>
+          <dd className={`${METRIC_LG} text-on-surface`}>
+            {stats.ratioPct != null ? `${Math.round(stats.ratioPct)}%` : '—'}
+          </dd>
+          <p className={`${METRIC_SM} text-on-surface-muted`}>
+            {formatMinutes(stats.deepWorkMin)} of {formatMinutes(stats.totalFocusMin)} · n={stats.sampleSessions}
+          </p>
+        </div>
+        <div className="flex flex-col gap-1">
+          <dt className={LABEL}>Longest Block</dt>
+          <dd className={`${METRIC_LG} text-on-surface`}>
+            {stats.longestBlockMin != null ? formatMinutes(stats.longestBlockMin) : '—'}
+          </dd>
+        </div>
+      </dl>
+    </section>
+  );
+}
+
 function PersonalIntelligence({ insights }: { insights: PersonalInsights }) {
   const {
     workoutTiming,
@@ -2305,48 +2366,34 @@ function PersonalIntelligence({ insights }: { insights: PersonalInsights }) {
     recoveryZoneExecution,
     habitRecoveryImpact,
     circadianFocusWindow,
-    nextUnlocks,
     lagDiscovery,
     consistencyExecution,
     strainExecution,
     strengthAnalytics,
   } = insights;
-  const timingReady = isReady(workoutTiming.state);
-  const studyReady = isReady(sleepToStudy.state);
-  const hydrationReady = isReady(hydrationImpact.state);
-  const habitReady = isReady(habitRecoveryImpact.state);
-  const lagReady = isReady(lagDiscovery.state);
-  const consistencyReady = isReady(consistencyExecution.state);
-  const strainReady = isReady(strainExecution.state);
-  const bridgeReady = isReady(strengthAnalytics.strainBridge.state);
+  const showTiming = workoutTiming.state !== 'locked';
+  const showStudy = sleepToStudy.state !== 'locked';
+  const showHydration = hydrationImpact.state !== 'locked';
+  const showHabit = habitRecoveryImpact.state !== 'locked';
+  const showLag = lagDiscovery.state !== 'locked';
+  const showConsistency = consistencyExecution.state !== 'locked';
+  const showStrain = strainExecution.state !== 'locked';
+  const showBridge = strengthAnalytics.strainBridge.state !== 'locked';
   const showExecution = executionConsistency.state !== 'locked';
   const showRecoveryZone = recoveryZoneExecution.state !== 'locked';
-  const showStudyBreakdown = !studyReady && sleepToStudy.totalStudySessions > 0;
-  const unlockingCount =
-    [
-      !timingReady,
-      !studyReady,
-      !hydrationReady,
-      !habitReady,
-      !lagReady,
-      !consistencyReady,
-      !strainReady,
-      !bridgeReady,
-    ].filter(Boolean).length + (recoveryZoneExecution.state === 'locked' ? 1 : 0);
-  const anyLockedUnlocks =
-    workoutTiming.state === 'locked' ||
-    sleepToStudy.state === 'locked' ||
-    hydrationImpact.state === 'locked' ||
-    recoveryZoneExecution.state === 'locked' ||
-    habitRecoveryImpact.state === 'locked';
+  const showStudyBreakdown = sleepToStudy.state === 'locked' && sleepToStudy.totalStudySessions > 0;
+  const lockedRows = lockedInsightRows(insights);
+  const lockedCount = lockedRows.length;
+  const deepWork = insights.deepWorkStats;
+  const showDeepWork = deepWork != null && deepWork.sampleSessions > 0;
 
   const paired: ReactNode[] = [];
-  if (studyReady) {
+  if (showStudy) {
     paired.push(
       <SleepStudyPanel key="study" study={sleepToStudy} circadian={circadianFocusWindow} />,
     );
   }
-  if (hydrationReady) paired.push(<HydrationPanel key="hydration" hydration={hydrationImpact} />);
+  if (showHydration) paired.push(<HydrationPanel key="hydration" hydration={hydrationImpact} />);
   if (showStudyBreakdown) {
     paired.push(
       <StudyBreakdownPanel key="breakdown" study={sleepToStudy} circadian={circadianFocusWindow} />,
@@ -2355,45 +2402,16 @@ function PersonalIntelligence({ insights }: { insights: PersonalInsights }) {
   if (showRecoveryZone) {
     paired.push(<RecoveryZoneExecutionPanel key="recovery-zone" execution={recoveryZoneExecution} />);
   }
-  if (habitReady) {
+  if (showHabit) {
     paired.push(<HabitRecoveryPanel key="habit-recovery" impact={habitRecoveryImpact} />);
   }
 
-  const unlocking: ReactNode[] = [];
-  if (anyLockedUnlocks) unlocking.push(<UnlockingPanel key="unlocking" insights={insights} />);
-  if (!timingReady && workoutTiming.state === 'provisional') {
-    unlocking.push(<WorkoutTimingPanel key="timing" timing={workoutTiming} />);
+  const couplings: ReactNode[] = [];
+  if (showConsistency) {
+    couplings.push(<ConsistencyExecutionPanel key="consistency" coupling={consistencyExecution} />);
   }
-  if (!studyReady && sleepToStudy.state === 'provisional') {
-    unlocking.push(
-      <SleepStudyPanel key="study" study={sleepToStudy} circadian={circadianFocusWindow} />,
-    );
-  }
-  if (!hydrationReady && hydrationImpact.state === 'provisional') {
-    unlocking.push(<HydrationPanel key="hydration" hydration={hydrationImpact} />);
-  }
-  if (!habitReady && habitRecoveryImpact.state === 'provisional') {
-    unlocking.push(<HabitRecoveryPanel key="habit-recovery" impact={habitRecoveryImpact} />);
-  }
-  if (!lagReady) unlocking.push(<LagDiscoveryPanel key="lag" lag={lagDiscovery} />);
-  if (!consistencyReady) {
-    unlocking.push(<ConsistencyExecutionPanel key="consistency" coupling={consistencyExecution} />);
-  }
-  if (!strainReady) {
-    unlocking.push(<StrainExecutionPanel key="strain" coupling={strainExecution} />);
-  }
-  if (!bridgeReady) {
-    unlocking.push(<StrainVolumePanel key="bridge" bridge={strengthAnalytics.strainBridge} />);
-  }
-
-  const readyCouplings: ReactNode[] = [];
-  if (consistencyReady) {
-    readyCouplings.push(
-      <ConsistencyExecutionPanel key="consistency" coupling={consistencyExecution} />,
-    );
-  }
-  if (strainReady) {
-    readyCouplings.push(<StrainExecutionPanel key="strain" coupling={strainExecution} />);
+  if (showStrain) {
+    couplings.push(<StrainExecutionPanel key="strain" coupling={strainExecution} />);
   }
 
   return (
@@ -2407,8 +2425,9 @@ function PersonalIntelligence({ insights }: { insights: PersonalInsights }) {
         </p>
       </div>
 
-      {timingReady ? <WorkoutTimingPanel timing={workoutTiming} /> : null}
+      {showTiming ? <WorkoutTimingPanel timing={workoutTiming} /> : null}
       {showExecution ? <ExecutionConsistencyPanel execution={executionConsistency} /> : null}
+      {showDeepWork && deepWork ? <DeepWorkPanel stats={deepWork} /> : null}
 
       {paired.length > 0 ? (
         <div className={`grid grid-cols-1 items-stretch gap-6 ${paired.length > 1 ? 'lg:grid-cols-2' : ''}`}>
@@ -2416,41 +2435,42 @@ function PersonalIntelligence({ insights }: { insights: PersonalInsights }) {
         </div>
       ) : null}
 
-      {lagReady ? <LagDiscoveryPanel lag={lagDiscovery} /> : null}
+      {showLag ? <LagDiscoveryPanel lag={lagDiscovery} /> : null}
 
-      {readyCouplings.length > 0 ? (
+      {couplings.length > 0 ? (
         <div
-          className={`grid grid-cols-1 items-stretch gap-6 ${readyCouplings.length > 1 ? 'lg:grid-cols-2' : ''}`}
+          className={`grid grid-cols-1 items-stretch gap-6 ${couplings.length > 1 ? 'lg:grid-cols-2' : ''}`}
         >
-          {readyCouplings}
+          {couplings}
         </div>
       ) : null}
 
-      <StrengthAnalyticsPanel analytics={strengthAnalytics} showBridge={bridgeReady} />
+      <StrengthAnalyticsPanel analytics={strengthAnalytics} showBridge={showBridge} />
 
       {insights.subjectMastery.length > 0 ? (
         <SubjectMasteryPanel rows={insights.subjectMastery} />
       ) : null}
 
-      {unlockingCount > 0 || unlocking.length > 0 ? (
-        <details className={`${PANEL} group`}>
-          <summary
-            className={`flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 px-5 py-3 font-body text-[14px] text-on-surface marker:hidden sm:px-6 ${FOCUS}`}
-          >
-            <span>Unlocking ({unlockingCount})</span>
-            <span className={`${METRIC_SM} text-on-surface-muted group-open:hidden`}>Show</span>
-            <span className={`${METRIC_SM} hidden text-on-surface-muted group-open:inline`}>Hide</span>
-          </summary>
-          <div className="flex flex-col gap-6 border-t border-outline-subtle p-5 sm:p-6">{unlocking}</div>
-        </details>
-      ) : null}
-
-      {nextUnlocks.length > 0 ? (
-        <footer className="flex flex-wrap items-baseline gap-x-2 gap-y-1 px-1">
-          <span className="font-body text-[12px] leading-4 text-on-surface-muted">What unlocks next</span>
-          <span className={`${METRIC_SM} text-on-surface-variant`}>
-            {nextUnlocks.map((hint) => `${hint.label} · ${hint.remaining}`).join(' · ')}
-          </span>
+      {lockedCount > 0 ? (
+        <footer className="flex flex-col gap-2 px-1">
+          <p className="font-body text-[12px] leading-4 text-on-surface-muted">
+            {lockedCount} {lockedCount === 1 ? 'insight unlocks' : 'insights unlock'} as more paired days
+            accumulate
+          </p>
+          <details className="group">
+            <summary
+              className={`inline-flex min-h-11 cursor-pointer list-none items-center font-body text-[12px] text-on-surface-muted marker:hidden ${FOCUS}`}
+            >
+              Remaining days
+            </summary>
+            <ul className="mt-2 flex flex-col gap-2">
+              {lockedRows.map((row) => (
+                <li key={row.key} className={`${METRIC_SM} text-on-surface-variant`}>
+                  {row.label} · {row.remaining}
+                </li>
+              ))}
+            </ul>
+          </details>
         </footer>
       ) : null}
     </section>
@@ -3055,163 +3075,6 @@ function HydrationPanel({ hydration }: { hydration: HydrationCorrelation }) {
   );
 }
 
-interface UnlockItem {
-  key: string;
-  title: string;
-  progress: string;
-  ratio: number;
-  href: string;
-  cta: string;
-}
-
-function share(value: number, target: number): number {
-  return target > 0 ? Math.min(1, value / target) : 0;
-}
-
-function UnlockingPanel({ insights }: { insights: PersonalInsights }) {
-  const {
-    workoutTiming: timing,
-    sleepToStudy: study,
-    hydrationImpact: water,
-    recoveryZoneExecution: zones,
-    habitRecoveryImpact: habits,
-  } = insights;
-  const items: UnlockItem[] = [];
-
-  if (timing.state === 'locked') {
-    const topTwo = timing.buckets
-      .map((b) => (b.avgNextDayRecovery != null ? share(b.pairedDays, timing.minBucketSamples) : 0))
-      .sort((a, b) => b - a)
-      .slice(0, 2);
-    items.push({
-      key: 'timing',
-      title: 'Workout Timing → Next-Day Recovery',
-      progress: `${timing.qualifyingBuckets}/2 time windows ready (need ${timing.minBucketSamples}+ paired days per window)`,
-      ratio: topTwo.reduce((a, b) => a + b, 0) / 2,
-      href: '/workout',
-      cta: 'Open Workout →',
-    });
-  }
-  if (study.state === 'locked') {
-    const n = study.minGroupSamples;
-    items.push({
-      key: 'study',
-      title: 'Sleep → Study Focus',
-      progress: `${study.highSleepStudyDays}/${n} after 7.5h+ sleep · ${study.lowSleepStudyDays}/${n} after <7h sleep`,
-      ratio: (share(study.highSleepStudyDays, n) + share(study.lowSleepStudyDays, n)) / 2,
-      href: '/journal',
-      cta: 'Log Study →',
-    });
-  }
-  if (water.state === 'locked') {
-    const n = water.minGroupSamples;
-    items.push({
-      key: 'water',
-      title: 'Hydration → Next-Day Recovery',
-      progress: `${water.highHydrationDays}/${n} goal-met days · ${water.lowHydrationDays}/${n} lower-intake days`,
-      ratio: (share(water.highHydrationDays, n) + share(water.lowHydrationDays, n)) / 2,
-      href: '/',
-      cta: 'Track Water →',
-    });
-  }
-  if (zones.state === 'locked') {
-    const green = zones.zones.find((row) => row.zone === 'green')?.days ?? 0;
-    const amber = zones.zones.find((row) => row.zone === 'amber')?.days ?? 0;
-    const red = zones.zones.find((row) => row.zone === 'red')?.days ?? 0;
-    const readyZones = zones.zones.filter((row) => row.days >= 3).length;
-    const topTwo = [...zones.zones]
-      .map((row) => share(row.days, 3))
-      .sort((a, b) => b - a)
-      .slice(0, 2);
-    items.push({
-      key: 'recovery-zone',
-      title: 'Recovery → Execution',
-      progress: `${readyZones}/2 zones with ≥3 days (${green} green / ${amber} amber / ${red} red)`,
-      ratio: topTwo.reduce((a, b) => a + b, 0) / 2,
-      href: '/',
-      cta: 'Open Home →',
-    });
-  }
-  if (habits.state === 'locked') {
-    if (habits.habits.length === 0) {
-      items.push({
-        key: 'habit-recovery',
-        title: 'Habit → Next-Day Recovery',
-        progress: 'Add habits on Today to correlate with WHOOP recovery',
-        ratio: 0,
-        href: '/',
-        cta: 'Open Today →',
-      });
-    } else {
-      const best = [...habits.habits].sort(
-        (a, b) => Math.min(b.nCompleted, b.nSkipped) - Math.min(a.nCompleted, a.nSkipped),
-      )[0];
-      const nCompleted = best?.nCompleted ?? 0;
-      const nSkipped = best?.nSkipped ?? 0;
-      items.push({
-        key: 'habit-recovery',
-        title: 'Habit → Next-Day Recovery',
-        progress: `${nCompleted}/3 completed · ${nSkipped}/3 skipped paired days (n=${nCompleted + nSkipped})`,
-        ratio: (share(nCompleted, 3) + share(nSkipped, 3)) / 2,
-        href: '/',
-        cta: 'Open Today →',
-      });
-    }
-  }
-
-  const earlyEmpty = timing.totalWorkouts === 0 && study.totalStudySessions === 0;
-  const list = (
-    <ul className="flex flex-col divide-y divide-outline-subtle">
-      {items.map((item) => (
-        <li key={item.key} className="flex flex-col gap-2 py-4 first:pt-0 last:pb-0">
-          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-            <h4 className="font-body text-[14px] font-medium text-on-surface">{item.title}</h4>
-            <Link href={item.href} className={TEXT_LINK}>
-              {item.cta}
-            </Link>
-          </div>
-          <p className={`${METRIC_SM} text-on-surface-variant`}>{item.progress}</p>
-          <span className="h-1 overflow-hidden rounded-full bg-surface-container-high" aria-hidden="true">
-            <span className="block h-full rounded-full bg-on-surface" style={{ width: `${item.ratio * 100}%` }} />
-          </span>
-        </li>
-      ))}
-    </ul>
-  );
-
-  if (earlyEmpty) {
-    return (
-      <section aria-labelledby="intel-unlocking" className={`${PANEL} px-5 py-4 sm:px-6`}>
-        <details className="group">
-          <summary className="flex cursor-pointer list-none items-center justify-between gap-4 font-body text-[13px] text-on-surface-variant marker:hidden">
-            <span id="intel-unlocking">
-              Personal comparisons unlock as workouts, study blocks, and paired days accumulate
-            </span>
-            <span className={`${METRIC_SM} shrink-0 text-on-surface-muted group-open:hidden`}>
-              View progress
-            </span>
-            <span className={`${METRIC_SM} hidden shrink-0 text-on-surface-muted group-open:inline`}>
-              Hide
-            </span>
-          </summary>
-          <div className="mt-4 border-t border-outline-subtle pt-4">{list}</div>
-        </details>
-      </section>
-    );
-  }
-
-  return (
-    <section aria-labelledby="intel-unlocking" className={INTEL_PANEL}>
-      <PanelHeader
-        id="intel-unlocking"
-        title="Insights Unlocking"
-        summary="Each comparison opens once both sides have enough paired days in this window."
-      />
-      {list}
-    </section>
-  );
-}
-
 function lagRecoveryCell(value: number | null, delta: number | null): ReactNode {
   return (
     <span className="inline-flex flex-col gap-0.5">
@@ -3459,24 +3322,50 @@ function StrainExecutionPanel({ coupling }: { coupling: StrainExecutionCoupling 
   );
 }
 
-function Est1rmSparkline({ points }: { points: Exercise1RMTrajectory['points'] }) {
+function sparklinePoint(
+  index: number,
+  count: number,
+  value: number,
+  min: number,
+  span: number,
+  width: number,
+  height: number,
+): { x: number; y: number } {
+  const x = count === 1 ? width / 2 : (index / (count - 1)) * width;
+  const y = height - ((value - min) / span) * (height - 10) - 5;
+  return { x, y };
+}
+
+function Est1rmSparkline({
+  points,
+  activeIndex,
+  peakIndex,
+  onActiveIndex,
+  label,
+}: {
+  points: Exercise1RMTrajectory['points'];
+  activeIndex: number;
+  peakIndex: number;
+  onActiveIndex: (index: number) => void;
+  label: string;
+}) {
   const values = points.map((point) => point.est1rm);
   if (values.length === 0) return null;
-  const width = 112;
-  const height = 28;
+  const width = 148;
+  const height = 36;
   const min = Math.min(...values);
   const max = Math.max(...values);
   const span = max - min || 1;
   const coords = values.map((value, index) => {
-    const x = values.length === 1 ? width / 2 : (index / (values.length - 1)) * width;
-    const y = height - ((value - min) / span) * (height - 6) - 3;
+    const { x, y } = sparklinePoint(index, values.length, value, min, span, width, height);
     return `${x.toFixed(1)},${y.toFixed(1)}`;
   });
   return (
     <svg
       viewBox={`0 0 ${width} ${height}`}
-      className="h-7 w-28 text-on-surface"
-      aria-hidden="true"
+      className="h-9 w-36 text-on-surface"
+      role="group"
+      aria-label={label}
     >
       <polyline
         fill="none"
@@ -3486,6 +3375,42 @@ function Est1rmSparkline({ points }: { points: Exercise1RMTrajectory['points'] }
         strokeLinejoin="round"
         points={coords.join(' ')}
       />
+      {points.map((point, index) => {
+        const { x, y } = sparklinePoint(index, points.length, point.est1rm, min, span, width, height);
+        const active = index === activeIndex;
+        const peak = index === peakIndex;
+        return (
+          <circle
+            key={`${point.dayDate}-${index}`}
+            cx={x}
+            cy={y}
+            r={active || peak ? 3.4 : 2.4}
+            fill="currentColor"
+            tabIndex={0}
+            role="button"
+            aria-label={`${formatDateShort(point.dayDate)} ${formatWeight(point.topWeightLb)} lb × ${point.topReps}, estimated 1RM ${formatWeight(Math.round(point.est1rm))} lb${
+              peak ? ', peak' : ''
+            }`}
+            aria-pressed={active}
+            className={FOCUS}
+            onMouseEnter={() => onActiveIndex(index)}
+            onFocus={() => onActiveIndex(index)}
+            onClick={() => onActiveIndex(index)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                onActiveIndex(index);
+              }
+            }}
+          >
+            {peak ? (
+              <title>
+                Peak {formatDateShort(point.dayDate)} · {formatWeight(Math.round(point.est1rm))} lb
+              </title>
+            ) : null}
+          </circle>
+        );
+      })}
     </svg>
   );
 }
@@ -3497,30 +3422,41 @@ function formatEst1rmDelta(delta: number | null): string {
   return `${rounded > 0 ? '+' : '−'}${Math.abs(rounded)} lb`;
 }
 
-function StrainVolumePanel({ bridge }: { bridge: StrengthStrainBridge }) {
+function TrajectoryRow({ trajectory }: { trajectory: Exercise1RMTrajectory }) {
+  const points = trajectory.points;
+  const lastIndex = Math.max(0, points.length - 1);
+  const [activeIndex, setActiveIndex] = useState(lastIndex);
+  const peakIndex = points.reduce(
+    (best, point, index) => (point.est1rm > (points[best]?.est1rm ?? Number.NEGATIVE_INFINITY) ? index : best),
+    0,
+  );
+  const point = points[activeIndex] ?? points[lastIndex] ?? null;
+  const first = points[0] ?? null;
+  const delta = point && first ? point.est1rm - first.est1rm : trajectory.deltaVsFirst;
+  const peak = points[peakIndex] ?? null;
+
   return (
-    <section aria-labelledby="intel-strain-volume" className={INTEL_PANEL}>
-      <PanelHeader
-        id="intel-strain-volume"
-        title="WHOOP Strain ↔ Lifting Volume"
-        summary={bridge.summary}
-        state={bridge.state}
+    <li className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+      <div className="min-w-0 flex flex-col gap-0.5">
+        <span className="truncate font-body text-[14px] text-on-surface" title={trajectory.exerciseName}>
+          {trajectory.exerciseName}
+        </span>
+        <span className={`${METRIC_SM} text-on-surface-muted`}>
+          {point
+            ? `${formatDateShort(point.dayDate)} · ${formatWeight(point.topWeightLb)} lb × ${point.topReps} · Est. 1RM ${formatWeight(Math.round(point.est1rm))} lb`
+            : `Latest ${formatWeight(Math.round(trajectory.latestEst1rm))} lb`}
+          {peak ? ` · Peak ${formatWeight(Math.round(peak.est1rm))} lb` : ''}
+          {` · ${formatEst1rmDelta(delta)} vs first`}
+        </span>
+      </div>
+      <Est1rmSparkline
+        points={points}
+        activeIndex={Math.min(activeIndex, lastIndex)}
+        peakIndex={peakIndex}
+        onActiveIndex={setActiveIndex}
+        label={`${trajectory.exerciseName} estimated 1RM sparkline`}
       />
-      <p className={`${METRIC_SM} text-on-surface-variant`}>
-        Paired sessions {bridge.pairedSessions} · avg volume{' '}
-        {bridge.avgSessionVolumeLb != null
-          ? `${Math.round(bridge.avgSessionVolumeLb).toLocaleString()} lb`
-          : '—'}{' '}
-        · avg strain {fmt(bridge.avgWhoopStrain, 1)} · high vs low volume next-day recovery{' '}
-        <span className={getRecoveryColorClass(bridge.highVolNextRecovery)}>
-          {fmt(bridge.highVolNextRecovery, 0, '%')}
-        </span>
-        {' vs '}
-        <span className={getRecoveryColorClass(bridge.lowVolNextRecovery)}>
-          {fmt(bridge.lowVolNextRecovery, 0, '%')}
-        </span>
-      </p>
-    </section>
+    </li>
   );
 }
 
@@ -3551,22 +3487,7 @@ function StrengthAnalyticsPanel({
       ) : (
         <ul className="flex flex-col divide-y divide-outline-subtle">
           {visible.map((trajectory) => (
-            <li
-              key={trajectory.exerciseSlug}
-              className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
-            >
-              <div className="min-w-0 flex flex-col gap-0.5">
-                <span className="truncate font-body text-[14px] text-on-surface" title={trajectory.exerciseName}>
-                  {trajectory.exerciseName}
-                </span>
-                <span className={`${METRIC_SM} text-on-surface-muted`}>
-                  Latest {formatWeight(Math.round(trajectory.latestEst1rm))} lb · Peak{' '}
-                  {formatWeight(Math.round(trajectory.bestEst1rm))} lb ·{' '}
-                  {formatEst1rmDelta(trajectory.deltaVsFirst)} vs first
-                </span>
-              </div>
-              <Est1rmSparkline points={trajectory.points} />
-            </li>
+            <TrajectoryRow key={trajectory.exerciseSlug} trajectory={trajectory} />
           ))}
         </ul>
       )}

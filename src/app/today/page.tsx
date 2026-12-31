@@ -22,13 +22,25 @@ import { VaultPanel } from '@/components/today/VaultPanel';
 import { computeExperimentReport, shiftDayDate } from '@/lib/analytics/insights';
 import {
   formatDateLong,
+  formatDateShort,
   formatMinutes,
   getHourInTimeZone,
   getRecoveryBgClass,
   getRecoveryColorClass,
+  getRecoveryStatusLabel,
   getTimeOfDayNow,
 } from '@/lib/format';
-import type { Commitment, Experiment, ExperimentReport, OSPayload, TimeOfDay, VaultItem } from '@/types/os';
+import { getRecoveryZone } from '@/lib/gym/catalog';
+import type {
+  Commitment,
+  DailyEntry,
+  Experiment,
+  ExperimentReport,
+  OSPayload,
+  PersonalInsights,
+  TimeOfDay,
+  VaultItem,
+} from '@/types/os';
 
 const GRID_CLASS = 'mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start';
 const CARD_CLASS =
@@ -138,6 +150,60 @@ function dueVaultReviews(items: VaultItem[], todayDate: string): VaultItem[] {
       if (aDate !== bDate) return aDate < bDate ? -1 : 1;
       return a.title.localeCompare(b.title);
     });
+}
+
+function vaultDueCopy(count: number): string {
+  return count === 1 ? '1 vault review due →' : `${count} vault reviews due →`;
+}
+
+function parseMitDrafts(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const drafts: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const title = item.trim().slice(0, 160);
+    if (!title) continue;
+    drafts.push(title);
+    if (drafts.length >= 3) break;
+  }
+  return drafts;
+}
+
+function entryForDate(data: OSPayload, dayDate: string): DailyEntry | null {
+  return data.dailyEntries.find((entry) => entry.day_date === dayDate) ?? null;
+}
+
+function morningFocusBudget(score: number | null): string {
+  const zone = getRecoveryZone(score);
+  if (zone === 'green') return 'Green: 2–3 deep blocks';
+  if (zone === 'amber') return 'Amber: 1–2 steady blocks';
+  if (zone === 'red') return 'Red: light blocks only';
+  return 'Recovery not scored yet';
+}
+
+async function refreshOs(refresh: () => Promise<void>): Promise<void> {
+  await (refresh as (force?: boolean) => Promise<void>)(true);
+}
+
+async function postRitual(payload: Record<string, unknown>): Promise<{
+  ok: boolean;
+  entry?: DailyEntry;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/journal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const json = (await res.json().catch(() => ({}))) as { entry?: DailyEntry; error?: string };
+    if (!res.ok || !json.entry) {
+      return { ok: false, error: json.error || 'Could not save ritual.' };
+    }
+    return { ok: true, entry: json.entry };
+  } catch {
+    return { ok: false, error: 'Network error saving ritual.' };
+  }
 }
 
 function SkeletonCard({ tall = false }: { tall?: boolean }) {
@@ -266,7 +332,8 @@ function ActiveExperimentStrip({ data }: { data: OSPayload }) {
 function QuietDueStrip({ data }: { data: OSPayload }) {
   const commitments = dueCommitments(data);
   const decisions = dueDecisions(data);
-  if (commitments.length === 0 && decisions.length === 0) return null;
+  const dueCount = dueVaultReviews(data.vaultItems ?? [], data.todayDate).length;
+  if (commitments.length === 0 && decisions.length === 0 && dueCount === 0) return null;
 
   return (
     <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 font-body text-[13px] text-on-surface-muted">
@@ -293,6 +360,70 @@ function QuietDueStrip({ data }: { data: OSPayload }) {
           </Link>
         </>
       ) : null}
+      {dueCount > 0 ? (
+        <>
+          <span aria-hidden="true">·</span>
+          <Link
+            href="/today?view=vault"
+            className={`text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+          >
+            {vaultDueCopy(dueCount)}
+          </Link>
+        </>
+      ) : null}
+    </p>
+  );
+}
+
+function IllnessSignalStrip({ insights }: { insights: PersonalInsights | null }) {
+  const signal = insights?.illnessSignal;
+  if (!signal?.active || signal.signals.length === 0) return null;
+
+  return (
+    <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-outline-subtle pt-2 font-body text-[13px] text-on-surface-muted">
+      {signal.consecutiveNights > 0 ? (
+        <span>
+          {signal.consecutiveNights} {signal.consecutiveNights === 1 ? 'night' : 'nights'}
+        </span>
+      ) : null}
+      {signal.signals.map((item, index) => (
+        <span key={`${item.metric}-${item.label}`} className="inline-flex flex-wrap items-center gap-x-2">
+          {index > 0 || signal.consecutiveNights > 0 ? <span aria-hidden="true">·</span> : null}
+          <span className="text-on-surface-variant">
+            {item.label}
+            {item.deltaText ? ` ${item.deltaText}` : ''}
+          </span>
+          {item.dates.map((dayDate) => (
+            <Link
+              key={`${item.metric}-${dayDate}`}
+              href={`/charts?date=${dayDate}`}
+              className={`text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+            >
+              {formatDateShort(dayDate)}
+            </Link>
+          ))}
+        </span>
+      ))}
+    </p>
+  );
+}
+
+function TravelModeStrip({ data }: { data: OSPayload }) {
+  const travelUntil = data.profile.travel_until;
+  if (!travelUntil || travelUntil < data.todayDate) return null;
+
+  return (
+    <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 font-body text-[13px] text-on-surface-muted">
+      <span>
+        Travel mode active through {formatDateShort(travelUntil)} — Daily Protocol adherence paused
+      </span>
+      <span aria-hidden="true">·</span>
+      <Link
+        href="/settings"
+        className={`text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+      >
+        Manage in Settings →
+      </Link>
     </p>
   );
 }
@@ -426,34 +557,225 @@ function SpacedReviewQueue({ data }: { data: OSPayload }) {
   );
 }
 
-function EveningShutdownStrip({ data }: { data: OSPayload }) {
+function MorningCheckInStrip({ data }: { data: OSPayload }) {
+  const { refresh, applyEntryUpdate, createTask } = useOS();
   const todayDate = data.todayDate;
-  const openMits = data.tasks.filter(
-    (task) =>
-      task.is_priority === true &&
-      task.scheduled_date === todayDate &&
-      task.status === 'todo',
-  ).length;
+  const todayEntry = entryForDate(data, todayDate);
+  const yesterdayDate = shiftDayDate(todayDate, -1);
+  const yesterdayEntry = entryForDate(data, yesterdayDate);
+  const recovery = toNumber(data.currentVitals.primary?.recovery_score);
+  const drafts = parseMitDrafts(yesterdayEntry?.tomorrow_mit_drafts);
+  const occupiedTitles = new Set(
+    data.tasks
+      .filter(
+        (task) =>
+          task.is_priority === true &&
+          task.scheduled_date === todayDate &&
+          (task.status === 'todo' || task.status === 'done'),
+      )
+      .map((task) => task.title.trim().toLowerCase()),
+  );
+  const pendingDrafts = drafts.filter((title) => !occupiedTitles.has(title.toLowerCase()));
+  const [busy, setBusy] = useState(false);
+  const [promoting, setPromoting] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  if (todayEntry?.ritual_morning_done_at) return null;
+
+  function freeSlot(): 1 | 2 | 3 | null {
+    const taken = new Set(
+      data.tasks
+        .filter(
+          (task) =>
+            task.is_priority === true &&
+            task.scheduled_date === todayDate &&
+            (task.status === 'todo' || task.status === 'done') &&
+            task.priority_slot != null,
+        )
+        .map((task) => task.priority_slot),
+    );
+    if (!taken.has(1)) return 1;
+    if (!taken.has(2)) return 2;
+    if (!taken.has(3)) return 3;
+    return null;
+  }
+
+  async function lockMorningPlan() {
+    setBusy(true);
+    setError(null);
+    const result = await postRitual({
+      action: 'save_ritual',
+      day_date: todayDate,
+      ritual_morning_done_at: new Date().toISOString(),
+    });
+    if (!result.ok || !result.entry) {
+      setBusy(false);
+      setError(result.error || 'Could not lock morning plan.');
+      return;
+    }
+    applyEntryUpdate(result.entry);
+    await refreshOs(refresh);
+    setBusy(false);
+  }
+
+  async function promoteDraft(title: string) {
+    const slot = freeSlot();
+    if (!slot) {
+      setError('Today’s three is already full.');
+      return;
+    }
+    setPromoting(title);
+    setError(null);
+    const result = await createTask({
+      title,
+      scheduled_date: todayDate,
+      is_priority: true,
+      priority_slot: slot,
+    });
+    setPromoting(null);
+    if (!result.ok) setError(result.error || 'Could not promote this draft.');
+  }
+
+  return (
+    <section
+      aria-label="Morning check-in"
+      className="mt-4 rounded-2xl border border-outline-subtle bg-surface/85 px-4 py-3 sm:px-5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <p className="font-body text-[13px] text-on-surface">Morning check-in</p>
+          <p className="mt-0.5 font-body text-[13px] text-on-surface-muted">
+            {getRecoveryStatusLabel(recovery)}
+            <span aria-hidden="true"> · </span>
+            {morningFocusBudget(recovery)}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className={SECONDARY_PILL_CLASS}
+            disabled={busy}
+            onClick={() => void lockMorningPlan()}
+          >
+            {busy ? 'Locking…' : 'Lock morning plan'}
+          </button>
+          <Link
+            href={`/journal?date=${yesterdayDate}`}
+            className={`inline-flex min-h-11 items-center font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+          >
+            Last night’s journal →
+          </Link>
+        </div>
+      </div>
+      {pendingDrafts.length > 0 ? (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <span className="font-body text-[12px] text-on-surface-muted">Promote to Today’s Top 3</span>
+          {pendingDrafts.map((title) => (
+            <button
+              key={title}
+              type="button"
+              className={SECONDARY_PILL_CLASS}
+              disabled={promoting === title || freeSlot() == null}
+              onClick={() => void promoteDraft(title)}
+            >
+              {promoting === title ? 'Promoting…' : title}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {error ? (
+        <p role="alert" className="mt-2 font-body text-[12px] text-on-surface-variant">
+          {error}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+function EveningShutdownStrip({ data }: { data: OSPayload }) {
+  const { refresh, applyEntryUpdate } = useOS();
+  const todayDate = data.todayDate;
+  const todayEntry = entryForDate(data, todayDate);
+  const leftoverMits = data.tasks
+    .filter(
+      (task) =>
+        task.is_priority === true &&
+        task.scheduled_date === todayDate &&
+        task.status === 'todo',
+    )
+    .slice()
+    .sort((a, b) => (a.priority_slot ?? 9) - (b.priority_slot ?? 9));
+  const openMits = leftoverMits.length;
   const activeDailyHabits = data.habits.filter(
     (habit) => !habit.archived && habit.cadence === 'daily',
   );
-  const completedHabitIds = new Set(
+  const settledHabitIds = new Set(
     data.habitLogs
-      .filter((log) => log.day_date === todayDate && log.completed === true)
+      .filter(
+        (log) =>
+          log.day_date === todayDate && (log.completed === true || Boolean(log.exempt_reason)),
+      )
       .map((log) => log.habit_id),
   );
   const uncheckedHabits = activeDailyHabits.filter(
-    (habit) => !completedHabitIds.has(habit.id),
+    (habit) => !settledHabitIds.has(habit.id),
   ).length;
   const todayFocusMin = data.studySessions
     .filter((session) => session.day_date === todayDate)
     .reduce((acc, session) => acc + session.duration_min, 0);
   const isoDow = isoDowFromDayDate(todayDate);
   const showWeeklyReview = isoDow === 7 || isoDow === 1;
+  const savedDrafts = parseMitDrafts(todayEntry?.tomorrow_mit_drafts);
+  const seedDrafts =
+    savedDrafts.length > 0
+      ? savedDrafts
+      : leftoverMits.map((task) => task.title.trim().slice(0, 160)).filter(Boolean).slice(0, 3);
+
+  const [open, setOpen] = useState(false);
+  const [wins, setWins] = useState(todayEntry?.evening_wins ?? '');
+  const [loops, setLoops] = useState(todayEntry?.evening_open_loops ?? '');
+  const [drafts, setDrafts] = useState<[string, string, string]>([
+    seedDrafts[0] ?? '',
+    seedDrafts[1] ?? '',
+    seedDrafts[2] ?? '',
+  ]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const eveningDone = Boolean(todayEntry?.ritual_evening_done_at);
+
+  async function saveEvening() {
+    setBusy(true);
+    setError(null);
+    const tomorrowMitDrafts = drafts.map((draft) => draft.trim().slice(0, 160)).filter(Boolean).slice(0, 3);
+    const result = await postRitual({
+      action: 'save_ritual',
+      day_date: todayDate,
+      ritual_evening_done_at: new Date().toISOString(),
+      evening_wins: wins.trim(),
+      evening_open_loops: loops.trim(),
+      tomorrow_mit_drafts: tomorrowMitDrafts,
+    });
+    if (!result.ok || !result.entry) {
+      setBusy(false);
+      setError(result.error || 'Could not save evening shutdown.');
+      return;
+    }
+    applyEntryUpdate(result.entry);
+    await refreshOs(refresh);
+    setBusy(false);
+    setOpen(false);
+  }
 
   return (
     <section className="rounded-2xl border border-outline-subtle bg-surface/85 p-5 sm:p-6">
-      <h2 className="font-headline text-[20px] leading-6 text-on-surface">Evening shutdown</h2>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="font-headline text-[20px] leading-6 text-on-surface">Evening shutdown</h2>
+        {eveningDone ? (
+          <span className="font-body text-[12px] text-on-surface-muted">Saved</span>
+        ) : (
+          <span className="font-body text-[12px] text-on-surface-muted">60 seconds</span>
+        )}
+      </div>
       <dl className="mt-3 grid grid-cols-3 gap-3">
         <div>
           <dt className="font-body text-[12px] text-on-surface-muted">Open MITs</dt>
@@ -472,6 +794,74 @@ function EveningShutdownStrip({ data }: { data: OSPayload }) {
           </dd>
         </div>
       </dl>
+      <button
+        type="button"
+        className={`mt-3 inline-flex min-h-11 items-center font-body text-[14px] text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+      >
+        {open ? 'Hide shutdown' : eveningDone ? 'Edit evening shutdown' : 'Close the day'}
+      </button>
+      {open ? (
+        <div className="mt-2 flex flex-col gap-3">
+          <label className="block">
+            <span className="font-body text-[12px] text-on-surface-muted">Wins</span>
+            <input
+              value={wins}
+              maxLength={1000}
+              onChange={(event) => setWins(event.target.value)}
+              placeholder="One line"
+              className={`${INPUT_CLASS} mt-1.5`}
+            />
+          </label>
+          <label className="block">
+            <span className="font-body text-[12px] text-on-surface-muted">Open loops</span>
+            <input
+              value={loops}
+              maxLength={1000}
+              onChange={(event) => setLoops(event.target.value)}
+              placeholder="Anything still open"
+              className={`${INPUT_CLASS} mt-1.5`}
+            />
+          </label>
+          <div>
+            <p className="font-body text-[12px] text-on-surface-muted">Tomorrow MIT drafts</p>
+            <div className="mt-1.5 flex flex-col gap-2">
+              {([0, 1, 2] as const).map((index) => (
+                <input
+                  key={index}
+                  value={drafts[index]}
+                  maxLength={160}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    setDrafts((current) => {
+                      const copy: [string, string, string] = [...current];
+                      copy[index] = next;
+                      return copy;
+                    });
+                  }}
+                  placeholder={`Draft ${index + 1}`}
+                  aria-label={`Tomorrow MIT draft ${index + 1}`}
+                  className={INPUT_CLASS}
+                />
+              ))}
+            </div>
+          </div>
+          {error ? (
+            <p role="alert" className="font-body text-[13px] text-on-surface-variant">
+              {error}
+            </p>
+          ) : null}
+          <button
+            type="button"
+            className={`${PRIMARY_PILL_CLASS} self-start`}
+            disabled={busy}
+            onClick={() => void saveEvening()}
+          >
+            {busy ? 'Saving…' : 'Save evening shutdown'}
+          </button>
+        </div>
+      ) : null}
       <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1">
         <Link
           href={`/journal?date=${todayDate}`}
@@ -479,20 +869,26 @@ function EveningShutdownStrip({ data }: { data: OSPayload }) {
         >
           Open evening review →
         </Link>
-        {showWeeklyReview ? (
-          <Link
-            href="/journal?view=review"
-            className={`inline-flex min-h-11 items-center font-body text-[14px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
-          >
-            Weekly review →
-          </Link>
-        ) : null}
+        <Link
+          href="/journal?view=review"
+          className={`inline-flex min-h-11 items-center font-body text-[14px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+        >
+          {showWeeklyReview ? 'Weekly review →' : 'Journal review →'}
+        </Link>
       </div>
     </section>
   );
 }
 
-function TodayWorkbench({ data, view }: { data: OSPayload; view: TodayView }) {
+function TodayWorkbench({
+  data,
+  view,
+  insights,
+}: {
+  data: OSPayload;
+  view: TodayView;
+  insights: PersonalInsights | null;
+}) {
   const { activeFocus, pauseFocus, resumeFocus } = useOS();
   const router = useRouter();
   const todayDate = data.todayDate;
@@ -610,6 +1006,8 @@ function TodayWorkbench({ data, view }: { data: OSPayload; view: TodayView }) {
         </div>
       </header>
       <QuietDueStrip data={data} />
+      <IllnessSignalStrip insights={insights} />
+      <TravelModeStrip data={data} />
       <ActiveExperimentStrip data={data} />
       <div
         id="today-focus-bar"
@@ -617,6 +1015,7 @@ function TodayWorkbench({ data, view }: { data: OSPayload; view: TodayView }) {
       >
         <FocusBar />
       </div>
+      {view === 'day' ? <MorningCheckInStrip data={data} /> : null}
       {view === 'vault' ? (
         <div className="mt-6 flex flex-col gap-6">
           <SpacedReviewQueue data={data} />
@@ -629,7 +1028,6 @@ function TodayWorkbench({ data, view }: { data: OSPayload; view: TodayView }) {
           </div>
           <div className="flex min-w-0 flex-col gap-6 lg:col-span-5">
             <DailyProtocolPanel />
-            <SpacedReviewQueue data={data} />
             <HorizonsPanel />
             <ScratchpadPanel />
             {showEvening ? <EveningShutdownStrip data={data} /> : null}
@@ -641,7 +1039,7 @@ function TodayWorkbench({ data, view }: { data: OSPayload; view: TodayView }) {
 }
 
 function TodayRoute() {
-  const { data, loading, error, refresh } = useOS();
+  const { data, loading, error, refresh, insights } = useOS();
   const searchParams = useSearchParams();
   const [retrying, setRetrying] = useState(false);
   const view: TodayView = searchParams.get('view') === 'vault' ? 'vault' : 'day';
@@ -674,7 +1072,7 @@ function TodayRoute() {
               </button>
             </div>
           ) : null}
-          <TodayWorkbench data={data} view={view} />
+          <TodayWorkbench data={data} view={view} insights={insights} />
         </>
       ) : error ? (
         <section className={`${CARD_CLASS} mx-auto mt-10 w-full max-w-md`}>

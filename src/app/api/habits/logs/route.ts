@@ -13,6 +13,13 @@ const ToggleHabitLogSchema = z.object({
   completed: z.boolean(),
 });
 
+const SetHabitExemptSchema = z.object({
+  action: z.literal('set_exempt'),
+  habit_id: UuidString,
+  day_date: DateString,
+  exempt_reason: z.enum(['planned_rest', 'travel']).nullable(),
+});
+
 function statusForDbError(code: string | undefined): number {
   if (code === 'P0002') return 404;
   if (code === '22023') return 400;
@@ -68,6 +75,32 @@ export async function POST(request: Request) {
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
+
+  if (body && typeof body === 'object' && 'action' in body && body.action === 'set_exempt') {
+    const exemptParsed = SetHabitExemptSchema.safeParse(body);
+    if (!exemptParsed.success) {
+      metric('habits.exempt.saved', 1, { outcome: 'error' });
+      return NextResponse.json({ error: 'Invalid habit exemption fields' }, { status: 400 });
+    }
+
+    const { data, error } = await supabase.rpc('set_habit_log_exempt', {
+      p_habit_id: exemptParsed.data.habit_id,
+      p_day_date: exemptParsed.data.day_date,
+      p_exempt_reason: (exemptParsed.data.exempt_reason ?? null) as unknown as string,
+    });
+
+    if (error || !data) {
+      metric('habits.exempt.saved', 1, { outcome: 'error' });
+      return NextResponse.json(
+        { error: error?.message || 'Could not save habit exemption' },
+        { status: statusForDbError(error?.code) },
+      );
+    }
+
+    metric('habits.exempt.saved', 1, { outcome: 'success' });
+    return NextResponse.json({ log: data });
+  }
+
   const parsed = ToggleHabitLogSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: 'Invalid habit log fields' }, { status: 400 });

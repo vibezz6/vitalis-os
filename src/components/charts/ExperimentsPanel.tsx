@@ -195,7 +195,8 @@ export function ExperimentsPanel() {
         <div className="flex min-w-0 flex-col gap-1">
           <h2 className="font-headline text-[20px] leading-[26px] text-on-surface">N-of-1 Lab</h2>
           <p className="font-body text-[14px] leading-5 text-on-surface-muted">
-            Compare WHOOP recovery, HRV, sleep, and focus before, during, and after a protocol.
+            Personal log of N-of-1 trials. Before, during, and after comparisons describe your own days
+            and are not causal proof.
           </p>
         </div>
         <button
@@ -325,7 +326,7 @@ export function ExperimentsPanel() {
           </div>
 
           <p className={`${METRIC} text-on-surface-muted`}>
-            Baseline {BASELINE_DAYS}d · Washout {WASHOUT_DAYS}d
+            Baseline {BASELINE_DAYS}d (n={BASELINE_DAYS} baseline days) · Washout {WASHOUT_DAYS}d
           </p>
 
           {formError ? (
@@ -350,8 +351,8 @@ export function ExperimentsPanel() {
 
       {(experiments ?? []).length === 0 ? (
         <p className={`${PANEL} px-5 py-8 text-center font-body text-[14px] leading-6 text-on-surface-muted`}>
-          Run a 14-day N-of-1 protocol — MalexOS compares your real WHOOP recovery, HRV, sleep, and
-          focus before, during, and after.
+          Start a personal N-of-1 log. MalexOS records WHOOP recovery, HRV, sleep, and focus around a
+          protocol. This is a personal log, not causal proof.
         </p>
       ) : null}
 
@@ -405,11 +406,16 @@ export function ExperimentsPanel() {
                     <p className="font-body text-[13px] text-on-surface-muted">No conclusion recorded.</p>
                   )}
                   <p className={`${METRIC} text-on-surface-muted`}>
+                    n={report.baseline.days} baseline days · n={report.intervention.days} intervention days
+                    {' · '}
                     Recovery {report.deltas.recovery != null ? signed(report.deltas.recovery, 0, '%') : '—'}
                     {' · '}
                     HRV {report.deltas.hrv != null ? signed(report.deltas.hrv, 1, ' ms') : '—'}
                     {' · '}
                     Focus {report.deltas.focusMin != null ? signed(report.deltas.focusMin, 0, 'm') : '—'}
+                  </p>
+                  <p className="font-body text-[12px] leading-4 text-on-surface-muted">
+                    Personal log, not causal proof.
                   </p>
                 </li>
               );
@@ -641,6 +647,10 @@ function ActiveExperimentCard({
                 {experiment.hypothesis}
               </p>
             ) : null}
+            <p className={`${METRIC} text-on-surface-muted`}>
+              Personal log · n={report.baseline.days} baseline days · n={report.intervention.days}{' '}
+              intervention days. Deltas describe this trial, not causal proof.
+            </p>
           </div>
           <span className="inline-flex items-center rounded-full border border-outline px-2.5 py-1 font-mono text-[11px] leading-4 text-on-surface-variant tabular-nums">
             {phasePill(report, experiment)}

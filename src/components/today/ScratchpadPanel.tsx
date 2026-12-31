@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useOS } from '@/components/OSProvider';
 
 const FOCUS_CLASS =
@@ -81,6 +81,7 @@ export function ScratchpadPanel() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<PromoteNotice | null>(null);
   const [promoting, setPromoting] = useState(false);
+  const [saveConfirm, setSaveConfirm] = useState(false);
   const body = draft ?? serverBody;
   const bodyRef = useRef(body);
   const savedRef = useRef(serverBody);
@@ -150,6 +151,12 @@ export function ScratchpadPanel() {
     const id = window.setTimeout(() => setNotice(null), 6000);
     return () => window.clearTimeout(id);
   }, [notice]);
+
+  useEffect(() => {
+    if (!saveConfirm) return;
+    const id = window.setTimeout(() => setSaveConfirm(false), 2500);
+    return () => window.clearTimeout(id);
+  }, [saveConfirm]);
 
   function scheduleSave() {
     if (timerRef.current != null) window.clearTimeout(timerRef.current);
@@ -222,6 +229,43 @@ export function ScratchpadPanel() {
         setDraft(null);
       }
     });
+  }
+
+  async function flushNow() {
+    if (timerRef.current != null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    const nextBody = bodyRef.current;
+    if (nextBody === savedRef.current) {
+      dirtyRef.current = false;
+      setStatus('Saved');
+      setDraft(null);
+      setSaveConfirm(true);
+      return;
+    }
+    setStatus('Saving…');
+    setError(null);
+    const result = await saveScratchpad(nextBody);
+    if (!result.ok) {
+      dirtyRef.current = true;
+      setStatus('Unsaved');
+      setError(result.error || 'Could not save scratchpad.');
+      return;
+    }
+    savedRef.current = result.scratchpad?.body ?? nextBody;
+    if (bodyRef.current === nextBody) {
+      dirtyRef.current = false;
+      setStatus('Saved');
+      setDraft(null);
+    }
+    setSaveConfirm(true);
+  }
+
+  function onScratchKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 's') return;
+    event.preventDefault();
+    void flushNow();
   }
 
   function rememberSelection() {
@@ -354,6 +398,7 @@ export function ScratchpadPanel() {
         onSelect={rememberSelection}
         onKeyUp={rememberSelection}
         onMouseUp={rememberSelection}
+        onKeyDown={onScratchKeyDown}
         onBlur={() => flush()}
         className={`mt-3 min-h-[120px] w-full resize-none rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3.5 py-2.5 font-body text-[16px] leading-6 text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline sm:text-[14px] ${FOCUS_CLASS}`}
       />
@@ -398,6 +443,11 @@ export function ScratchpadPanel() {
             Undo
           </button>
         </div>
+      ) : null}
+      {saveConfirm ? (
+        <p role="status" className="mt-2 font-body text-[13px] text-on-surface-variant">
+          Saved
+        </p>
       ) : null}
       {error ? (
         <p role="alert" className="mt-2 font-body text-[13px] text-on-surface-variant">

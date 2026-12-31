@@ -412,6 +412,7 @@ describe('habit adherence, day archive, and weekly review', () => {
           avg_live_hr: null,
           max_live_hr: null,
           total_volume_lb: 4200,
+          deleted_at: null,
           created_at: '2026-12-30T00:25:00.000Z',
           sets: [],
         },

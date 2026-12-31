@@ -11,7 +11,7 @@ import {
 } from 'react';
 import { computeElapsedMs, formatFocusClock, useLiveNowMs } from '@/components/AmbientTabController';
 import { useOS } from '@/components/OSProvider';
-import { formatMinutes, getTimeOfDayNow } from '@/lib/format';
+import { formatDateShort, formatMinutes, getTimeOfDayNow } from '@/lib/format';
 import type { Task, TimeOfDay } from '@/types/os';
 
 const CARD_CLASS = 'rounded-2xl bg-surface/85 border border-outline-subtle p-5 sm:p-6 flex flex-col gap-3.5';
@@ -22,6 +22,8 @@ const FOCUS_CLASS =
 const INPUT_CLASS = `min-h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline sm:text-[14px] ${FOCUS_CLASS}`;
 const OPEN_LINK_CLASS = `-my-2 inline-flex min-h-11 items-center rounded-full px-2 text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`;
 const PILL_CLASS = `inline-flex min-h-11 max-w-full items-center truncate rounded-full border border-outline-subtle bg-surface-container-low px-2.5 font-body text-[12px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`;
+const CHIP_CLASS =
+  'inline-flex items-center rounded-full border border-outline-subtle bg-surface-container-low px-2 py-0.5 font-mono text-[11px] leading-4 text-on-surface-muted tabular-nums';
 const QUIET_ACTION_CLASS = `inline-flex min-h-11 items-center rounded-full px-2 font-body text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`;
 const RATING_BTN_CLASS = `inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border font-mono text-[12px] tabular-nums transition-colors duration-100 ${FOCUS_CLASS}`;
 const SAVE_BTN_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full border border-outline bg-surface-container-low px-3 font-body text-[12px] font-medium text-on-surface transition-colors duration-100 hover:border-outline ${FOCUS_CLASS}`;
@@ -174,6 +176,8 @@ export function TodayGlanceCard() {
     : `Protocol · ${protocolDoneCount}/${protocolHabits.length}`;
   const showMitInput = mits.length < 3 && nextFreeSlot != null;
   const timeOfDayLabel = TIME_OF_DAY_LABEL[getTimeOfDayNow(timezone)];
+  const travelUntil = data.profile.travel_until;
+  const travelActive = Boolean(travelUntil && travelUntil >= data.todayDate);
 
   function handleToggleMit(task: Task) {
     const nextDone = task.status !== 'done';
@@ -299,6 +303,10 @@ export function TodayGlanceCard() {
           Open →
         </Link>
       </header>
+
+      {travelActive && travelUntil ? (
+        <p className={`${CHIP_CLASS} self-start`}>Travel mode until {formatDateShort(travelUntil)}</p>
+      ) : null}
 
       <div className="flex flex-col gap-1">
         {mits.length > 0 ? (

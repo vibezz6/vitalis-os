@@ -138,7 +138,7 @@ function weeklyDoneCount(
 }
 
 export function DailyProtocolPanel() {
-  const { data, createHabit, archiveHabit, toggleHabit, updateHabit } = useOS();
+  const { data, createHabit, archiveHabit, toggleHabit, updateHabit, refresh } = useOS();
   const [addOpen, setAddOpen] = useState(false);
   const [name, setName] = useState('');
   const [cadence, setCadence] = useState<HabitCadence>('daily');
@@ -151,6 +151,8 @@ export function DailyProtocolPanel() {
   const [menuId, setMenuId] = useState<string | null>(null);
   const [restoreConflictId, setRestoreConflictId] = useState<string | null>(null);
   const [restoreName, setRestoreName] = useState('');
+  const [exemptOverride, setExemptOverride] = useState<Record<string, boolean>>({});
+  const [exemptBusyId, setExemptBusyId] = useState<string | null>(null);
 
   const todayDate = data?.todayDate ?? '';
   const activeHabits = useMemo(
@@ -174,6 +176,13 @@ export function DailyProtocolPanel() {
       keys.add(`${log.habit_id}:${log.day_date}`);
     }
     return keys;
+  }, [data?.habitLogs]);
+  const exemptMap = useMemo(() => {
+    const map = new Map<string, boolean>();
+    for (const log of data?.habitLogs ?? []) {
+      map.set(`${log.habit_id}:${log.day_date}`, Boolean(log.exempt_reason));
+    }
+    return map;
   }, [data?.habitLogs]);
   const days = useMemo(() => (todayDate ? lastFourteenDays(todayDate) : []), [todayDate]);
   const doneTodayCount = activeHabits.filter(
@@ -234,6 +243,50 @@ export function DailyProtocolPanel() {
     setError(null);
     const result = await toggleHabit(habit.id, todayDate, nextCompleted);
     if (!result.ok) setError(result.error || 'Could not update habit.');
+  }
+
+  async function handleExempt(habit: Habit, isExempt: boolean) {
+    const nextExempt = !isExempt;
+    setError(null);
+    setExemptBusyId(habit.id);
+    setExemptOverride((prev) => ({ ...prev, [habit.id]: nextExempt }));
+    try {
+      const res = await fetch('/api/habits/logs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'set_exempt',
+          habit_id: habit.id,
+          day_date: todayDate,
+          exempt_reason: nextExempt ? 'planned_rest' : null,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setExemptOverride((prev) => {
+          const next = { ...prev };
+          delete next[habit.id];
+          return next;
+        });
+        setError(json.error || 'Could not update rest day.');
+        return;
+      }
+      await (refresh as (force?: boolean) => Promise<void>)(true);
+      setExemptOverride((prev) => {
+        const next = { ...prev };
+        delete next[habit.id];
+        return next;
+      });
+    } catch {
+      setExemptOverride((prev) => {
+        const next = { ...prev };
+        delete next[habit.id];
+        return next;
+      });
+      setError('Network error updating rest day.');
+    } finally {
+      setExemptBusyId(null);
+    }
   }
 
   async function handleArchive(habit: Habit) {
@@ -328,7 +381,8 @@ export function DailyProtocolPanel() {
     const key = `${habit.id}:${todayDate}`;
     const checked = completedMap.get(key) === true;
     const logged = loggedKeys.has(key);
-    const skipped = logged && !checked;
+    const isExempt = exemptOverride[habit.id] ?? exemptMap.get(key) === true;
+    const skipped = logged && !checked && !isExempt;
     const completedIn14 = days.filter(
       (day) => completedMap.get(`${habit.id}:${day}`) === true,
     ).length;
@@ -375,11 +429,24 @@ export function DailyProtocolPanel() {
               </button>
             )}
           </div>
-          {skipped ? (
+          {isExempt ? (
+            <span className="rounded-full border border-outline-subtle px-2 py-0.5 font-body text-[11px] text-on-surface-muted">
+              Rest
+            </span>
+          ) : skipped ? (
             <span className="rounded-full border border-outline-subtle px-2 py-0.5 font-body text-[11px] text-on-surface-muted">
               Skipped
             </span>
           ) : null}
+          <button
+            type="button"
+            className={QUIET_PILL_CLASS}
+            aria-pressed={isExempt}
+            disabled={exemptBusyId === habit.id}
+            onClick={() => void handleExempt(habit, isExempt)}
+          >
+            {isExempt ? 'Clear rest' : 'Rest'}
+          </button>
           <span className="shrink-0 font-mono text-[12px] tabular-nums text-on-surface-muted">
             {progressLabel}
           </span>

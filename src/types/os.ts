@@ -499,6 +499,58 @@ export interface StrengthAnalytics {
   strainBridge: StrengthStrainBridge;
 }
 
+export interface HrvCvSummary {
+  cv14d: number | null;
+  cv30d: number | null;
+  sampleDays14d: number;
+  sampleDays30d: number;
+  state: InsightReadiness;
+}
+
+export interface SleepTimingSummary {
+  avgMidpointMin: number | null;
+  weekdayMidpointMin: number | null;
+  weekendMidpointMin: number | null;
+  socialJetlagHours: number | null;
+  driftMinPer30d: number | null;
+  sampleNights: number;
+  weekdayNights: number;
+  weekendNights: number;
+  state: InsightReadiness;
+}
+
+export interface IllnessSignalItem {
+  metric: 'rhr' | 'hrv' | 'respiratory_rate' | 'skin_temp';
+  label: string;
+  deltaText: string;
+  dates: string[];
+}
+
+export interface IllnessEarlyWarning {
+  active: boolean;
+  state: InsightReadiness;
+  consecutiveNights: number;
+  triggeredCount: number;
+  signals: IllnessSignalItem[];
+  baselineDays: number;
+  summary: string | null;
+}
+
+export interface DeepWorkStats {
+  deepWorkMin: number;
+  totalFocusMin: number;
+  ratioPct: number | null;
+  longestBlockMin: number | null;
+  sampleSessions: number;
+}
+
+export interface WearCoverageSummary {
+  coveredDays: number;
+  windowDays: number;
+  pct: number;
+  isLow: boolean;
+}
+
 export interface PersonalInsights {
   range: OSRange;
   syncedDaysInRange: number;
@@ -529,6 +581,11 @@ export interface PersonalInsights {
   subjectMastery: SubjectMasteryRow[];
   hrvPeak: number | null;
   rhrFloor: number | null;
+  hrvCv?: HrvCvSummary;
+  sleepTiming?: SleepTimingSummary;
+  illnessSignal?: IllnessEarlyWarning;
+  deepWorkStats?: DeepWorkStats;
+  wearCoverage14d?: WearCoverageSummary;
 }
 
 export interface CurrentVitals {

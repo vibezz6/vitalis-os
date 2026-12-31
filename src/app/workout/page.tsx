@@ -15,6 +15,8 @@ import {
 import { ChevronDown, Search, X } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { useOS } from '@/components/OSProvider';
+import { PlateCalculatorPopover } from '@/components/workout/PlateCalculatorPopover';
+import { useWakeLock } from '@/lib/hooks/useWakeLock';
 import {
   extractZoneMinutes,
   formatDateInTimeZone,
@@ -159,6 +161,8 @@ type PendingAction =
   | { kind: 'repeat'; session: SessionWithSets }
   | { kind: 'whoop'; workout: WhoopWorkout };
 
+type RecoveryStartMode = 'full' | 'amber' | 'red';
+
 const STRAIN_CIRCUMFERENCE = 144.51;
 const FEED_PAGE_SIZE = 6;
 const MAX_SETS_PER_EXERCISE = 20;
@@ -288,8 +292,93 @@ function compactRecency(days: number | null | undefined): string {
 
 function recoveryTemplateCue(score: number): string {
   if (score >= 67) return 'Green recovery — ready for full template volume';
-  if (score >= 34) return 'Amber recovery — standard working sets, watch top-end load';
-  return 'Red recovery — consider reduced volume or mobility';
+  if (score >= 34) return 'Amber recovery — start full or drop 1 set';
+  return 'Red recovery — start full or drop 1 set at ~80% load';
+}
+
+function recoveryStartZone(score: number | null): 'green' | 'amber' | 'red' | null {
+  if (score == null || !Number.isFinite(score)) return null;
+  if (score >= 67) return 'green';
+  if (score >= 34) return 'amber';
+  return 'red';
+}
+
+function roundTo2_5(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.max(0, Math.round(value / 2.5) * 2.5);
+}
+
+function parseTargetReps(repRange: string, fallback = 0): number {
+  const matches = repRange.match(/\d+/g);
+  if (!matches || matches.length === 0) return fallback;
+  return Math.max(...matches.map((part) => Number(part)).filter((n) => Number.isFinite(n) && n > 0), fallback);
+}
+
+function lastGhostWeightLb(ghost: ExerciseGhost | undefined): number {
+  if (!ghost) return 0;
+  for (let i = ghost.lastSets.length - 1; i >= 0; i -= 1) {
+    if (ghost.lastSets[i].weightLb > 0) return ghost.lastSets[i].weightLb;
+  }
+  return ghost.bestWeightLb > 0 ? ghost.bestWeightLb : 0;
+}
+
+function applyRecoveryPreview(
+  exercise: DraftExercise,
+  item: TemplateExerciseItem,
+  ghost: ExerciseGhost | undefined,
+  mode: RecoveryStartMode,
+): DraftExercise {
+  if (mode === 'full') return exercise;
+  const reducedCount = Math.max(1, exercise.sets.length - 1);
+  const next: DraftExercise = { ...exercise, sets: exercise.sets.slice(0, reducedCount) };
+  if (mode !== 'red') return next;
+
+  const loadType = effectiveLoadType(next);
+  const targetReps = toNumber(item.target_reps) ?? parseTargetReps(next.repRange, 0);
+  const reducedReps = targetReps > 0 ? Math.max(1, Math.round(targetReps * 0.8)) : 0;
+  const sourceWeight =
+    (toNumber(item.target_weight_lb) ?? 0) > 0 ? Number(item.target_weight_lb) : lastGhostWeightLb(ghost);
+  const reducedWeight = loadType === 'bodyweight' ? 0 : roundTo2_5(sourceWeight * 0.8);
+
+  return {
+    ...next,
+    repRange: loadType === 'bodyweight' && reducedReps > 0 ? String(reducedReps) : next.repRange,
+    sets: next.sets.map((set) => ({
+      ...set,
+      hintWeight: reducedWeight > 0 ? formatWeight(reducedWeight) : set.hintWeight,
+      hintReps:
+        loadType === 'bodyweight' && reducedReps > 0
+          ? String(reducedReps)
+          : set.hintReps,
+    })),
+  };
+}
+
+function allLastSetsHitTarget(ghost: ExerciseGhost | undefined, targetReps: number): boolean {
+  if (!ghost || ghost.lastSets.length === 0 || targetReps <= 0) return false;
+  return ghost.lastSets.every((set) => set.reps >= targetReps);
+}
+
+function overloadSuggestion(loadType: LoadType): { label: string; weightDelta: number; repsDelta: number } {
+  if (loadType === 'bodyweight') {
+    return { label: 'All sets hit target last time · Try +1 rep', weightDelta: 0, repsDelta: 1 };
+  }
+  if (loadType === 'per_hand') {
+    return { label: 'All sets hit target last time · Try +1.25 lb/hand', weightDelta: 1.25, repsDelta: 0 };
+  }
+  return { label: 'All sets hit target last time · Try +2.5 lb', weightDelta: 2.5, repsDelta: 0 };
+}
+
+function representativeWeightLb(ex: DraftExercise, ghost: ExerciseGhost | undefined): number {
+  for (let i = 0; i < ex.sets.length; i += 1) {
+    const entered = toNumber(ex.sets[i].weight);
+    if (entered != null && entered > 0) return entered;
+  }
+  for (let i = 0; i < ex.sets.length; i += 1) {
+    const hinted = toNumber(hintsFor(ex, i, ghost).weight);
+    if (hinted != null && hinted > 0) return hinted;
+  }
+  return lastGhostWeightLb(ghost);
 }
 
 function restTargetFrom(value: unknown): number {
@@ -694,6 +783,10 @@ function isImeSafeEnter(e: KeyboardEvent<HTMLInputElement>): boolean {
   return e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229;
 }
 
+function isModEnter(e: KeyboardEvent<HTMLElement>): boolean {
+  return e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && e.keyCode !== 229;
+}
+
 function selectOnFocus(e: FocusEvent<HTMLInputElement>) {
   const el = e.currentTarget;
   el.select();
@@ -771,6 +864,7 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
   const draftRef = useRef<WorkoutDraft | null>(draft);
   const [summary, setSummary] = useState<SessionSummary | null>(null);
   const [pending, setPending] = useState<PendingAction | null>(null);
+  useWakeLock(Boolean(draft && (draft.exercises.length > 0 || draft.lastSetDoneAt != null)));
 
   function updateDraft(next: WorkoutDraft | null | ((prev: WorkoutDraft | null) => WorkoutDraft | null)) {
     const resolved = typeof next === 'function' ? next(draftRef.current) : next;
@@ -804,11 +898,18 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
     });
   }
 
-  function startFromTemplate(template: WorkoutTemplate) {
+  function startFromTemplate(template: WorkoutTemplate, mode: RecoveryStartMode = 'full') {
     startSession(
       template.name,
       template.focus,
-      templateExercises(template).map((item) => buildExercise(item, catalog, !template.isBuiltIn)),
+      templateExercises(template).map((item) =>
+        applyRecoveryPreview(
+          buildExercise(item, catalog, !template.isBuiltIn),
+          item,
+          data.exerciseGhosts[item.slug],
+          mode,
+        ),
+      ),
     );
   }
 
@@ -1286,16 +1387,19 @@ function WhoopWorkoutCard({
 
 function TemplateGrid({
   data,
+  recovery,
   onPick,
 }: {
   data: OSPayload;
-  onPick: (template: WorkoutTemplate) => void;
+  recovery: number | null;
+  onPick: (template: WorkoutTemplate, mode?: RecoveryStartMode) => void;
 }) {
   const saved = data.workoutTemplates.filter((t) => !t.isBuiltIn);
   const groups = [
     { label: 'Your templates', items: saved },
     { label: 'Built-in templates', items: BUILTIN_TEMPLATES },
   ].filter((group) => group.items.length > 0);
+  const zone = recoveryStartZone(recovery);
 
   return (
     <div className="flex flex-col gap-4">
@@ -1305,20 +1409,51 @@ function TemplateGrid({
           <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
             {group.items.map((template) => {
               const count = templateExercises(template).length;
+              const meta = (
+                <>
+                  <span className="font-body text-sm font-medium text-on-surface">{template.name}</span>
+                  <span className="font-body text-xs text-on-surface-variant">
+                    {template.focus || template.description || 'Custom split'}
+                  </span>
+                  <span className="mt-auto pt-1 font-mono text-[11px] tabular-nums text-on-surface-muted">
+                    {plural(count, 'exercise')}
+                  </span>
+                </>
+              );
+              if (zone === 'amber' || zone === 'red') {
+                return (
+                  <li key={template.id}>
+                    <div className="flex h-full min-h-11 w-full flex-col gap-1 rounded-xl border border-outline-subtle bg-surface-container-low p-4 text-left">
+                      {meta}
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onPick(template, 'full')}
+                          className={`${primaryButtonClass} min-h-11 px-3.5 text-[13px]`}
+                        >
+                          Start full
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onPick(template, zone)}
+                          className={quietButtonClass}
+                        >
+                          {zone === 'amber' ? 'Start Amber (-1 set)' : 'Start Red (-1 set, ~80% load)'}
+                        </button>
+                      </div>
+                    </div>
+                  </li>
+                );
+              }
               return (
                 <li key={template.id}>
                   <button
                     type="button"
-                    onClick={() => onPick(template)}
+                    onClick={() => onPick(template, 'full')}
                     className={`flex h-full min-h-11 w-full flex-col gap-1 rounded-xl border border-outline-subtle bg-surface-container-low p-4 text-left transition-colors duration-100 hover:border-outline hover:bg-surface-container ${FOCUS_CLASS}`}
                   >
-                    <span className="font-body text-sm font-medium text-on-surface">{template.name}</span>
-                    <span className="font-body text-xs text-on-surface-variant">
-                      {template.focus || template.description || 'Custom split'}
-                    </span>
-                    <span className="mt-auto pt-1 font-mono text-[11px] tabular-nums text-on-surface-muted">
-                      {plural(count, 'exercise')}
-                    </span>
+                    {meta}
+                    <span className="sr-only">Start</span>
                   </button>
                 </li>
               );
@@ -1443,7 +1578,7 @@ function TrainingLog({
   summary: SessionSummary | null;
   pending: PendingAction | null;
   setPending: (next: PendingAction | null) => void;
-  onStartTemplate: (template: WorkoutTemplate) => void;
+  onStartTemplate: (template: WorkoutTemplate, mode?: RecoveryStartMode) => void;
   onStartBlank: () => void;
   onRepeat: (session: SessionWithSets) => void;
   onStartWhoop: (workout: WhoopWorkout) => void;
@@ -1473,6 +1608,22 @@ function TrainingLog({
   const [customEquipment, setCustomEquipment] = useState<EquipmentType>('dumbbells');
   const [customMuscle, setCustomMuscle] = useState<MuscleGroup>('chest');
   const [customWeighted, setCustomWeighted] = useState(true);
+  const [dismissedOverload, setDismissedOverload] = useState<Record<string, boolean>>({});
+  const weightInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
+  const repsInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
+  const addSetButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const pendingFocusRef = useRef<{ setKey: string; preferWeight: boolean } | null>(null);
+  const recovery = toNumber(data.currentVitals.primary?.recovery_score);
+
+  useEffect(() => {
+    const pendingFocus = pendingFocusRef.current;
+    if (!pendingFocus) return;
+    pendingFocusRef.current = null;
+    const input = pendingFocus.preferWeight
+      ? weightInputRefs.current.get(pendingFocus.setKey) ?? repsInputRefs.current.get(pendingFocus.setKey)
+      : repsInputRefs.current.get(pendingFocus.setKey);
+    input?.focus();
+  }, [draft]);
 
   function resetTransient() {
     setPanel(null);
@@ -1484,9 +1635,78 @@ function TrainingLog({
     setQuery('');
   }
 
-  function pickTemplate(template: WorkoutTemplate) {
+  function pickTemplate(template: WorkoutTemplate, mode: RecoveryStartMode = 'full') {
     resetTransient();
-    onStartTemplate(template);
+    onStartTemplate(template, mode);
+  }
+
+  function focusSetField(exercise: DraftExercise, set: DraftSet | undefined): boolean {
+    if (!set) return false;
+    if (showsWeight(exercise)) {
+      const weightEl = weightInputRefs.current.get(set.key);
+      if (weightEl) {
+        weightEl.focus();
+        return true;
+      }
+    }
+    const repsEl = repsInputRefs.current.get(set.key);
+    if (repsEl) {
+      repsEl.focus();
+      return true;
+    }
+    return false;
+  }
+
+  function focusAfterLoggedSet(exKey: string, index: number) {
+    if (!draft) return;
+    const exIndex = draft.exercises.findIndex((item) => item.key === exKey);
+    if (exIndex < 0) return;
+    const exercise = draft.exercises[exIndex];
+    if (focusSetField(exercise, exercise.sets[index + 1])) return;
+    for (let i = exIndex + 1; i < draft.exercises.length; i += 1) {
+      const next = draft.exercises[i];
+      if (focusSetField(next, next.sets[0])) return;
+      const addBtn = addSetButtonRefs.current.get(next.key);
+      if (addBtn) {
+        addBtn.focus();
+        return;
+      }
+    }
+    addSetButtonRefs.current.get(exercise.key)?.focus();
+  }
+
+  function addSetToExercise(ex: DraftExercise, focusNew: boolean) {
+    if (ex.sets.length >= MAX_SETS_PER_EXERCISE) return;
+    const last = ex.sets[ex.sets.length - 1];
+    const next = blankSet(last?.hintWeight ?? '', last?.hintReps ?? '');
+    updateExercise(ex.key, (item) => ({ ...item, sets: [...item.sets, next] }));
+    if (focusNew) {
+      pendingFocusRef.current = { setKey: next.key, preferWeight: showsWeight(ex) };
+    }
+  }
+
+  function applyOverload(ex: DraftExercise) {
+    const suggestion = overloadSuggestion(effectiveLoadType(ex));
+    const ghost = data.exerciseGhosts[ex.slug];
+    updateExercise(ex.key, (item) => ({
+      ...item,
+      sets: item.sets.map((set, index) => {
+        if (set.done) return set;
+        if (suggestion.repsDelta > 0) {
+          const hints = hintsFor(item, index, ghost);
+          const base = toNumber(set.reps) ?? toNumber(hints.repsValue) ?? parseTargetReps(item.repRange, 0);
+          return { ...set, reps: String(Math.max(1, Math.round(base) + suggestion.repsDelta)) };
+        }
+        const hints = hintsFor(item, index, ghost);
+        const base = toNumber(set.weight) ?? toNumber(hints.weight) ?? lastGhostWeightLb(ghost);
+        const nextWeight = Math.round(Math.max(0, base + suggestion.weightDelta) * 100) / 100;
+        return {
+          ...set,
+          weight: Number.isInteger(nextWeight) ? String(nextWeight) : String(nextWeight),
+        };
+      }),
+    }));
+    setDismissedOverload((prev) => ({ ...prev, [ex.key]: true }));
   }
 
   function beginBlank() {
@@ -1521,17 +1741,17 @@ function TrainingLog({
     }));
   }
 
-  function toggleSet(ex: DraftExercise, index: number) {
+  function toggleSet(ex: DraftExercise, index: number): boolean {
     const set = ex.sets[index];
     if (set.done) {
       updateSet(ex.key, set.key, { done: false });
-      return;
+      return false;
     }
     const resolved = resolveSet(ex, index, data.exerciseGhosts[ex.slug]);
     if ('error' in resolved) {
       setError(resolved.error);
       document.getElementById(`${uid}-${set.key}-${resolved.field}`)?.focus();
-      return;
+      return false;
     }
     setError(null);
     patchDraft((prev) => ({
@@ -1552,6 +1772,7 @@ function TrainingLog({
           : item,
       ),
     }));
+    return true;
   }
 
   function addExercise(def: ExerciseDefinition) {
@@ -1850,7 +2071,7 @@ function TrainingLog({
             </button>
           </div>
         </header>
-        <TemplateGrid data={data} onPick={pickTemplate} />
+        <TemplateGrid data={data} recovery={recovery} onPick={pickTemplate} />
       </section>
     );
   }
@@ -1960,7 +2181,7 @@ function TrainingLog({
               Cancel
             </button>
           </div>
-          <TemplateGrid data={data} onPick={pickTemplate} />
+          <TemplateGrid data={data} recovery={recovery} onPick={pickTemplate} />
         </div>
       ) : null}
 
@@ -2000,11 +2221,26 @@ function TrainingLog({
               }
               onWeight={(setKey, weight) => updateSet(ex.key, setKey, { weight })}
               onReps={(setKey, reps) => updateSet(ex.key, setKey, { reps })}
-              onToggleSet={(index) => toggleSet(ex, index)}
-              onAddSet={() => {
-                const last = ex.sets[ex.sets.length - 1];
-                const next = blankSet(last?.hintWeight ?? '', last?.hintReps ?? '');
-                updateExercise(ex.key, (item) => ({ ...item, sets: [...item.sets, next] }));
+              onToggleSet={(index) => {
+                const completed = toggleSet(ex, index);
+                if (completed) focusAfterLoggedSet(ex.key, index);
+              }}
+              onAddSet={() => addSetToExercise(ex, false)}
+              onAddSetAndFocus={() => addSetToExercise(ex, true)}
+              overloadDismissed={dismissedOverload[ex.key] === true}
+              onApplyOverload={() => applyOverload(ex)}
+              onDismissOverload={() => setDismissedOverload((prev) => ({ ...prev, [ex.key]: true }))}
+              registerWeightInput={(setKey, el) => {
+                if (el) weightInputRefs.current.set(setKey, el);
+                else weightInputRefs.current.delete(setKey);
+              }}
+              registerRepsInput={(setKey, el) => {
+                if (el) repsInputRefs.current.set(setKey, el);
+                else repsInputRefs.current.delete(setKey);
+              }}
+              registerAddSetButton={(el) => {
+                if (el) addSetButtonRefs.current.set(ex.key, el);
+                else addSetButtonRefs.current.delete(ex.key);
               }}
               onRemoveSet={(setKey) =>
                 updateExercise(ex.key, (item) => ({
@@ -2361,6 +2597,7 @@ function ExerciseCard({
   pr,
   ghost,
   trajectory,
+  overloadDismissed,
   onRemove,
   onToggleWeight,
   onWeight,
@@ -2368,6 +2605,12 @@ function ExerciseCard({
   onToggleSet,
   onToggleWarmup,
   onAddSet,
+  onAddSetAndFocus,
+  onApplyOverload,
+  onDismissOverload,
+  registerWeightInput,
+  registerRepsInput,
+  registerAddSetButton,
   onRemoveSet,
 }: {
   idPrefix: string;
@@ -2375,6 +2618,7 @@ function ExerciseCard({
   pr: PersonalRecord | undefined;
   ghost: ExerciseGhost | undefined;
   trajectory: Exercise1RMTrajectory | undefined;
+  overloadDismissed: boolean;
   onRemove: () => void;
   onToggleWeight: () => void;
   onWeight: (setKey: string, weight: string) => void;
@@ -2382,6 +2626,12 @@ function ExerciseCard({
   onToggleSet: (index: number) => void;
   onToggleWarmup: (setKey: string) => void;
   onAddSet: () => void;
+  onAddSetAndFocus: () => void;
+  onApplyOverload: () => void;
+  onDismissOverload: () => void;
+  registerWeightInput: (setKey: string, el: HTMLInputElement | null) => void;
+  registerRepsInput: (setKey: string, el: HTMLInputElement | null) => void;
+  registerAddSetButton: (el: HTMLButtonElement | null) => void;
   onRemoveSet: (setKey: string) => void;
 }) {
   const loadType = effectiveLoadType(ex);
@@ -2394,6 +2644,20 @@ function ExerciseCard({
     : 'grid grid-cols-[2rem_minmax(0,1fr)] items-center gap-2 sm:contents';
   const amountLabel = ex.unit === 'sec' ? 'Sec' : 'Reps';
   const workingPr = pr;
+  const targetReps = parseTargetReps(ex.repRange, 0);
+  const showOverload =
+    !overloadDismissed &&
+    ex.sets.some((set) => !set.done) &&
+    allLastSetsHitTarget(ghost, targetReps);
+  const overload = showOverload ? overloadSuggestion(loadType) : null;
+  const plateWeight = representativeWeightLb(ex, ghost);
+  const showPlates = loadType !== 'bodyweight' && plateWeight > 0;
+
+  function handleSetRowKeyDown(e: KeyboardEvent<HTMLElement>) {
+    if (!isModEnter(e)) return;
+    e.preventDefault();
+    onAddSetAndFocus();
+  }
 
   return (
     <article className="flex flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-low p-3 sm:p-4">
@@ -2430,15 +2694,34 @@ function ExerciseCard({
         </button>
       </div>
 
-      {ex.loadType === 'bodyweight' ? (
-        <button
-          type="button"
-          aria-pressed={ex.addWeight}
-          onClick={onToggleWeight}
-          className={`${quietButtonClass} self-start`}
-        >
-          {ex.addWeight ? 'Remove weight' : '+ Add weight'}
-        </button>
+      {overload ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-outline-subtle bg-surface px-3 py-2">
+          <p className="min-w-0 flex-1 font-body text-[13px] text-on-surface-variant">{overload.label}</p>
+          <button type="button" className={quietButtonClass} onClick={onApplyOverload}>
+            Apply
+          </button>
+          <button type="button" className={textButtonClass} onClick={onDismissOverload}>
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+
+      {ex.loadType === 'bodyweight' || showPlates ? (
+        <div className="flex flex-wrap items-center gap-2">
+          {ex.loadType === 'bodyweight' ? (
+            <button
+              type="button"
+              aria-pressed={ex.addWeight}
+              onClick={onToggleWeight}
+              className={`${quietButtonClass} self-start`}
+            >
+              {ex.addWeight ? 'Remove weight' : '+ Add weight'}
+            </button>
+          ) : null}
+          {showPlates ? (
+            <PlateCalculatorPopover weightLb={plateWeight} loadType={loadType} exerciseName={ex.name} />
+          ) : null}
+        </div>
       ) : null}
 
       {ex.sets.length > 0 ? (
@@ -2462,6 +2745,7 @@ function ExerciseCard({
             return (
               <div
                 key={set.key}
+                onKeyDown={handleSetRowKeyDown}
                 className={`${rowGrid} rounded-xl border p-2 transition-colors duration-100 ${
                   set.done ? 'border-outline bg-surface-container-high' : 'border-transparent'
                 } ${warmup ? 'opacity-70' : ''}`}
@@ -2473,6 +2757,7 @@ function ExerciseCard({
                   {withWeight ? (
                     <input
                       id={weightId}
+                      ref={(el) => registerWeightInput(set.key, el)}
                       type="text"
                       inputMode="decimal"
                       autoComplete="off"
@@ -2485,11 +2770,19 @@ function ExerciseCard({
                         delete e.currentTarget.dataset.justFocused;
                       }}
                       onChange={(e) => onWeight(set.key, sanitizeWeight(e.target.value))}
+                      onKeyDown={(e) => {
+                        if (isModEnter(e)) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onAddSetAndFocus();
+                        }
+                      }}
                       className={setInputClass}
                     />
                   ) : null}
                   <input
                     id={repsId}
+                    ref={(el) => registerRepsInput(set.key, el)}
                     type="text"
                     inputMode="numeric"
                     autoComplete="off"
@@ -2503,6 +2796,12 @@ function ExerciseCard({
                     }}
                     onChange={(e) => onReps(set.key, sanitizeReps(e.target.value))}
                     onKeyDown={(e) => {
+                      if (isModEnter(e)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onAddSetAndFocus();
+                        return;
+                      }
                       if (isImeSafeEnter(e) && !set.done) {
                         e.preventDefault();
                         onToggleSet(i);
@@ -2562,6 +2861,7 @@ function ExerciseCard({
 
       <button
         type="button"
+        ref={registerAddSetButton}
         onClick={onAddSet}
         disabled={ex.sets.length >= MAX_SETS_PER_EXERCISE}
         aria-label={`Add a set to ${ex.name}`}

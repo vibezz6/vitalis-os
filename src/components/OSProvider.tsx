@@ -997,6 +997,12 @@ export function OSProvider({ children }: { children: ReactNode }) {
             tags: [],
             pinned: false,
             revision: 1,
+            ritual_morning_done_at: null,
+            ritual_evening_done_at: null,
+            evening_wins: null,
+            evening_open_loops: null,
+            tomorrow_mit_drafts: [],
+            deleted_at: null,
             created_at: item.bullet.created_at,
             updated_at: item.bullet.created_at,
           });
@@ -1137,6 +1143,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       tasks: data.tasks,
       habits: data.habits,
       habitLogs: data.habitLogs,
+      travelUntil: data.profile.travel_until,
       goals: data.goals,
     });
   }, [data, range]);
@@ -1963,6 +1970,9 @@ export function OSProvider({ children }: { children: ReactNode }) {
         tags: [],
         sort_order: 0,
         estimate_min: input.estimate_min ?? null,
+        recur_rule: null,
+        recur_weekday: null,
+        recur_parent_id: null,
         created_at: nowIso,
         updated_at: nowIso,
       };
@@ -2476,6 +2486,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
         habit_key: habitId,
         day_date: targetDay,
         completed,
+        exempt_reason: null,
         logged_at: nowIso,
         note: existing?.note ?? null,
         updated_at: nowIso,
@@ -3126,6 +3137,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
         takeaway: null,
         review_stage: 0,
         next_review_date: null,
+        deleted_at: null,
         created_at: nowIso,
         updated_at: nowIso,
       };

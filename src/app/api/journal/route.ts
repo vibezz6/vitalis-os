@@ -37,6 +37,18 @@ const UpsertDayEntrySchema = z.object({
   expected_revision: z.number().int().min(0).optional(),
 });
 
+const TimestampString = z.iso.datetime({ offset: true });
+
+const SaveRitualSchema = z.object({
+  action: z.literal('save_ritual'),
+  day_date: DateString,
+  ritual_morning_done_at: TimestampString.nullable().optional(),
+  ritual_evening_done_at: TimestampString.nullable().optional(),
+  evening_wins: z.string().max(1000).nullable().optional(),
+  evening_open_loops: z.string().max(1000).nullable().optional(),
+  tomorrow_mit_drafts: z.array(z.string().max(160)).max(3).optional(),
+});
+
 const PatchJournalSchema = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('promote_bullet'),
@@ -182,6 +194,55 @@ export async function POST(request: Request) {
 
     metric('journal.bullet_added', 1, { outcome: 'success' });
     return NextResponse.json({ entry, bullet: savedBullet }, { status: 201 });
+  }
+
+  if (body && typeof body === 'object' && 'action' in body && body.action === 'save_ritual') {
+    const ritualParsed = SaveRitualSchema.safeParse(body);
+    if (!ritualParsed.success) {
+      metric('journal.ritual.saved', 1, { outcome: 'error' });
+      return NextResponse.json({ error: 'Invalid ritual payload' }, { status: 400 });
+    }
+
+    const ritual = ritualParsed.data;
+    const rpcArgs: {
+      p_day_date: string;
+      p_ritual_morning_done_at?: string;
+      p_ritual_evening_done_at?: string;
+      p_evening_wins?: string;
+      p_evening_open_loops?: string;
+      p_tomorrow_mit_drafts?: Json;
+    } = { p_day_date: ritual.day_date };
+
+    if (ritual.ritual_morning_done_at) {
+      rpcArgs.p_ritual_morning_done_at = ritual.ritual_morning_done_at;
+    }
+    if (ritual.ritual_evening_done_at) {
+      rpcArgs.p_ritual_evening_done_at = ritual.ritual_evening_done_at;
+    }
+    if (ritual.evening_wins !== undefined) {
+      rpcArgs.p_evening_wins = ritual.evening_wins ?? '';
+    }
+    if (ritual.evening_open_loops !== undefined) {
+      rpcArgs.p_evening_open_loops = ritual.evening_open_loops ?? '';
+    }
+    if (ritual.tomorrow_mit_drafts !== undefined) {
+      rpcArgs.p_tomorrow_mit_drafts = ritual.tomorrow_mit_drafts
+        .map((draft) => draft.trim())
+        .filter((draft) => draft.length > 0)
+        .slice(0, 3);
+    }
+
+    const { data, error } = await supabase.rpc('save_daily_ritual', rpcArgs);
+    if (error || !data) {
+      metric('journal.ritual.saved', 1, { outcome: 'error' });
+      return NextResponse.json(
+        { error: error?.message || 'Could not save daily ritual.' },
+        { status: 500 },
+      );
+    }
+
+    metric('journal.ritual.saved', 1, { outcome: 'success' });
+    return NextResponse.json({ entry: normalizeDailyEntry(data) });
   }
 
   const dayParsed = UpsertDayEntrySchema.safeParse(body);
