@@ -311,11 +311,14 @@ export async function GET(request: Request) {
     }
 
     const dateStamp = new Date().toISOString().slice(0, 10);
-    const normalizedEntries = (dailyEntries.data ?? []).map(normalizeDailyEntry);
+    const liveSessions = (sessions.data ?? []).filter((session) => session.deleted_at == null);
+    const liveVaultItems = (vaultItems.data ?? []).filter((item) => item.deleted_at == null);
+    const normalizedEntries = (dailyEntries.data ?? [])
+      .map(normalizeDailyEntry)
+      .filter((entry) => entry.deleted_at == null);
 
     if (format === 'md-zip') {
-      const liveEntries = normalizedEntries.filter((entry) => entry.deleted_at == null);
-      const liveSessions = (sessions.data ?? []).filter((session) => session.deleted_at == null);
+      const liveEntries = normalizedEntries;
       const setsBySession = new Map<string, NonNullable<typeof sets.data>>();
       for (const set of sets.data ?? []) {
         const list = setsBySession.get(set.session_id) ?? [];
@@ -513,7 +516,7 @@ export async function GET(request: Request) {
       profile: profile.data,
       whoopDailyMetrics: daily.data ?? [],
       whoopWorkouts: whoopWorkouts.data ?? [],
-      workoutSessions: sessions.data ?? [],
+      workoutSessions: liveSessions,
       workoutSets: sets.data ?? [],
       workoutTemplates: templates.data ?? [],
       customExercises: customExercises.data ?? [],
@@ -527,7 +530,7 @@ export async function GET(request: Request) {
       goals: goals.data ?? [],
       goalMilestones: goalMilestones.data ?? [],
       scratchpad: scratchpad.data ?? null,
-      vaultItems: vaultItems.data ?? [],
+      vaultItems: liveVaultItems,
       weeklyReviews: weeklyReviews.data ?? [],
       experiments: experiments.data ?? [],
       experimentDays: experimentDays.data ?? [],

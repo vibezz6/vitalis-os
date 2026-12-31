@@ -1641,6 +1641,7 @@ export async function reconcileUnsyncedWhoopWebhooks(
 
     try {
       await syncWhoopDataForUser(admin, conn.user_id, 'incremental');
+      const userEventKeys = pending.map((row) => row.event_key);
       const { data: marked } = await admin
         .from('whoop_webhook_events')
         .update({
@@ -1649,7 +1650,7 @@ export async function reconcileUnsyncedWhoopWebhooks(
           processed_at: nowIso,
           last_error: null,
         })
-        .eq('whoop_user_id', whoopUserId)
+        .in('event_key', userEventKeys)
         .eq('synced', false)
         .select('event_key');
       syncedEvents += marked?.length ?? pending.length;

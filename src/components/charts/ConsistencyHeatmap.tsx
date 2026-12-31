@@ -126,6 +126,7 @@ export function ConsistencyHeatmap({
   onSelectDate: (date: string) => void;
 }) {
   const [mode, setMode] = useState<HeatmapMode>('recovery');
+  const [previewDate, setPreviewDate] = useState<string | null>(null);
 
   const byDate = useMemo(() => {
     const map = new Map<string, DaySummary>();
@@ -154,7 +155,7 @@ export function ConsistencyHeatmap({
     return peak;
   }, [byDate, dates]);
 
-  const summaryDate = selectedDate ?? todayDate;
+  const summaryDate = previewDate ?? selectedDate ?? todayDate;
   const summaryDay = byDate.get(summaryDate);
   const modeLabel = MODES.find((item) => item.id === mode)?.label ?? 'Recovery';
 
@@ -194,7 +195,7 @@ export function ConsistencyHeatmap({
             aria-hidden="true"
           >
             {weekdayLabels.map((label, index) => (
-              <span key={`${label}-${index}`} className="flex min-h-8 items-center sm:min-h-3.5">
+              <span key={`${label}-${index}`} className="flex min-h-11 items-center sm:min-h-3.5">
                 {label}
               </span>
             ))}
@@ -207,6 +208,7 @@ export function ConsistencyHeatmap({
               ...GRID_ROWS,
               gridTemplateColumns: `repeat(${WEEKS}, minmax(0, 1fr))`,
             }}
+            onMouseLeave={() => setPreviewDate(null)}
           >
             {dates.map((date) => {
               const day = byDate.get(date);
@@ -219,8 +221,12 @@ export function ConsistencyHeatmap({
                   aria-label={dayAriaLabel(date, day)}
                   aria-pressed={selected}
                   onClick={() => onSelectDate(date)}
-                  onFocus={() => onSelectDate(date)}
-                  className={`min-h-8 min-w-8 rounded-[3px] transition-opacity duration-100 sm:h-3.5 sm:w-3.5 sm:min-h-0 sm:min-w-0 ${FOCUS} ${
+                  onMouseEnter={() => setPreviewDate(date)}
+                  onFocus={() => setPreviewDate(date)}
+                  onBlur={() =>
+                    setPreviewDate((current) => (current === date ? null : current))
+                  }
+                  className={`min-h-11 min-w-11 rounded-[3px] transition-opacity duration-100 sm:h-3.5 sm:w-3.5 sm:min-h-0 sm:min-w-0 ${FOCUS} ${
                     selected ? 'ring-1 ring-on-surface ring-offset-1 ring-offset-surface-container-low' : ''
                   } ${isToday && !selected ? 'ring-1 ring-outline' : ''}`}
                   style={{ backgroundColor: cellFill(mode, day, peakFocus) }}

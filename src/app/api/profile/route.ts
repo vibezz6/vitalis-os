@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
-import { isValidTimeZone } from '@/lib/format';
+import { formatDateInTimeZone, isValidTimeZone } from '@/lib/format';
+
+const DayString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
 const ProfilePatchSchema = z.object({
   display_name: z.string().trim().min(1).max(60).optional(),
@@ -13,7 +15,8 @@ const ProfilePatchSchema = z.object({
   height_in: z.number().min(36).max(96).nullable().optional(),
   max_hr: z.number().int().min(120).max(230).optional(),
   manifesto: z.string().trim().max(280).optional(),
-  travel_until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  travel_from: DayString.nullable().optional(),
+  travel_until: DayString.nullable().optional(),
 });
 
 export async function PATCH(request: Request) {
@@ -35,22 +38,53 @@ export async function PATCH(request: Request) {
     updated_at: new Date().toISOString(),
   };
 
+  const needsExistingProfile =
+    parsed.data.water_bottle_ml !== undefined ||
+    parsed.data.daily_water_goal_bottles !== undefined ||
+    parsed.data.travel_until !== undefined ||
+    parsed.data.travel_from !== undefined;
+
+  const { data: existing } = needsExistingProfile
+    ? await supabase
+        .from('profiles')
+        .select('water_bottle_ml, daily_water_goal_bottles, timezone, travel_from, travel_until')
+        .eq('id', user.id)
+        .maybeSingle()
+    : { data: null };
+
   // Always keep daily_water_goal_ml derived cleanly from water_bottle_ml * daily_water_goal_bottles
   if (
     parsed.data.water_bottle_ml !== undefined ||
     parsed.data.daily_water_goal_bottles !== undefined
   ) {
-    const { data: existing } = await supabase
-      .from('profiles')
-      .select('water_bottle_ml, daily_water_goal_bottles')
-      .eq('id', user.id)
-      .maybeSingle();
-
     const bottleMl = parsed.data.water_bottle_ml ?? existing?.water_bottle_ml ?? 500;
     const goalBottles = parsed.data.daily_water_goal_bottles ?? existing?.daily_water_goal_bottles ?? 7;
     patch.water_bottle_ml = bottleMl;
     patch.daily_water_goal_bottles = goalBottles;
     patch.daily_water_goal_ml = bottleMl * goalBottles;
+  }
+
+  if (parsed.data.travel_until === null) {
+    patch.travel_until = null;
+    patch.travel_from = null;
+  } else if (parsed.data.travel_until) {
+    const travelFromProvided = parsed.data.travel_from !== undefined;
+    if (!travelFromProvided) {
+      const tz = isValidTimeZone(parsed.data.timezone)
+        ? parsed.data.timezone
+        : isValidTimeZone(existing?.timezone)
+          ? existing.timezone
+          : 'America/New_York';
+      const localToday = formatDateInTimeZone(new Date(), tz);
+      const hasActiveExistingRange =
+        Boolean(existing?.travel_from) &&
+        Boolean(existing?.travel_until) &&
+        (existing?.travel_until ?? '') >= localToday &&
+        (existing?.travel_from ?? '') <= parsed.data.travel_until;
+      if (!hasActiveExistingRange) {
+        patch.travel_from = localToday;
+      }
+    }
   }
 
   const { data, error } = await supabase

@@ -920,6 +920,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
   const insightTasks = data?.tasks;
   const insightHabits = data?.habits;
   const insightHabitLogs = data?.habitLogs;
+  const insightTravelFrom = data?.profile.travel_from;
   const insightTravelUntil = data?.profile.travel_until;
   const insightGoals = data?.goals;
 
@@ -956,6 +957,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       tasks: insightTasks,
       habits: insightHabits,
       habitLogs: insightHabitLogs,
+      travelFrom: insightTravelFrom,
       travelUntil: insightTravelUntil,
       goals: insightGoals,
     });
@@ -973,6 +975,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
     insightTasks,
     insightHabits,
     insightHabitLogs,
+    insightTravelFrom,
     insightTravelUntil,
     insightGoals,
   ]);
@@ -2001,18 +2004,29 @@ export function OSProvider({ children }: { children: ReactNode }) {
             clearPendingTasks([taskId]);
             return { ok: false, error: 'Session expired.' };
           }
-          const json = (await res.json().catch(() => ({}))) as { task?: Task; error?: string };
+          const json = (await res.json().catch(() => ({}))) as {
+            task?: Task;
+            spawnedTask?: Task | null;
+            removedSpawnId?: string | null;
+            error?: string;
+          };
           if (!res.ok || !json.task) {
             clearPendingTasks([taskId]);
             return { ok: false, error: json.error || 'Could not update task.' };
           }
           const saved = json.task;
-          setServerData((prev) =>
-            prev
-              ? { ...prev, tasks: prev.tasks.map((task) => (task.id === saved.id ? saved : task)) }
-              : prev,
-          );
-          clearPendingTasks([taskId]);
+          setServerData((prev) => {
+            if (!prev) return prev;
+            let nextTasks = prev.tasks.map((task) => (task.id === saved.id ? saved : task));
+            if (json.spawnedTask) {
+              nextTasks = mergeTaskRows(nextTasks, [json.spawnedTask]);
+            }
+            if (json.removedSpawnId) {
+              nextTasks = nextTasks.filter((task) => task.id !== json.removedSpawnId);
+            }
+            return { ...prev, tasks: nextTasks };
+          });
+          clearPendingTasks(json.removedSpawnId ? [taskId, json.removedSpawnId] : [taskId]);
           lastMutationAtRef.current = Date.now();
           return { ok: true, task: saved };
         } catch {
@@ -2454,6 +2468,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
         endpoint: '/api/habits/logs',
         method: 'POST',
         body: habitBody,
+        dedupeKey: `habit:${habitId}:${targetDay}`,
       });
       refreshQueuedMutationCount(setQueuedMutationCount);
 

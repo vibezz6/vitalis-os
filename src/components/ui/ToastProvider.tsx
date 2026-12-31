@@ -155,17 +155,31 @@ function ToastViewport({
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toast, setToast] = useState<ActiveToast | null>(null);
+  const toastRef = useRef<ActiveToast | null>(null);
+  const queueRef = useRef<ActiveToast[]>([]);
   const idRef = useRef(0);
 
-  const dismissToast = useCallback(() => {
-    setToast(null);
+  const presentToast = useCallback((next: ActiveToast | null) => {
+    toastRef.current = next;
+    setToast(next);
   }, []);
+
+  const dismissToast = useCallback(() => {
+    const queued = queueRef.current.shift() ?? null;
+    presentToast(queued);
+  }, [presentToast]);
 
   const showToast = useCallback((options: ToastOptions | string) => {
     const next = typeof options === 'string' ? { message: options } : options;
     idRef.current += 1;
-    setToast({ ...next, id: idRef.current });
-  }, []);
+    const incoming: ActiveToast = { ...next, id: idRef.current };
+    const current = toastRef.current;
+    if (current?.action && !incoming.action) {
+      queueRef.current.push(incoming);
+      return;
+    }
+    presentToast(incoming);
+  }, [presentToast]);
 
   const value = useMemo<ToastContextValue>(
     () => ({ showToast, dismissToast }),

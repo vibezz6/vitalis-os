@@ -1253,7 +1253,10 @@ function LifeOSCard({ data }: { data: OSPayload }) {
     setFeedback({ ok: false, text: result.error || 'Could not reopen this horizon.' });
   }
 
-  async function saveTravelUntil(next: string | null) {
+  async function patchTravel(
+    body: { travel_until?: string | null; travel_from?: string | null },
+    successText: string,
+  ) {
     if (travelBusy) return;
     setTravelBusy(true);
     setFeedback(null);
@@ -1261,22 +1264,27 @@ function LifeOSCard({ data }: { data: OSPayload }) {
       const res = await fetch('/api/profile', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ travel_until: next }),
+        body: JSON.stringify(body),
       });
       if (!res.ok) {
         setFeedback({ ok: false, text: await readError(res, 'Could not update travel mode.') });
         return;
       }
       await refresh(true);
-      setFeedback({
-        ok: true,
-        text: next ? `Travel mode on through ${formatDateShort(next)}.` : 'Travel mode ended.',
-      });
+      setFeedback({ ok: true, text: successText });
     } catch (err) {
       setFeedback({ ok: false, text: errorText(err, 'Could not update travel mode.') });
     } finally {
       setTravelBusy(false);
     }
+  }
+
+  function requireTravelEndDate(): string | null {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(travelDate) || travelDate < data.todayDate) {
+      setFeedback({ ok: false, text: 'Choose a travel end date of today or later.' });
+      return null;
+    }
+    return travelDate;
   }
 
   return (
@@ -1310,23 +1318,46 @@ function LifeOSCard({ data }: { data: OSPayload }) {
             />
           </div>
           {travelActive ? (
-            <button
-              type="button"
-              onClick={() => void saveTravelUntil(null)}
-              disabled={travelBusy}
-              className={BTN_SECONDARY}
-            >
-              {travelBusy ? 'Saving…' : 'End travel mode'}
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = requireTravelEndDate();
+                  if (!next) return;
+                  void patchTravel(
+                    { travel_until: next },
+                    `Travel mode on through ${formatDateShort(next)}.`,
+                  );
+                }}
+                disabled={travelBusy}
+                className={BTN_SECONDARY}
+              >
+                {travelBusy ? 'Saving…' : 'Update end date'}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void patchTravel(
+                    { travel_from: null, travel_until: null },
+                    'Travel mode ended.',
+                  )
+                }
+                disabled={travelBusy}
+                className={BTN_SECONDARY}
+              >
+                {travelBusy ? 'Saving…' : 'End travel mode'}
+              </button>
+            </>
           ) : (
             <button
               type="button"
               onClick={() => {
-                if (!/^\d{4}-\d{2}-\d{2}$/.test(travelDate) || travelDate < data.todayDate) {
-                  setFeedback({ ok: false, text: 'Choose a travel end date of today or later.' });
-                  return;
-                }
-                void saveTravelUntil(travelDate);
+                const next = requireTravelEndDate();
+                if (!next) return;
+                void patchTravel(
+                  { travel_until: next },
+                  `Travel mode on through ${formatDateShort(next)}.`,
+                );
               }}
               disabled={travelBusy}
               className={BTN_SECONDARY}

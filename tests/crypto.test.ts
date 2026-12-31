@@ -45,20 +45,24 @@ describe('WHOOP token crypto', () => {
   });
 
   it('rejects tampered ciphertext and auth tags', () => {
+    const flipFirstByte = (b64url: string) => {
+      const buf = Buffer.from(b64url, 'base64url');
+      buf[0] ^= 0xff;
+      return buf.toString('base64url');
+    };
+
     const cipher = encryptWhoopToken('token-to-tamper');
     const parts = cipher.split(':');
     expect(parts).toHaveLength(5);
 
     const tamperedTag = [...parts];
-    const tag = tamperedTag[3] ?? '';
-    tamperedTag[3] = `${tag.slice(0, -1)}${tag.endsWith('A') ? 'B' : 'A'}`;
+    tamperedTag[3] = flipFirstByte(tamperedTag[3] ?? '');
     expect(() => decryptWhoopToken(tamperedTag.join(':'))).toThrow(
       'WHOOP token could not be decrypted.',
     );
 
     const tamperedCiphertext = [...parts];
-    const body = tamperedCiphertext[4] ?? '';
-    tamperedCiphertext[4] = `${body.slice(0, -1)}${body.endsWith('A') ? 'B' : 'A'}`;
+    tamperedCiphertext[4] = flipFirstByte(tamperedCiphertext[4] ?? '');
     expect(() => decryptWhoopToken(tamperedCiphertext.join(':'))).toThrow(
       'WHOOP token could not be decrypted.',
     );

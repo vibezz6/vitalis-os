@@ -4,6 +4,7 @@ import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
 import { computeSetVolumeLb, estimate1RM, EXERCISE_CATALOG } from '@/lib/gym/catalog';
 import { formatDateInTimeZone, isValidTimeZone } from '@/lib/format';
+import { fetchAllPages } from '@/lib/os/backup';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@/types/database';
 import type { ExerciseUnit, LoadType, WorkoutSet } from '@/types/os';
@@ -57,18 +58,27 @@ async function recomputePrsForSlugs(
 ) {
   if (slugs.length === 0) return;
 
-  const [{ data: remainingSets }, { data: liveSessions }] = await Promise.all([
-    supabase
-      .from('workout_sets')
-      .select('*')
-      .eq('user_id', userId)
-      .in('exercise_slug', slugs),
-    supabase
-      .from('workout_sessions')
-      .select('id')
-      .eq('user_id', userId)
-      .is('deleted_at', null),
-  ]);
+  const [{ data: remainingSets, error: setsErr }, { data: liveSessions, error: sessionsErr }] =
+    await Promise.all([
+      fetchAllPages<Database['public']['Tables']['workout_sets']['Row']>(() =>
+        supabase
+          .from('workout_sets')
+          .select('*')
+          .eq('user_id', userId)
+          .in('exercise_slug', slugs)
+          .order('id', { ascending: true }),
+      ),
+      fetchAllPages<{ id: string }>(() =>
+        supabase
+          .from('workout_sessions')
+          .select('id')
+          .eq('user_id', userId)
+          .is('deleted_at', null)
+          .order('id', { ascending: true }),
+      ),
+    ]);
+
+  if (setsErr || sessionsErr) return;
 
   const liveSessionIds = new Set((liveSessions ?? []).map((session) => session.id));
   const bySlug = new Map<string, Database['public']['Tables']['workout_sets']['Row'][]>();
@@ -162,12 +172,15 @@ export async function GET() {
   const sessionIds = (sessions ?? []).map((session) => session.id);
   let sets: WorkoutSet[] = [];
   if (sessionIds.length > 0) {
-    const { data: setRows, error: setsError } = await supabase
-      .from('workout_sets')
-      .select('*')
-      .eq('user_id', user.id)
-      .in('session_id', sessionIds)
-      .order('set_number', { ascending: true });
+    const { data: setRows, error: setsError } = await fetchAllPages<WorkoutSet>(() =>
+      supabase
+        .from('workout_sets')
+        .select('*')
+        .eq('user_id', user.id)
+        .in('session_id', sessionIds)
+        .order('set_number', { ascending: true })
+        .order('id', { ascending: true }),
+    );
     if (setsError) return NextResponse.json({ error: setsError.message }, { status: 500 });
     sets = setRows ?? [];
   }
@@ -454,6 +467,7 @@ export async function PATCH(request: Request) {
     .select('*')
     .eq('id', id)
     .eq('user_id', user.id)
+    .is('deleted_at', null)
     .maybeSingle();
 
   if (sessionLookupErr) {
@@ -522,6 +536,7 @@ export async function PATCH(request: Request) {
     .update(sessionPatch)
     .eq('id', id)
     .eq('user_id', user.id)
+    .is('deleted_at', null)
     .select('*')
     .maybeSingle();
 

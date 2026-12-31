@@ -726,6 +726,7 @@ export type Database = {
           max_hr: number
           rest_target_pct: number
           timezone: string | null
+          travel_from: string | null
           travel_until: string | null
           updated_at: string
           voice_coach_enabled: boolean
@@ -746,6 +747,7 @@ export type Database = {
           max_hr?: number
           rest_target_pct?: number
           timezone?: string | null
+          travel_from?: string | null
           travel_until?: string | null
           updated_at?: string
           voice_coach_enabled?: boolean
@@ -765,6 +767,7 @@ export type Database = {
           max_hr?: number
           rest_target_pct?: number
           timezone?: string | null
+          travel_from?: string | null
           travel_until?: string | null
           updated_at?: string
           voice_coach_enabled?: boolean

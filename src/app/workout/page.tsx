@@ -783,6 +783,13 @@ function isImeSafeEnter(e: KeyboardEvent<HTMLInputElement>): boolean {
   return e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229;
 }
 
+function isValidFilledReps(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  const repsNum = Number(trimmed);
+  return Number.isInteger(repsNum) && repsNum >= 1 && repsNum <= 1800;
+}
+
 function isModEnter(e: KeyboardEvent<HTMLElement>): boolean {
   return e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && e.keyCode !== 229;
 }
@@ -2775,6 +2782,18 @@ function ExerciseCard({
                           e.preventDefault();
                           e.stopPropagation();
                           onAddSetAndFocus();
+                          return;
+                        }
+                        if (!isImeSafeEnter(e)) return;
+                        e.preventDefault();
+                        if (isValidFilledReps(set.reps) && !set.done) {
+                          onToggleSet(i);
+                          return;
+                        }
+                        const repsEl = document.getElementById(repsId);
+                        if (repsEl instanceof HTMLInputElement) {
+                          repsEl.focus();
+                          repsEl.select();
                         }
                       }}
                       className={setInputClass}

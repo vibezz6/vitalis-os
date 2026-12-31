@@ -133,53 +133,132 @@ type RecurringTaskRow = {
   recur_parent_id: string | null;
 };
 
-async function spawnNextWeeklyTask(
+function maxDayDate(...dates: Array<string | null | undefined>): string | null {
+  const present = dates.filter((value): value is string => Boolean(value));
+  if (present.length === 0) return null;
+  return present.reduce((latest, value) => (value > latest ? value : latest));
+}
+
+function nextWeeklyDateAfter(afterDate: string, weekday: number | null): string {
+  if (weekday == null) return shiftDayDate(afterDate, 7);
+  for (let offset = 1; offset <= 7; offset += 1) {
+    const candidate = shiftDayDate(afterDate, offset);
+    if (weekdayFromDayDate(candidate) === weekday) return candidate;
+  }
+  return shiftDayDate(afterDate, 7);
+}
+
+function dayDelta(fromDate: string, toDate: string): number {
+  return Math.round(
+    (Date.parse(`${toDate}T12:00:00Z`) - Date.parse(`${fromDate}T12:00:00Z`)) / 86_400_000,
+  );
+}
+
+async function loadUserToday(
   supabase: Awaited<ReturnType<typeof getAuthenticatedOwner>>['supabase'],
   userId: string,
-  task: RecurringTaskRow,
-) {
-  if (task.recur_rule !== 'weekly') return;
-
+): Promise<string> {
   const { data: profile } = await supabase
     .from('profiles')
     .select('timezone')
     .eq('id', userId)
     .maybeSingle();
   const tz = isValidTimeZone(profile?.timezone) ? profile.timezone : 'America/New_York';
-  const today = formatDateInTimeZone(new Date(), tz);
-  const baseDate = task.scheduled_date || task.completed_day_date || today;
-  const nextDate = shiftDayDate(baseDate, 7);
+  return formatDateInTimeZone(new Date(), tz);
+}
+
+function computeWeeklyNextDate(
+  task: RecurringTaskRow,
+  today: string,
+  completedDayDate?: string | null,
+): string {
+  const afterDate =
+    maxDayDate(task.scheduled_date, completedDayDate ?? task.completed_day_date, today) ?? today;
+  return nextWeeklyDateAfter(afterDate, task.recur_weekday);
+}
+
+async function spawnNextWeeklyTask(
+  supabase: Awaited<ReturnType<typeof getAuthenticatedOwner>>['supabase'],
+  userId: string,
+  task: RecurringTaskRow,
+) {
+  if (task.recur_rule !== 'weekly') return null;
+
+  const today = await loadUserToday(supabase, userId);
+  const nextDate = computeWeeklyNextDate(task, today);
   const parentId = task.recur_parent_id ?? task.id;
 
   const { data: existing } = await supabase
     .from('tasks')
-    .select('id')
+    .select('*')
     .eq('user_id', userId)
-    .eq('status', 'todo')
     .eq('scheduled_date', nextDate)
     .or(`recur_parent_id.eq.${parentId},id.eq.${parentId}`)
     .limit(1)
     .maybeSingle();
 
-  if (existing) return;
+  if (existing) return existing;
 
-  await supabase.from('tasks').insert({
-    user_id: userId,
-    title: task.title,
-    notes: task.notes,
-    scheduled_date: nextDate,
-    due_date: task.due_date ? shiftDayDate(task.due_date, 7) : null,
-    is_priority: false,
-    priority_slot: null,
-    goal_id: task.goal_id,
-    category: task.category,
-    tags: task.tags ?? [],
-    sort_order: task.sort_order ?? 0,
-    estimate_min: task.estimate_min,
-    recur_rule: 'weekly',
-    recur_weekday: task.recur_weekday ?? weekdayFromDayDate(nextDate),
-    recur_parent_id: parentId,
-  });
+  const dueShift =
+    task.due_date && task.scheduled_date
+      ? dayDelta(task.scheduled_date, nextDate)
+      : task.due_date
+        ? dayDelta(task.completed_day_date || today, nextDate)
+        : 0;
+
+  const { data: spawned } = await supabase
+    .from('tasks')
+    .insert({
+      user_id: userId,
+      title: task.title,
+      notes: task.notes,
+      scheduled_date: nextDate,
+      due_date: task.due_date ? shiftDayDate(task.due_date, dueShift) : null,
+      is_priority: false,
+      priority_slot: null,
+      goal_id: task.goal_id,
+      category: task.category,
+      tags: task.tags ?? [],
+      sort_order: task.sort_order ?? 0,
+      estimate_min: task.estimate_min,
+      recur_rule: 'weekly',
+      recur_weekday: task.recur_weekday ?? weekdayFromDayDate(nextDate),
+      recur_parent_id: parentId,
+    })
+    .select('*')
+    .maybeSingle();
+
+  return spawned;
+}
+
+async function removeUntouchedWeeklySpawn(
+  supabase: Awaited<ReturnType<typeof getAuthenticatedOwner>>['supabase'],
+  userId: string,
+  task: RecurringTaskRow,
+  completedDayDate: string,
+): Promise<string | null> {
+  if (task.recur_rule !== 'weekly') return null;
+
+  const today = await loadUserToday(supabase, userId);
+  const nextDate = computeWeeklyNextDate(task, today, completedDayDate);
+  const parentId = task.recur_parent_id ?? task.id;
+
+  const { data: spawned } = await supabase
+    .from('tasks')
+    .select('id')
+    .eq('user_id', userId)
+    .eq('status', 'todo')
+    .eq('recur_parent_id', parentId)
+    .eq('scheduled_date', nextDate)
+    .neq('id', task.id)
+    .limit(1)
+    .maybeSingle();
+
+  if (!spawned) return null;
+
+  const { error } = await supabase.from('tasks').delete().eq('id', spawned.id).eq('user_id', userId);
+  if (error) return null;
+  return spawned.id;
 }
 
 export async function GET() {
@@ -385,12 +464,23 @@ export async function PATCH(request: Request) {
       );
     }
 
-    if (payload.done && data.recur_rule === 'weekly') {
-      await spawnNextWeeklyTask(supabase, user.id, data);
+    let spawnedTask = null;
+    let removedSpawnId: string | null = null;
+    if (data.recur_rule === 'weekly') {
+      if (payload.done) {
+        spawnedTask = await spawnNextWeeklyTask(supabase, user.id, data);
+      } else {
+        removedSpawnId = await removeUntouchedWeeklySpawn(
+          supabase,
+          user.id,
+          data,
+          payload.completed_day_date,
+        );
+      }
     }
 
     metric('tasks.completed', 1, { outcome: 'success' });
-    return NextResponse.json({ task: data });
+    return NextResponse.json({ task: data, spawnedTask, removedSpawnId });
   }
 
   if (payload.action === 'priority') {

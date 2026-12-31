@@ -31,7 +31,7 @@ Navigation is five top-level pills: `Home · Today · Workout · Journal · Char
 
 ## Quick Self-Hosting Guide
 
-1. **Create a Supabase project** and apply the migrations in `supabase/migrations/` in chronological order (`01` → `13`). Confirm the chain with `node scripts/check-migrations.mjs`.
+1. **Create a Supabase project** and apply the migrations in `supabase/migrations/` in chronological order (`01` → `14`). Confirm the chain with `node scripts/check-migrations.mjs`.
 2. **Create a WHOOP Developer App** at [developer.whoop.com](https://developer.whoop.com):
    - Privacy Policy URL: `https://<your-domain>/privacy`
    - Redirect URI: `https://<your-domain>/api/whoop/callback`

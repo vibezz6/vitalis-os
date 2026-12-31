@@ -152,6 +152,7 @@ export function DailyProtocolPanel() {
   const [restoreConflictId, setRestoreConflictId] = useState<string | null>(null);
   const [restoreName, setRestoreName] = useState('');
   const [exemptOverride, setExemptOverride] = useState<Record<string, boolean>>({});
+  const [clearedTodayIds, setClearedTodayIds] = useState<Record<string, true>>({});
   const [exemptBusyId, setExemptBusyId] = useState<string | null>(null);
 
   const todayDate = data?.todayDate ?? '';
@@ -185,9 +186,14 @@ export function DailyProtocolPanel() {
     return map;
   }, [data?.habitLogs]);
   const days = useMemo(() => (todayDate ? lastFourteenDays(todayDate) : []), [todayDate]);
-  const doneTodayCount = activeHabits.filter(
-    (habit) => completedMap.get(`${habit.id}:${todayDate}`) === true,
-  ).length;
+  const doneTodayCount = activeHabits.filter((habit) => {
+    const key = `${habit.id}:${todayDate}`;
+    if (clearedTodayIds[habit.id] && completedMap.get(key) !== true) return false;
+    if (completedMap.get(key) === true) return true;
+    const override = exemptOverride[habit.id];
+    if (override != null) return override;
+    return exemptMap.get(key) === true;
+  }).length;
   const shouldGroup = activeHabits.some((habit) => {
     const window = asHabitWindow(habit.time_of_day);
     return window !== 'anytime';
@@ -241,6 +247,12 @@ export function DailyProtocolPanel() {
 
   async function handleToggle(habit: Habit, nextCompleted?: boolean) {
     setError(null);
+    setClearedTodayIds((prev) => {
+      if (!prev[habit.id]) return prev;
+      const next = { ...prev };
+      delete next[habit.id];
+      return next;
+    });
     const result = await toggleHabit(habit.id, todayDate, nextCompleted);
     if (!result.ok) setError(result.error || 'Could not update habit.');
   }
@@ -261,7 +273,11 @@ export function DailyProtocolPanel() {
           exempt_reason: nextExempt ? 'planned_rest' : null,
         }),
       });
-      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        cleared?: boolean;
+        log?: { completed?: boolean | null; exempt_reason?: string | null } | null;
+      };
       if (!res.ok) {
         setExemptOverride((prev) => {
           const next = { ...prev };
@@ -270,6 +286,22 @@ export function DailyProtocolPanel() {
         });
         setError(json.error || 'Could not update rest day.');
         return;
+      }
+      if (!nextExempt) {
+        const cleared =
+          json.cleared === true ||
+          json.log == null ||
+          (json.log.completed !== true && !json.log.exempt_reason);
+        if (cleared) {
+          setClearedTodayIds((prev) => ({ ...prev, [habit.id]: true }));
+        }
+      } else {
+        setClearedTodayIds((prev) => {
+          if (!prev[habit.id]) return prev;
+          const next = { ...prev };
+          delete next[habit.id];
+          return next;
+        });
       }
       await (refresh as (force?: boolean) => Promise<void>)(true);
       setExemptOverride((prev) => {
@@ -379,9 +411,13 @@ export function DailyProtocolPanel() {
 
   function renderHabitRow(habit: Habit) {
     const key = `${habit.id}:${todayDate}`;
-    const checked = completedMap.get(key) === true;
-    const logged = loggedKeys.has(key);
-    const isExempt = exemptOverride[habit.id] ?? exemptMap.get(key) === true;
+    const locallyCleared =
+      Boolean(clearedTodayIds[habit.id]) && completedMap.get(key) !== true;
+    const checked = completedMap.get(key) === true && !locallyCleared;
+    const logged = loggedKeys.has(key) && !locallyCleared;
+    const isExempt = locallyCleared
+      ? false
+      : (exemptOverride[habit.id] ?? exemptMap.get(key) === true);
     const skipped = logged && !checked && !isExempt;
     const completedIn14 = days.filter(
       (day) => completedMap.get(`${habit.id}:${day}`) === true,

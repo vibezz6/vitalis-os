@@ -182,6 +182,8 @@ export function rebuildDerived(base: OSPayload, liveFocus: ActiveFocusSession | 
     startDate: sevenDaysAgo,
     endDate: base.todayDate,
     timezone: base.timezone,
+    travelFrom: base.profile.travel_from,
+    travelUntil: base.profile.travel_until,
   }).rate;
 
   const dayArchive = buildDayArchive({

@@ -68,9 +68,26 @@ function statusForDbError(code: string | undefined): number {
   return 500;
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+  const id = new URL(request.url).searchParams.get('id');
+  if (id) {
+    if (!UuidString.safeParse(id).success) {
+      return NextResponse.json({ error: 'Missing or invalid id' }, { status: 400 });
+    }
+    const { data, error } = await supabase
+      .from('vault_items')
+      .select('*')
+      .eq('id', id)
+      .eq('user_id', user.id)
+      .is('deleted_at', null)
+      .maybeSingle();
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (!data) return NextResponse.json({ error: 'Vault item not found' }, { status: 404 });
+    return NextResponse.json({ item: data });
+  }
 
   const { data, error } = await supabase
     .from('vault_items')
@@ -101,6 +118,7 @@ export async function POST(request: Request) {
       .select('*')
       .eq('id', parsed.data.id)
       .eq('user_id', user.id)
+      .is('deleted_at', null)
       .maybeSingle();
     if (existing) {
       return NextResponse.json({ item: existing }, { status: 200 });
@@ -129,6 +147,7 @@ export async function POST(request: Request) {
         .select('*')
         .eq('id', parsed.data.id)
         .eq('user_id', user.id)
+        .is('deleted_at', null)
         .maybeSingle();
       if (raced) {
         return NextResponse.json({ item: raced }, { status: 200 });
@@ -173,6 +192,7 @@ export async function PATCH(request: Request) {
       })
       .eq('id', id)
       .eq('user_id', user.id)
+      .is('deleted_at', null)
       .select('*')
       .maybeSingle();
 

@@ -426,6 +426,8 @@ export function compileWeeklyReviewMetrics(params: {
   studySessions: StudySession[];
   goals: Goal[];
   vaultItems: VaultItem[];
+  travelFrom?: string | null;
+  travelUntil?: string | null;
 }): WeeklyReviewMetrics {
   const weekStart = params.weekStart;
   const weekEnd = shiftDayDate(weekStart, 6);
@@ -488,6 +490,8 @@ export function compileWeeklyReviewMetrics(params: {
           startDate: weekStart,
           endDate: protocolEnd,
           timezone: params.timezone,
+          travelFrom: params.travelFrom,
+          travelUntil: params.travelUntil,
         });
 
   const weekFocus = params.studySessions.filter((session) =>
@@ -632,12 +636,16 @@ function isHabitLogExempt(log: HabitLog): boolean {
 
 function isActiveTravelDay(
   dayDate: string,
+  travelFrom: string | null | undefined,
   travelUntil: string | null | undefined,
   windowEndDate: string,
 ): boolean {
   if (!travelUntil) return false;
-  if (travelUntil < windowEndDate) return false;
-  return dayDate <= travelUntil;
+  if (travelFrom) {
+    return dayDate >= travelFrom && dayDate <= travelUntil;
+  }
+  if (travelUntil < windowEndDate) return dayDate === travelUntil;
+  return dayDate >= windowEndDate && dayDate <= travelUntil;
 }
 
 export function computeHabitAdherenceWindow(params: {
@@ -646,6 +654,7 @@ export function computeHabitAdherenceWindow(params: {
   startDate: string;
   endDate: string;
   timezone?: string;
+  travelFrom?: string | null;
   travelUntil?: string | null;
 }): { completed: number; eligible: number; rate: number | null } {
   const activeDaily = params.habits.filter((h) => !h.archived && h.cadence === 'daily');
@@ -663,7 +672,7 @@ export function computeHabitAdherenceWindow(params: {
 
   const isExemptDay = (habitId: string, day: string): boolean =>
     exemptKeys.has(`${habitId}:${day}`) ||
-    isActiveTravelDay(day, params.travelUntil, params.endDate);
+    isActiveTravelDay(day, params.travelFrom, params.travelUntil, params.endDate);
 
   let eligible = 0;
   let completed = 0;
@@ -1828,6 +1837,7 @@ export function computePersonalInsights(params: {
   habits?: Habit[];
   habitLogs?: HabitLog[];
   goals?: Goal[];
+  travelFrom?: string | null;
   travelUntil?: string | null;
 }): PersonalInsights {
   const {
@@ -1845,6 +1855,7 @@ export function computePersonalInsights(params: {
     habits = [],
     habitLogs = [],
     goals = [],
+    travelFrom = null,
     travelUntil = null,
   } = params;
 
@@ -2545,6 +2556,7 @@ export function computePersonalInsights(params: {
     startDate: window7Start,
     endDate: todayDate,
     timezone,
+    travelFrom,
     travelUntil,
   });
   const habitAdherence30d = computeHabitAdherenceWindow({
@@ -2553,6 +2565,7 @@ export function computePersonalInsights(params: {
     startDate: window30Start,
     endDate: todayDate,
     timezone,
+    travelFrom,
     travelUntil,
   });
 
@@ -2965,8 +2978,9 @@ export function buildDayArchive(params: {
     const focusMinutes = studies.reduce((acc, s) => acc + s.duration_min, 0);
     const tasksCompleted = tasksByCompletedDay.get(dayDate) ?? [];
     const dayHabitLogs = habitLogsByDate.get(dayDate) ?? [];
-    const habitCompletedCount = dayHabitLogs.filter((log) => log.completed === true).length;
-    const habitLoggedCount = dayHabitLogs.length;
+    const scoredHabitLogs = dayHabitLogs.filter((log) => !isHabitLogExempt(log));
+    const habitCompletedCount = scoredHabitLogs.filter((log) => log.completed === true).length;
+    const habitLoggedCount = scoredHabitLogs.length;
     return {
       dayDate,
       whoop: whoopByDate.get(dayDate) ?? null,

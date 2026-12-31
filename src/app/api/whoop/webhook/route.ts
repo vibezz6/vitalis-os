@@ -86,6 +86,35 @@ export async function POST(request: Request) {
 
     if (insertErr?.code === '23505') {
       metric('whoop.webhook.received', 1, { outcome: 'duplicate', event_type: eventType });
+      const { data: existingEvent } = await admin
+        .from('whoop_webhook_events')
+        .select('synced, whoop_user_id')
+        .eq('event_key', eventKey)
+        .maybeSingle();
+
+      if (existingEvent && existingEvent.synced === false) {
+        const whoopId =
+          existingEvent.whoop_user_id || (whoopUserId != null ? String(whoopUserId) : null);
+        after(async () => {
+          try {
+            if (whoopId) {
+              const { data: conn } = await admin
+                .from('whoop_connections')
+                .select('user_id')
+                .eq('whoop_user_id', whoopId)
+                .maybeSingle();
+              if (conn) {
+                await reconcileUnsyncedWhoopWebhooks(admin, { userId: conn.user_id });
+                return;
+              }
+            }
+            await reconcileUnsyncedWhoopWebhooks(admin);
+          } catch {
+            // Unsynced duplicates self-heal on the next reconcile pass.
+          }
+        });
+      }
+
       return NextResponse.json({ received: true, eventType, duplicate: true });
     }
 

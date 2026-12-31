@@ -74,6 +74,7 @@ interface PipLiveState {
     dayDate?: string,
   ) => Promise<{ ok: boolean; error?: string }>;
   completeFocus: (options?: Record<string, never>) => Promise<{ ok: boolean; error?: string }>;
+  requestFinish: () => void;
 }
 
 function isImeComposing(event: KeyboardEvent<HTMLInputElement>): boolean {
@@ -268,15 +269,10 @@ function mountPipDocument(pip: Window, liveRef: { current: PipLiveState }) {
   endBtn.textContent = 'End';
   endBtn.style.cssText = PIP_BUTTON_CSS;
   endBtn.addEventListener('click', () => {
-    void (async () => {
-      const session = liveRef.current.activeFocus;
-      if (!session) return;
-      if (elapsedFocusMs(session, Date.now()) < 30_000) {
-        window.focus();
-        return;
-      }
-      await liveRef.current.completeFocus({});
-    })();
+    const session = liveRef.current.activeFocus;
+    if (!session) return;
+    window.focus();
+    liveRef.current.requestFinish();
   });
 
   actions.append(toggle, waterAdd, endBtn);
@@ -352,6 +348,7 @@ export function FocusBar() {
     resumeFocus: () => undefined,
     logWater: async () => ({ ok: false }),
     completeFocus: async () => ({ ok: false }),
+    requestFinish: () => undefined,
   });
 
   const todayDate = data?.todayDate ?? '';
@@ -394,7 +391,19 @@ export function FocusBar() {
   const todayFocusMin = todaySessions.reduce((acc, session) => acc + session.duration_min, 0);
 
   useEffect(() => {
-    pipLiveRef.current = { activeFocus, data, pauseFocus, resumeFocus, logWater, completeFocus };
+    pipLiveRef.current = {
+      activeFocus,
+      data,
+      pauseFocus,
+      resumeFocus,
+      logWater,
+      completeFocus,
+      requestFinish: () => {
+        setFinishOpen(true);
+        setDiscardConfirm(false);
+        setFinishError(null);
+      },
+    };
   }, [activeFocus, completeFocus, data, logWater, pauseFocus, resumeFocus]);
 
   useEffect(() => {

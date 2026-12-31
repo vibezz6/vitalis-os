@@ -10,7 +10,14 @@ function isPublicPath(pathname: string): boolean {
 }
 
 function isScheduleReconcile(request: NextRequest, pathname: string): boolean {
-  return pathname === '/api/whoop/reconcile' && request.headers.get('ce-type') === SCHEDULE_CE_TYPE;
+  if (pathname !== '/api/whoop/reconcile') return false;
+  if (request.headers.get('ce-type') !== SCHEDULE_CE_TYPE) return false;
+  return (
+    process.env.VERCEL === '1' ||
+    process.env.NODE_ENV !== 'production' ||
+    (Boolean(process.env.SCHEDULE_INTERNAL_SECRET) &&
+      request.headers.get('x-schedule-secret') === process.env.SCHEDULE_INTERNAL_SECRET)
+  );
 }
 
 function requestHeadersWithPathname(request: NextRequest, pathname: string): Headers {

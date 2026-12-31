@@ -382,7 +382,7 @@ function AppShellFrame({
                   className={`inline-flex min-h-11 items-center gap-2 rounded-full border border-outline bg-surface-container px-3 py-1.5 font-mono text-[12px] text-on-surface transition-colors duration-100 hover:border-primary ${FOCUS_CLASS}`}
                 >
                   <AlertCircle className="h-3.5 w-3.5 text-on-surface" aria-hidden="true" />
-                  <span className="inline sm:hidden lg:inline">Sync issue</span>
+                  <span className="hidden lg:inline">Sync issue</span>
                 </button>
               ) : (
                 <button
@@ -405,7 +405,7 @@ function AppShellFrame({
                     className={`h-3 w-3 shrink-0 ${syncing ? 'animate-spin text-on-surface' : 'text-on-surface-muted'}`}
                     aria-hidden="true"
                   />
-                  <span className="inline sm:hidden lg:inline">
+                  <span className="hidden lg:inline">
                     {syncing ? 'Syncing…' : lastSyncedCompact}
                   </span>
                 </button>
@@ -418,7 +418,7 @@ function AppShellFrame({
                 className={`inline-flex min-h-11 items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 font-mono text-[12px] text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
               >
                 <span className="inline-block h-1.5 w-1.5 rounded-full bg-outline" aria-hidden="true" />
-                <span className="inline sm:hidden lg:inline">Connect WHOOP</span>
+                <span className="hidden lg:inline">Connect WHOOP</span>
               </Link>
             )}
 

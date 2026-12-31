@@ -83,10 +83,31 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Invalid habit exemption fields' }, { status: 400 });
     }
 
+    if (exemptParsed.data.exempt_reason === null) {
+      const { error: clearErr } = await supabase
+        .from('habit_logs')
+        .delete()
+        .eq('user_id', user.id)
+        .eq('habit_id', exemptParsed.data.habit_id)
+        .eq('day_date', exemptParsed.data.day_date)
+        .eq('completed', false);
+
+      if (clearErr) {
+        metric('habits.exempt.saved', 1, { outcome: 'error' });
+        return NextResponse.json(
+          { error: clearErr.message || 'Could not clear habit exemption' },
+          { status: statusForDbError(clearErr.code) },
+        );
+      }
+
+      metric('habits.exempt.saved', 1, { outcome: 'success' });
+      return NextResponse.json({ log: null, cleared: true });
+    }
+
     const { data, error } = await supabase.rpc('set_habit_log_exempt', {
       p_habit_id: exemptParsed.data.habit_id,
       p_day_date: exemptParsed.data.day_date,
-      p_exempt_reason: (exemptParsed.data.exempt_reason ?? null) as unknown as string,
+      p_exempt_reason: exemptParsed.data.exempt_reason,
     });
 
     if (error || !data) {

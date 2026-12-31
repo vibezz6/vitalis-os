@@ -13,12 +13,15 @@ export interface DurableMutation {
   body: Record<string, unknown>;
   createdAt: string;
   attempts: number;
+  dedupeKey?: string;
 }
 
 const STORAGE_KEY = 'malexos:mutation-journal:v1';
 const MAX_ATTEMPTS = 5;
 const DETERMINISTIC_CLIENT_STATUSES = new Set([400, 409, 422]);
 
+let flushing = false;
+let needsFollowUpFlush = false;
 let flushInFlight: Promise<void> | null = null;
 
 function canUseStorage(): boolean {
@@ -50,7 +53,7 @@ function parseEntry(value: unknown): DurableMutation | null {
   const attempts = typeof value.attempts === 'number' && Number.isFinite(value.attempts)
     ? Math.max(0, Math.floor(value.attempts))
     : 0;
-  return {
+  const parsed: DurableMutation = {
     id: value.id,
     kind: value.kind,
     endpoint: value.endpoint,
@@ -59,6 +62,10 @@ function parseEntry(value: unknown): DurableMutation | null {
     createdAt: value.createdAt,
     attempts,
   };
+  if (typeof value.dedupeKey === 'string' && value.dedupeKey.length > 0) {
+    parsed.dedupeKey = value.dedupeKey;
+  }
+  return parsed;
 }
 
 function writeDurableMutations(entries: DurableMutation[]): void {
@@ -100,9 +107,25 @@ export function enqueueDurableMutation(
     createdAt: entry.createdAt ?? new Date().toISOString(),
     attempts: entry.attempts ?? 0,
   };
-  const current = readDurableMutations().filter((row) => row.id !== next.id);
-  current.push(next);
-  writeDurableMutations(current);
+  if (typeof entry.dedupeKey === 'string' && entry.dedupeKey.length > 0) {
+    next.dedupeKey = entry.dedupeKey;
+  }
+
+  const current = readDurableMutations();
+  if (next.dedupeKey) {
+    const existingIndex = current.findIndex((row) => row.dedupeKey === next.dedupeKey);
+    if (existingIndex >= 0) {
+      const replaced = current.filter((row, index) => index === existingIndex || row.id !== next.id);
+      const replaceAt = replaced.findIndex((row) => row.dedupeKey === next.dedupeKey);
+      replaced[replaceAt] = next;
+      writeDurableMutations(replaced);
+      return;
+    }
+  }
+
+  const withoutSameId = current.filter((row) => row.id !== next.id);
+  withoutSameId.push(next);
+  writeDurableMutations(withoutSameId);
 }
 
 export function removeDurableMutation(id: string): void {
@@ -122,7 +145,11 @@ async function replayDurableMutations(onReplayed?: () => void): Promise<void> {
     if (entry.attempts >= MAX_ATTEMPTS) continue;
 
     const current = readDurableMutations();
-    const live = current.find((row) => row.id === entry.id);
+    const live =
+      current.find((row) => row.id === entry.id) ??
+      (entry.dedupeKey
+        ? current.find((row) => row.dedupeKey === entry.dedupeKey)
+        : undefined);
     if (!live) continue;
 
     const nextAttempt: DurableMutation = { ...live, attempts: live.attempts + 1 };
@@ -148,14 +175,33 @@ async function replayDurableMutations(onReplayed?: () => void): Promise<void> {
 
 export async function flushDurableMutations(onReplayed?: () => void): Promise<void> {
   if (typeof window === 'undefined') return;
-  if (flushInFlight) {
-    await flushInFlight;
+
+  if (flushing) {
+    needsFollowUpFlush = true;
+    if (flushInFlight) await flushInFlight;
+    if (needsFollowUpFlush && !flushing) {
+      await flushDurableMutations(onReplayed);
+    }
     return;
   }
-  flushInFlight = replayDurableMutations(onReplayed).finally(() => {
+
+  flushing = true;
+  flushInFlight = (async () => {
+    try {
+      do {
+        needsFollowUpFlush = false;
+        await replayDurableMutations(onReplayed);
+      } while (needsFollowUpFlush);
+    } finally {
+      flushing = false;
+    }
+  })();
+
+  try {
+    await flushInFlight;
+  } finally {
     flushInFlight = null;
-  });
-  await flushInFlight;
+  }
 }
 
 export function installLifecycleFlush(onFlush: () => void): () => void {

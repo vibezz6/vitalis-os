@@ -48,6 +48,7 @@ export function makeProfile(overrides: Partial<Profile> = {}): Profile {
     audio_chime_enabled: true,
     voice_coach_enabled: false,
     active_focus: null,
+    travel_from: null,
     travel_until: null,
     created_at: '2026-01-01T00:00:00.000Z',
     updated_at: '2026-12-30T12:00:00.000Z',

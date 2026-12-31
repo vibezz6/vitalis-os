@@ -130,11 +130,8 @@ function circularDiffMin(a: number, b: number): number {
   return Math.min(raw, MINUTES_PER_DAY - raw);
 }
 
-function nightMidpointMinutes(bedMinutes: number, wakeMinutes: number, durationMin: number): number {
-  const circular = circularMeanMinutes([bedMinutes, wakeMinutes]);
-  if (circular != null) return circular;
-  const midpoint = (bedMinutes + durationMin / 2) % MINUTES_PER_DAY;
-  return midpoint < 0 ? midpoint + MINUTES_PER_DAY : midpoint;
+function nightMidpointMinutes(bedMinutes: number, durationMin: number): number {
+  return ((bedMinutes + durationMin / 2) % MINUTES_PER_DAY + MINUTES_PER_DAY) % MINUTES_PER_DAY;
 }
 
 function isoWeekday(dayDate: string): number {
@@ -215,10 +212,11 @@ function collectSleepNights(metrics: WhoopDailyMetric[]): SleepNight[] {
     const bedtime = localDayAndMinutes(metric.sleep_start, metric.timezone_offset);
     const wake = localDayAndMinutes(metric.sleep_end, metric.timezone_offset);
     if (!bedtime || !wake) continue;
-    const durationMin = (endMs - startMs) / 60_000;
+    const durationMin = (Date.parse(metric.sleep_end) - Date.parse(metric.sleep_start)) / 60_000;
+    if (!(durationMin > 0 && durationMin < MINUTES_PER_DAY)) continue;
     byWakeDate.set(wake.dayDate, {
       wakeDate: wake.dayDate,
-      midpointMin: nightMidpointMinutes(bedtime.minutes, wake.minutes, durationMin),
+      midpointMin: nightMidpointMinutes(bedtime.minutes, durationMin),
     });
   }
   return Array.from(byWakeDate.values()).sort((a, b) => a.wakeDate.localeCompare(b.wakeDate));

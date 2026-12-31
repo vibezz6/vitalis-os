@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildDayArchive,
   computeHabitAdherenceWindow,
   computePersonalInsights,
   shiftDayDate,
@@ -218,6 +219,24 @@ describe('computeSleepTiming', () => {
     expect(summary.weekendMidpointMin!).toBeLessThan(360);
     expect(summary.socialJetlagHours).toBe(2);
   });
+
+  it('keeps a 12h overnight midpoint near 04:00 rather than flipping by 12 hours', () => {
+    const night = sleepNight('2026-12-29', '2026-12-28T22:00:00.000Z', '2026-12-29T10:00:00.000Z');
+    const summary = computeSleepTiming([night]);
+
+    expect(summary.sampleNights).toBe(1);
+    expect(summary.avgMidpointMin).toBe(240);
+    expect(summary.avgMidpointMin).not.toBe(945);
+  });
+
+  it('keeps a 12h30m overnight midpoint near 03:45 rather than 15:45', () => {
+    const night = sleepNight('2026-12-29', '2026-12-28T21:30:00.000Z', '2026-12-29T10:00:00.000Z');
+    const summary = computeSleepTiming([night]);
+
+    expect(summary.sampleNights).toBe(1);
+    expect(summary.avgMidpointMin).toBe(225);
+    expect(summary.avgMidpointMin).not.toBe(945);
+  });
 });
 
 describe('computeIllnessEarlyWarning', () => {
@@ -327,6 +346,93 @@ describe('computeHabitAdherenceWindow', () => {
     expect(window.eligible).toBe(5);
     expect(window.completed).toBe(2);
     expect(window.rate).toBe(0.4);
+  });
+
+  it('keeps [travelFrom, travelUntil] exemptions after travel ends without wiping earlier days', () => {
+    const habit = makeHabit({ id: 'habit-walk', name: 'Walk' });
+    const startDate = '2026-12-20';
+    const todayDate = '2026-12-30';
+    const travelFrom = '2026-12-24';
+    const travelUntil = '2026-12-27';
+    const logs = [
+      makeHabitLog({
+        id: 'log-22',
+        habit_id: habit.id,
+        day_date: '2026-12-22',
+        completed: true,
+      }),
+      makeHabitLog({
+        id: 'log-29',
+        habit_id: habit.id,
+        day_date: '2026-12-29',
+        completed: true,
+      }),
+    ];
+
+    const afterTravel = computeHabitAdherenceWindow({
+      habits: [habit],
+      habitLogs: logs,
+      startDate,
+      endDate: todayDate,
+      timezone: FIXTURE_TZ,
+      travelFrom,
+      travelUntil,
+    });
+
+    // Eligible: 20–23 before the trip and 28–30 after it. Trip days 24–27 stay exempt
+    // even though travelUntil is already before today.
+    expect(afterTravel.eligible).toBe(7);
+    expect(afterTravel.completed).toBe(2);
+    expect(afterTravel.rate).toBe(0.29);
+
+    const duringTravel = computeHabitAdherenceWindow({
+      habits: [habit],
+      habitLogs: logs,
+      startDate,
+      endDate: todayDate,
+      timezone: FIXTURE_TZ,
+      travelFrom: '2026-12-28',
+      travelUntil: '2026-12-31',
+    });
+
+    // Active travel must not exempt 20–27, which sit before travelFrom.
+    expect(duringTravel.eligible).toBe(8);
+    expect(duringTravel.completed).toBe(1);
+    expect(duringTravel.rate).toBe(0.13);
+  });
+});
+
+describe('buildDayArchive', () => {
+  it('excludes planned_rest logs from heatmap protocol counts and completion rate', () => {
+    const archive = buildDayArchive({
+      todayDate: FIXTURE_TODAY,
+      historyMetrics: [],
+      whoopWorkouts: [],
+      workoutSessions: [],
+      hydrationByDay: {},
+      dailyEntries: [],
+      studySessions: [],
+      habitLogs: [
+        makeHabitLog({
+          id: 'log-done',
+          habit_id: 'habit-walk',
+          day_date: FIXTURE_TODAY,
+          completed: true,
+        }),
+        makeHabitLog({
+          id: 'log-rest',
+          habit_id: 'habit-lift',
+          day_date: FIXTURE_TODAY,
+          completed: false,
+          exempt_reason: 'planned_rest',
+        }),
+      ],
+    });
+
+    const today = archive.find((day) => day.dayDate === FIXTURE_TODAY);
+    expect(today?.habitLoggedCount).toBe(1);
+    expect(today?.habitCompletedCount).toBe(1);
+    expect(today?.habitCompletionRate).toBe(1);
   });
 });
 

@@ -331,12 +331,15 @@ export async function loadOSPayloadForUser(
   const sessionIds = sessionRows.map((s) => s.id);
   let allSets: WorkoutSet[] = [];
   if (sessionIds.length > 0) {
-    const { data: setsData, error: setsErr } = await supabase
-      .from('workout_sets')
-      .select('*')
-      .eq('user_id', user.id)
-      .in('session_id', sessionIds)
-      .order('set_number', { ascending: true });
+    const { data: setsData, error: setsErr } = await fetchAllPages<WorkoutSet>(() =>
+      supabase
+        .from('workout_sets')
+        .select('*')
+        .eq('user_id', user.id)
+        .in('session_id', sessionIds)
+        .order('set_number', { ascending: true })
+        .order('id', { ascending: true }),
+    );
     if (setsErr) throw new Error(setsErr.message);
     allSets = setsData ?? [];
   }
@@ -405,7 +408,7 @@ export async function loadOSPayloadForUser(
   const goalMl = bottleSizeMl * goalBottles;
   const todayMl = hydrationByDay[todayDate] ?? 0;
 
-  const journalMarkdownCutoff = shiftDayDate(todayDate, -14);
+  const journalMarkdownCutoff = shiftDayDate(todayDate, -90);
   const dailyEntries = (entriesRes.data ?? []).map((row) => {
     const entry = normalizeDailyEntry(row);
     if (entry.day_date >= journalMarkdownCutoff) return entry;
@@ -465,6 +468,8 @@ export async function loadOSPayloadForUser(
     startDate: sevenDaysAgoDate,
     endDate: todayDate,
     timezone,
+    travelFrom: profile.travel_from,
+    travelUntil: profile.travel_until,
   }).rate;
 
   const uniqueWorkoutDays = Array.from(

@@ -829,14 +829,17 @@ function EveningShutdownStrip({ data }: { data: OSPayload }) {
     (task) =>
       task.status === 'todo' && task.is_priority === true && task.scheduled_date === todayDate,
   ).length;
-  const completedHabitIds = new Set(
+  const settledHabitIds = new Set(
     data.habitLogs
-      .filter((log) => log.day_date === todayDate && log.completed === true)
+      .filter(
+        (log) =>
+          log.day_date === todayDate && (log.completed === true || Boolean(log.exempt_reason)),
+      )
       .map((log) => log.habit_id),
   );
   const remainingDailyHabits = data.habits.filter(
     (habit) =>
-      !habit.archived && habit.cadence === 'daily' && !completedHabitIds.has(habit.id),
+      !habit.archived && habit.cadence === 'daily' && !settledHabitIds.has(habit.id),
   ).length;
   if (openMits === 0 && remainingDailyHabits === 0) return null;
 

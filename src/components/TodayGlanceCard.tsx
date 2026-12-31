@@ -148,11 +148,26 @@ export function TodayGlanceCard() {
     return ids;
   }, [data]);
 
+  const restHabitIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!data) return ids;
+    for (const log of data.habitLogs) {
+      if (log.day_date === data.todayDate && Boolean(log.exempt_reason)) ids.add(log.habit_id);
+    }
+    return ids;
+  }, [data]);
+
   const skippedHabitIds = useMemo(() => {
     const ids = new Set<string>();
     if (!data) return ids;
     for (const log of data.habitLogs) {
-      if (log.day_date === data.todayDate && log.completed === false) ids.add(log.habit_id);
+      if (
+        log.day_date === data.todayDate &&
+        log.completed === false &&
+        !Boolean(log.exempt_reason)
+      ) {
+        ids.add(log.habit_id);
+      }
     }
     return ids;
   }, [data]);
@@ -169,7 +184,9 @@ export function TodayGlanceCard() {
   const firstOpenMit = openMits[0] ?? null;
   const weeklyOnly = dailyHabits.length === 0 && activeHabits.length > 0;
   const protocolHabits = weeklyOnly ? activeHabits : dailyHabits;
-  const protocolDoneCount = protocolHabits.filter((habit) => completedHabitIds.has(habit.id)).length;
+  const protocolDoneCount = protocolHabits.filter(
+    (habit) => completedHabitIds.has(habit.id) || restHabitIds.has(habit.id),
+  ).length;
   const protocolDone = protocolHabits.length > 0 && protocolDoneCount === protocolHabits.length;
   const protocolLabel = protocolDone
     ? 'Protocol complete'
@@ -435,8 +452,9 @@ export function TodayGlanceCard() {
             <ul className="flex flex-col">
               {protocolHabits.map((habit) => {
                 const done = completedHabitIds.has(habit.id);
+                const rest = restHabitIds.has(habit.id);
                 const skipped = skippedHabitIds.has(habit.id);
-                const canSkip = habit.cadence === 'daily' && !done && !skipped;
+                const canSkip = habit.cadence === 'daily' && !done && !skipped && !rest;
                 return (
                   <li key={habit.id} className="flex min-h-11 items-center gap-1">
                     <button
@@ -446,9 +464,11 @@ export function TodayGlanceCard() {
                       aria-label={
                         done
                           ? `Mark ${habit.name} incomplete`
-                          : skipped
-                            ? `Complete skipped habit ${habit.name}`
-                            : `Complete ${habit.name}`
+                          : rest
+                            ? `Complete resting habit ${habit.name}`
+                            : skipped
+                              ? `Complete skipped habit ${habit.name}`
+                              : `Complete ${habit.name}`
                       }
                       onClick={() => handleToggleHabit(habit.id, habit.name, !done)}
                       className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg ${FOCUS_CLASS}`}
@@ -468,12 +488,14 @@ export function TodayGlanceCard() {
                     </button>
                     <span
                       className={`min-w-0 flex-1 truncate font-body text-[14px] ${
-                        done || skipped ? 'text-on-surface-muted' : 'text-on-surface'
+                        done || skipped || rest ? 'text-on-surface-muted' : 'text-on-surface'
                       } ${done ? 'line-through' : ''}`}
                     >
                       {habit.name}
                     </span>
-                    {skipped ? (
+                    {rest ? (
+                      <span className="px-1 font-body text-[11px] text-on-surface-muted">Rest</span>
+                    ) : skipped ? (
                       <span className="px-1 font-body text-[11px] text-on-surface-muted">Skipped</span>
                     ) : null}
                     {canSkip ? (

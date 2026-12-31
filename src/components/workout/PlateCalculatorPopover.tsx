@@ -147,7 +147,7 @@ export function PlateCalculatorPopover({
       if (!(target instanceof Node)) return;
       if (popoverRef.current?.contains(target)) return;
       if (triggerRef.current?.contains(target)) return;
-      closeAndRestore();
+      setOpen(false);
     };
 
     window.addEventListener('keydown', onKeyDown);

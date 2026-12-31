@@ -16,9 +16,10 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import { ChevronDown, ChevronLeft, ChevronRight, MoreHorizontal, Search } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, Search } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { useOS } from '@/components/OSProvider';
+import { OverflowMenu } from '@/components/ui/OverflowMenu';
 import { StudyQuickLogger } from '@/components/StudyQuickLogger';
 import { WaterBottleCard } from '@/components/WaterBottleCard';
 import { isoWeekStartMonday, shiftDayDate } from '@/lib/analytics/insights';
@@ -826,7 +827,7 @@ function JournalArchive({
   const oldestEntry = data.dailyEntries[data.dailyEntries.length - 1]?.day_date;
   const hydratedEntry = hydratedDays[selectedDate];
   const bulkMarkdown = (hydratedEntry?.journal_markdown ?? cachedEntry?.journal_markdown ?? '').trim();
-  const olderThan14Days = selectedDate < shiftDayDate(todayDate, -14);
+  const olderThan90Days = selectedDate < shiftDayDate(todayDate, -90);
   const needsMissingEntry =
     (!cachedEntry || cachedEntry.id.startsWith('pending-')) &&
     data.dailyEntries.length >= 100 &&
@@ -834,7 +835,7 @@ function JournalArchive({
     selectedDate < oldestEntry &&
     !loadedDays[selectedDate];
   const needsMarkdownHydration =
-    olderThan14Days && bulkMarkdown === '' && hydratedDays[selectedDate] === undefined;
+    olderThan90Days && bulkMarkdown === '' && hydratedDays[selectedDate] === undefined;
   const needsRemote = needsMissingEntry || needsMarkdownHydration;
   const tagSuggestions = useMemo(
     () => collectDistinctEntryTags(data.dailyEntries),
@@ -1319,8 +1320,6 @@ function DayWorkspace({
   const [tagText, setTagText] = useState('');
   const [undo, setUndo] = useState<UndoBanner | null>(null);
   const [sentTaskIds, setSentTaskIds] = useState<Record<string, true>>({});
-  const [openBulletMenuId, setOpenBulletMenuId] = useState<string | null>(null);
-
   const dirty = !draftsEqual(draft, saved);
 
   const adoptEntry = useCallback(
@@ -2446,77 +2445,36 @@ function DayWorkspace({
                       >
                         {formatTime24(b.created_at, data.timezone)}
                       </time>
-                      <button
-                        type="button"
-                        aria-label={`More actions for quick note: ${b.text}`}
-                        aria-expanded={openBulletMenuId === b.id}
-                        aria-controls={`${uid}-bullet-actions-${b.id}`}
-                        onClick={() =>
-                          setOpenBulletMenuId((current) => (current === b.id ? null : b.id))
-                        }
-                        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-on-surface-muted transition-colors duration-100 hover:bg-surface-container-high hover:text-on-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface"
-                      >
-                        <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
-                      </button>
-                      <div
-                        id={`${uid}-bullet-actions-${b.id}`}
-                        className={`${
-                          openBulletMenuId === b.id ? 'flex' : 'hidden'
-                        } w-full flex-wrap items-center gap-1 group-hover:flex group-focus-within:flex`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOpenBulletMenuId(null);
-                            startEdit(b);
-                          }}
-                          disabled={disabled}
-                          aria-label={`Edit quick note: ${b.text}`}
-                          className={textButtonClass}
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOpenBulletMenuId(null);
-                            promoteBullet(b);
-                          }}
-                          disabled={disabled}
-                          aria-label={`Expand quick note into journal: ${b.text}`}
-                          className="inline-flex min-h-11 items-center rounded-full border border-outline-subtle px-2.5 font-body text-xs text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface disabled:opacity-40"
-                        >
-                          Expand
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOpenBulletMenuId(null);
-                            promoteBulletToTask(b);
-                          }}
-                          disabled={disabled || Boolean(sentTaskIds[b.id])}
-                          aria-label={
-                            sentTaskIds[b.id]
-                              ? `Sent to Tasks: ${b.text}`
-                              : `Send quick note to Tasks: ${b.text}`
-                          }
-                          className={textButtonClass}
-                        >
-                          {sentTaskIds[b.id] ? 'Sent to Tasks' : '→ Task'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOpenBulletMenuId(null);
-                            deleteBullet(b);
-                          }}
-                          disabled={disabled}
-                          aria-label={`Delete quick note: ${b.text}`}
-                          className={`${textButtonClass} hover:text-on-surface`}
-                        >
-                          Delete
-                        </button>
-                      </div>
+                      <OverflowMenu
+                        triggerLabel={`More actions for quick note: ${b.text}`}
+                        items={[
+                          {
+                            id: 'edit',
+                            label: 'Edit',
+                            disabled,
+                            onSelect: () => startEdit(b),
+                          },
+                          {
+                            id: 'expand',
+                            label: 'Expand',
+                            disabled,
+                            onSelect: () => promoteBullet(b),
+                          },
+                          {
+                            id: 'task',
+                            label: sentTaskIds[b.id] ? 'Sent to Tasks' : '→ Task',
+                            disabled: disabled || Boolean(sentTaskIds[b.id]),
+                            onSelect: () => promoteBulletToTask(b),
+                          },
+                          {
+                            id: 'delete',
+                            label: 'Delete',
+                            disabled,
+                            tone: 'quiet',
+                            onSelect: () => deleteBullet(b),
+                          },
+                        ]}
+                      />
                     </>
                   )}
                 </li>
