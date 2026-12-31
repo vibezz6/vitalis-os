@@ -18,6 +18,9 @@ import {
 import { AmbientTabController } from '@/components/AmbientTabController';
 import { useOS } from '@/components/OSProvider';
 import { QuickCapturePalette, type CaptureTab } from '@/components/QuickCapturePalette';
+import { ShortcutCheatSheet } from '@/components/ShortcutCheatSheet';
+import { ToastProvider, useToast } from '@/components/ui/ToastProvider';
+import { FOCUS_CLASS } from '@/components/ui/tokens';
 import { formatLastSyncedCompact } from '@/lib/format';
 
 const NAV_ITEMS = [
@@ -41,9 +44,6 @@ const G_CHORDS: Record<string, string> = {
   l: '/charts?view=lab',
 };
 
-const FOCUS_CLASS =
-  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
-
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable) return true;
@@ -55,7 +55,35 @@ function isDialogOpen(): boolean {
   return Boolean(document.querySelector('dialog[open]'));
 }
 
-export function AppShell({
+function readQueuedMutationCount(os: object): number {
+  const record = os as {
+    queuedMutationCount?: unknown;
+    pendingMutationCount?: unknown;
+    mutationQueueCount?: unknown;
+    queuedMutations?: unknown;
+  };
+  const candidates = [
+    record.queuedMutationCount,
+    record.pendingMutationCount,
+    record.mutationQueueCount,
+    record.queuedMutations,
+  ];
+  for (const value of candidates) {
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      return Math.floor(value);
+    }
+  }
+  return 0;
+}
+
+function readFocusSyncError(os: object): string | null {
+  const record = os as { focusSyncError?: unknown };
+  return typeof record.focusSyncError === 'string' && record.focusSyncError.trim()
+    ? record.focusSyncError.trim()
+    : null;
+}
+
+function AppShellFrame({
   children,
   maxWidthClass = 'max-w-[1280px]',
 }: {
@@ -64,16 +92,17 @@ export function AppShell({
 }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { data, loading, syncing, syncWhoop, logWater, undoWater } = useOS();
+  const os = useOS();
+  const { data, loading, syncing, syncWhoop, logWater, undoWater } = os;
+  const { showToast, dismissToast } = useToast();
   const [errorOpen, setErrorOpen] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteInitialTab, setPaletteInitialTab] = useState<CaptureTab>('note');
-  const [waterToast, setWaterToast] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [tick, setTick] = useState(0);
   const gPendingRef = useRef(false);
   const gTimeoutRef = useRef<number | null>(null);
-  const waterToastTimeoutRef = useRef<number | null>(null);
   const syncTriggerRef = useRef<HTMLButtonElement>(null);
   const syncPopoverRef = useRef<HTMLDivElement>(null);
 
@@ -87,19 +116,15 @@ export function AppShell({
 
   function openPalette(tab: CaptureTab) {
     setErrorOpen(false);
+    setShortcutsOpen(false);
     setPaletteInitialTab(tab);
     setPaletteOpen(true);
   }
 
-  function showWaterToast() {
-    setWaterToast(true);
-    if (waterToastTimeoutRef.current != null) {
-      window.clearTimeout(waterToastTimeoutRef.current);
-    }
-    waterToastTimeoutRef.current = window.setTimeout(() => {
-      setWaterToast(false);
-      waterToastTimeoutRef.current = null;
-    }, 5000);
+  function openShortcuts() {
+    setErrorOpen(false);
+    setPaletteOpen(false);
+    setShortcutsOpen(true);
   }
 
   // Keep relative "12m ago" label fresh every minute
@@ -136,7 +161,6 @@ export function AppShell({
   useEffect(() => {
     return () => {
       if (gTimeoutRef.current != null) window.clearTimeout(gTimeoutRef.current);
-      if (waterToastTimeoutRef.current != null) window.clearTimeout(waterToastTimeoutRef.current);
     };
   }, []);
 
@@ -149,6 +173,7 @@ export function AppShell({
         if (paletteOpen) {
           setPaletteOpen(false);
         } else {
+          setShortcutsOpen(false);
           setPaletteInitialTab('note');
           setPaletteOpen(true);
         }
@@ -158,6 +183,7 @@ export function AppShell({
         if (isDialogOpen()) return;
         event.preventDefault();
         setErrorOpen(false);
+        setShortcutsOpen(false);
         setPaletteInitialTab('search');
         setPaletteOpen(true);
       }
@@ -169,7 +195,7 @@ export function AppShell({
   // Safe global navigation shortcuts, strictly ignored inside inputs or open dialogs
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (paletteOpen || isDialogOpen()) return;
+      if (paletteOpen || shortcutsOpen || isDialogOpen()) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (isTypingTarget(event.target)) return;
       if (event.repeat) return;
@@ -204,14 +230,31 @@ export function AppShell({
         return;
       }
 
+      if (event.key === '?') {
+        event.preventDefault();
+        setErrorOpen(false);
+        setPaletteOpen(false);
+        setShortcutsOpen(true);
+        return;
+      }
+
       if (key === 'w') {
         if (!data) return;
         event.preventDefault();
         const bottleSizeMl = data.hydration.bottleSizeMl || 500;
-        void logWater(bottleSizeMl, data.todayDate).then((result) => {
-          if (!result.ok) setWaterToast(false);
+        const todayDate = data.todayDate;
+        void logWater(bottleSizeMl, todayDate).then((result) => {
+          if (!result.ok) dismissToast();
         });
-        showWaterToast();
+        showToast({
+          message: '+1 bottle',
+          action: {
+            label: 'Undo',
+            onClick: () => {
+              void undoWater(todayDate);
+            },
+          },
+        });
         return;
       }
 
@@ -223,7 +266,7 @@ export function AppShell({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [data, logWater, paletteOpen, pathname, router]);
+  }, [data, dismissToast, logWater, paletteOpen, pathname, router, shortcutsOpen, showToast, undoWater]);
 
   void tick;
   const whoopConnected = Boolean(data?.whoop.connected);
@@ -233,6 +276,15 @@ export function AppShell({
     ? formatLastSyncedCompact(data.whoop.lastSyncedAt)
     : 'Not synced';
   const isSettings = pathname === '/settings';
+  const queuedMutationCount = readQueuedMutationCount(os);
+  const focusSyncError = readFocusSyncError(os);
+  const osStatusLabel = focusSyncError
+    ? focusSyncError
+    : queuedMutationCount > 0
+      ? queuedMutationCount === 1
+        ? '1 change queued'
+        : `${queuedMutationCount} changes queued`
+      : null;
 
   async function handleQuickSync() {
     setLocalError(null);
@@ -249,7 +301,7 @@ export function AppShell({
     <div className="min-h-dvh w-full bg-background text-on-surface flex flex-col">
       <a
         href="#main-content"
-        className="skip-link fixed top-3 left-3 z-50 rounded-full bg-primary px-4 py-2 text-xs font-medium text-on-primary"
+        className={`skip-link fixed top-3 left-3 z-50 rounded-full bg-primary px-4 py-2 text-xs font-medium text-on-primary ${FOCUS_CLASS}`}
       >
         Skip to main content
       </a>
@@ -261,7 +313,7 @@ export function AppShell({
           <div className="flex items-center justify-start">
             <Link
               href="/"
-              className="inline-flex min-h-10 items-center gap-2.5 rounded-full py-1 pr-2 text-on-surface transition-opacity duration-100 hover:opacity-85"
+              className={`inline-flex min-h-10 items-center gap-2.5 rounded-full py-1 pr-2 text-on-surface transition-opacity duration-100 hover:opacity-85 ${FOCUS_CLASS}`}
             >
               <span className="inline-block h-2 w-2 rounded-full bg-on-surface" aria-hidden="true" />
               <span className="font-headline text-[18px] leading-6 tracking-tight">MalexOS</span>
@@ -279,7 +331,7 @@ export function AppShell({
                     key={item.href}
                     href={item.href}
                     aria-current={active ? 'page' : undefined}
-                    className={`whitespace-nowrap rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors duration-100 lg:px-4 ${
+                    className={`whitespace-nowrap rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors duration-100 lg:px-4 ${FOCUS_CLASS} ${
                       active
                         ? 'bg-primary text-on-primary'
                         : 'text-on-surface-muted hover:text-on-surface'
@@ -292,14 +344,14 @@ export function AppShell({
             </div>
           </nav>
 
-          {/* Right Quick Capture + Sync Status + Settings Gear */}
+          {/* Right Quick Capture + Sync Status + Shortcuts + Settings Gear */}
           <div className="relative flex items-center justify-end gap-2">
             <button
               type="button"
               onClick={() => openPalette('note')}
               aria-label="Quick capture"
               aria-expanded={paletteOpen}
-              className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-outline-subtle bg-surface text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface sm:hidden"
+              className={`inline-flex h-11 w-11 items-center justify-center rounded-full border border-outline-subtle bg-surface text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface sm:hidden ${FOCUS_CLASS}`}
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -308,7 +360,7 @@ export function AppShell({
               onClick={() => openPalette('note')}
               aria-label="Quick capture"
               aria-expanded={paletteOpen}
-              className="hidden min-h-11 items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface sm:inline-flex"
+              className={`hidden min-h-11 items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface sm:inline-flex ${FOCUS_CLASS}`}
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               <kbd className="font-mono text-[11px] text-on-surface-muted">⌘K</kbd>
@@ -327,7 +379,7 @@ export function AppShell({
                   aria-expanded={errorOpen}
                   aria-label="WHOOP sync needs attention"
                   title="WHOOP sync needs attention"
-                  className="inline-flex min-h-11 items-center gap-2 rounded-full border border-outline bg-surface-container px-3 py-1.5 font-mono text-[12px] text-on-surface transition-colors duration-100 hover:border-primary"
+                  className={`inline-flex min-h-11 items-center gap-2 rounded-full border border-outline bg-surface-container px-3 py-1.5 font-mono text-[12px] text-on-surface transition-colors duration-100 hover:border-primary ${FOCUS_CLASS}`}
                 >
                   <AlertCircle className="h-3.5 w-3.5 text-on-surface" aria-hidden="true" />
                   <span className="inline sm:hidden lg:inline">Sync issue</span>
@@ -347,7 +399,7 @@ export function AppShell({
                       ? 'Syncing WHOOP data'
                       : `WHOOP synced ${lastSyncedCompact}. Click to sync now.`
                   }
-                  className="inline-flex min-h-11 items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 font-mono text-[12px] text-on-surface-muted tabular-nums transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-70"
+                  className={`inline-flex min-h-11 items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 font-mono text-[12px] text-on-surface-muted tabular-nums transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-70 ${FOCUS_CLASS}`}
                 >
                   <RefreshCw
                     className={`h-3 w-3 shrink-0 ${syncing ? 'animate-spin text-on-surface' : 'text-on-surface-muted'}`}
@@ -363,18 +415,29 @@ export function AppShell({
                 href="/settings#whoop-sync"
                 aria-label="Connect WHOOP"
                 title="Connect WHOOP"
-                className="inline-flex min-h-11 items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 font-mono text-[12px] text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface"
+                className={`inline-flex min-h-11 items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 font-mono text-[12px] text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
               >
                 <span className="inline-block h-1.5 w-1.5 rounded-full bg-outline" aria-hidden="true" />
                 <span className="inline sm:hidden lg:inline">Connect WHOOP</span>
               </Link>
             )}
 
+            <button
+              type="button"
+              onClick={openShortcuts}
+              aria-label="Keyboard shortcuts"
+              aria-expanded={shortcutsOpen}
+              title="Keyboard shortcuts"
+              className={`inline-flex h-11 w-11 items-center justify-center rounded-full border border-outline-subtle bg-surface font-mono text-[15px] text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
+            >
+              <span aria-hidden="true">?</span>
+            </button>
+
             <Link
               href="/settings"
               aria-label="Settings"
               aria-current={isSettings ? 'page' : undefined}
-              className={`inline-flex h-11 w-11 items-center justify-center rounded-full border transition-colors duration-100 ${
+              className={`inline-flex h-11 w-11 items-center justify-center rounded-full border transition-colors duration-100 ${FOCUS_CLASS} ${
                 isSettings
                   ? 'border-primary bg-surface-container-high text-on-surface'
                   : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
@@ -431,6 +494,16 @@ export function AppShell({
             ) : null}
           </div>
         </div>
+        {osStatusLabel ? (
+          <div className="mx-auto flex w-full max-w-[1280px] px-4 pb-2 sm:px-8">
+            <p
+              role="status"
+              className="inline-flex min-h-8 max-w-full items-center truncate rounded-full border border-outline-subtle bg-surface px-3 font-mono text-[11px] text-on-surface-muted"
+            >
+              {osStatusLabel}
+            </p>
+          </div>
+        ) : null}
       </header>
 
       <AmbientTabController />
@@ -456,7 +529,7 @@ export function AppShell({
                 key={href}
                 href={href}
                 aria-current={active ? 'page' : undefined}
-                className={`flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-medium transition-colors duration-100 ${
+                className={`flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-medium transition-colors duration-100 ${FOCUS_CLASS} ${
                   active
                     ? 'bg-surface-container-high text-on-surface'
                     : 'text-on-surface-muted hover:text-on-surface'
@@ -470,30 +543,26 @@ export function AppShell({
         </div>
       </nav>
 
-      {waterToast ? (
-        <button
-          type="button"
-          role="status"
-          onClick={() => {
-            if (!data) return;
-            void undoWater(data.todayDate);
-            setWaterToast(false);
-            if (waterToastTimeoutRef.current != null) {
-              window.clearTimeout(waterToastTimeoutRef.current);
-              waterToastTimeoutRef.current = null;
-            }
-          }}
-          className={`fixed right-4 bottom-20 z-40 inline-flex min-h-11 items-center rounded-full border border-outline-subtle bg-surface px-3 py-1.5 font-body text-[12px] text-on-surface sm:bottom-6 ${FOCUS_CLASS}`}
-        >
-          +1 bottle · Undo
-        </button>
-      ) : null}
-
       <QuickCapturePalette
         open={paletteOpen}
         onOpenChange={setPaletteOpen}
         initialTab={paletteInitialTab}
       />
+      <ShortcutCheatSheet open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
     </div>
+  );
+}
+
+export function AppShell({
+  children,
+  maxWidthClass = 'max-w-[1280px]',
+}: {
+  children: ReactNode;
+  maxWidthClass?: string;
+}) {
+  return (
+    <ToastProvider>
+      <AppShellFrame maxWidthClass={maxWidthClass}>{children}</AppShellFrame>
+    </ToastProvider>
   );
 }

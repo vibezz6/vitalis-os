@@ -14,15 +14,37 @@ import {
 import { usePathname, useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import {
-  buildDayArchive,
-  computeHabitAdherenceWindow,
+  computeHotHomeInsights,
   computePersonalInsights,
   isSubstantiveWhoopDay,
   normalizeWeeklyReview,
   parseActiveFocus,
   resolveCurrentVitals,
-  shiftDayDate,
+  type HotHomeInsights,
 } from '@/lib/analytics/insights';
+import {
+  broadcastSyncNotice,
+  subscribeSyncNotices,
+  tryClaimWhoopAutoSyncLease,
+} from '@/lib/os/broadcast';
+import {
+  enqueueDurableMutation,
+  flushDurableMutations,
+  installLifecycleFlush,
+  readDurableMutations,
+  removeDurableMutation,
+  shouldClearDurableMutation,
+} from '@/lib/os/mutation-journal';
+import {
+  applyPendingOverlays,
+  habitLogKey,
+  mergeTaskRows,
+  optimisticVaultReview,
+  sortBenchmarks,
+  sortBodyMetrics,
+  sortCommitments,
+  sortDecisions,
+} from '@/lib/os/overlays';
 import {
   formatDateInTimeZone,
   getClientTimeZone,
@@ -116,6 +138,7 @@ export interface ProfileUpdateInput {
   height_in?: number | null;
   max_hr?: number;
   manifesto?: string;
+  travel_until?: string | null;
 }
 
 export interface CreateTaskInput {
@@ -319,13 +342,16 @@ export interface UpdateWorkoutSessionInput {
 interface OSContextValue {
   data: OSPayload | null;
   insights: PersonalInsights | null;
+  hotInsights: HotHomeInsights | null;
   loading: boolean;
   error: string | null;
+  queuedMutationCount: number;
+  focusSyncError: string | null;
   range: OSRange;
   setRange: (nextRange: OSRange) => void;
   syncing: boolean;
   syncMode: 'incremental' | 'backfill' | null;
-  refresh: () => Promise<void>;
+  refresh: (force?: boolean) => Promise<void>;
   syncWhoop: (mode?: 'incremental' | 'backfill') => Promise<SyncResult>;
   disconnectWhoop: () => Promise<{ ok: boolean; error?: string }>;
   logWater: (
@@ -523,24 +549,6 @@ function enqueueKeyed<T>(
   return next;
 }
 
-function mergeById<T extends { id: string }>(server: T[], upserts: T[], deletes: Set<string>): T[] {
-  const byId = new Map<string, T>();
-  for (const row of server) byId.set(row.id, row);
-  for (const row of upserts) byId.set(row.id, row);
-  return Array.from(byId.values()).filter((row) => !deletes.has(row.id));
-}
-
-function habitLogKey(log: Pick<HabitLog, 'habit_id' | 'day_date'>): string {
-  return `${log.habit_id}:${log.day_date}`;
-}
-
-function mergeHabitLogs(server: HabitLog[], upserts: HabitLog[]): HabitLog[] {
-  const byKey = new Map<string, HabitLog>();
-  for (const log of server) byKey.set(habitLogKey(log), log);
-  for (const log of upserts) byKey.set(habitLogKey(log), log);
-  return Array.from(byKey.values()).sort((a, b) => (a.day_date < b.day_date ? 1 : -1));
-}
-
 function writeLocalActiveFocus(session: ActiveFocusSession | null) {
   if (typeof window === 'undefined') return;
   try {
@@ -649,147 +657,19 @@ function sanitizeFocusSession(session: ActiveFocusSession): ActiveFocusSession {
   };
 }
 
-function mergeTaskRows(existing: Task[], rows: Task[]): Task[] {
-  const byId = new Map(existing.map((task) => [task.id, task]));
-  for (const row of rows) byId.set(row.id, row);
-  return Array.from(byId.values());
+function refreshQueuedMutationCount(setter: (count: number) => void) {
+  setter(readDurableMutations().length);
 }
 
-function sortCommitments(rows: Commitment[]): Commitment[] {
-  return [...rows].sort((a, b) =>
-    a.next_due_date < b.next_due_date ? -1 : a.next_due_date > b.next_due_date ? 1 : 0,
-  );
-}
-
-function sortDecisions(rows: Decision[]): Decision[] {
-  return [...rows].sort((a, b) => (a.decided_date < b.decided_date ? 1 : -1));
-}
-
-function sortBodyMetrics(rows: BodyMetric[]): BodyMetric[] {
-  return [...rows].sort((a, b) => (a.day_date < b.day_date ? 1 : -1));
-}
-
-function sortBenchmarks(rows: Benchmark[]): Benchmark[] {
-  return [...rows].sort((a, b) => (a.day_date < b.day_date ? 1 : -1));
-}
-
-function mergeBodyMetrics(
-  server: BodyMetric[],
-  upserts: BodyMetric[],
-  deletes: Set<string>,
-): BodyMetric[] {
-  const byDay = new Map<string, BodyMetric>();
-  for (const row of server) {
-    if (!deletes.has(row.id)) byDay.set(row.day_date, row);
+function settleDurableMutation(
+  id: string,
+  status: number | null,
+  setter: (count: number) => void,
+) {
+  if (status != null && shouldClearDurableMutation(status)) {
+    removeDurableMutation(id);
   }
-  for (const row of upserts) {
-    if (!deletes.has(row.id)) byDay.set(row.day_date, row);
-  }
-  return sortBodyMetrics(Array.from(byDay.values()));
-}
-
-function optimisticVaultReview(
-  current: VaultItem,
-  reviewAction: VaultReviewAction,
-  dayDate: string,
-  takeaway: string | null | undefined,
-): VaultItem {
-  let reviewStage = current.review_stage;
-  let nextReviewDate: string | null = current.next_review_date;
-  if (reviewAction === 'schedule') {
-    reviewStage = 1;
-    nextReviewDate = shiftDayDate(dayDate, 1);
-  } else if (reviewAction === 'later') {
-    reviewStage = Math.max(1, current.review_stage);
-    nextReviewDate = shiftDayDate(dayDate, 3);
-  } else if (reviewAction === 'dismiss') {
-    nextReviewDate = null;
-  } else if (current.review_stage <= 1) {
-    reviewStage = 2;
-    nextReviewDate = shiftDayDate(dayDate, 7);
-  } else if (current.review_stage === 2) {
-    reviewStage = 3;
-    nextReviewDate = shiftDayDate(dayDate, 21);
-  } else if (current.review_stage === 3) {
-    reviewStage = 4;
-    nextReviewDate = shiftDayDate(dayDate, 60);
-  } else {
-    reviewStage = 4;
-    nextReviewDate = null;
-  }
-
-  return {
-    ...current,
-    review_stage: reviewStage,
-    next_review_date: nextReviewDate,
-    takeaway: takeaway !== undefined ? takeaway?.trim() || null : current.takeaway,
-    updated_at: new Date().toISOString(),
-  };
-}
-
-function rebuildDerived(base: OSPayload, liveFocus: ActiveFocusSession | null): OSPayload {
-  const byDay: Record<string, number> = {};
-  for (const row of base.hydration.logs) {
-    byDay[row.day_date] = (byDay[row.day_date] ?? 0) + row.amount_ml;
-  }
-  const bottleSizeMl = base.profile.water_bottle_ml || 500;
-  const goalBottles = base.profile.daily_water_goal_bottles || 7;
-  const goalMl = bottleSizeMl * goalBottles;
-  const todayMl = byDay[base.todayDate] ?? 0;
-
-  const sevenDaysAgo = shiftDayDate(base.todayDate, -6);
-  const weeklyFocusMinutes = base.studySessions
-    .filter((s) => s.day_date >= sevenDaysAgo)
-    .reduce((acc, s) => acc + s.duration_min, 0);
-  const weeklyStudyMinutes = base.studySessions
-    .filter((s) => s.day_date >= sevenDaysAgo && s.kind === 'study')
-    .reduce((acc, s) => acc + s.duration_min, 0);
-  const weeklyTasksCompleted = base.tasks.filter(
-    (task) =>
-      task.status === 'done' &&
-      task.completed_day_date != null &&
-      task.completed_day_date >= sevenDaysAgo,
-  ).length;
-  const habitAdherence7d = computeHabitAdherenceWindow({
-    habits: base.habits,
-    habitLogs: base.habitLogs,
-    startDate: sevenDaysAgo,
-    endDate: base.todayDate,
-    timezone: base.timezone,
-  }).rate;
-
-  const dayArchive = buildDayArchive({
-    todayDate: base.todayDate,
-    historyMetrics: base.allHistoryMetrics,
-    whoopWorkouts: base.whoopWorkouts,
-    workoutSessions: base.workoutSessions,
-    hydrationByDay: byDay,
-    dailyEntries: base.dailyEntries,
-    studySessions: base.studySessions,
-    tasks: base.tasks,
-    habitLogs: base.habitLogs,
-  });
-
-  return {
-    ...base,
-    hydration: {
-      ...base.hydration,
-      bottleSizeMl,
-      goalBottles,
-      goalMl,
-      todayMl,
-      byDay,
-    },
-    activeFocus: liveFocus,
-    dayArchive,
-    stats: {
-      ...base.stats,
-      weeklyStudyMinutes,
-      weeklyFocusMinutes,
-      weeklyTasksCompleted,
-      habitAdherence7d,
-    },
-  };
+  refreshQueuedMutationCount(setter);
 }
 
 export function OSProvider({ children }: { children: ReactNode }) {
@@ -806,6 +686,8 @@ export function OSProvider({ children }: { children: ReactNode }) {
   const [syncing, setSyncing] = useState(false);
   const [syncMode, setSyncMode] = useState<'incremental' | 'backfill' | null>(null);
   const [liveDayTick, setLiveDayTick] = useState(0);
+  const [queuedMutationCount, setQueuedMutationCount] = useState(0);
+  const [focusSyncError, setFocusSyncError] = useState<string | null>(null);
   const storedFocusRaw = useSyncExternalStore(
     subscribeActiveFocus,
     getActiveFocusSnapshot,
@@ -908,6 +790,9 @@ export function OSProvider({ children }: { children: ReactNode }) {
     setPendingTaskUpserts((prev) => prev.filter((row) => !idSet.has(row.id)));
   }, []);
 
+  const persistFocusRef = useRef<(session: ActiveFocusSession | null) => void>(() => undefined);
+  const activeFocusRef = useRef<ActiveFocusSession | null>(null);
+
   const persistFocus = useCallback((session: ActiveFocusSession | null) => {
     const safeSession = session ? sanitizeFocusSession(session) : null;
     writeLocalActiveFocus(safeSession);
@@ -921,11 +806,13 @@ export function OSProvider({ children }: { children: ReactNode }) {
             })
           : await fetch('/api/focus', { method: 'DELETE' });
         if (!res.ok) {
-          // Focus persistence is quiet; localStorage remains the live source of truth.
+          const json = (await res.json().catch(() => ({}))) as { error?: string };
+          setFocusSyncError(json.error || 'Could not sync the active focus session.');
           return;
         }
+        setFocusSyncError(null);
       } catch {
-        // Focus persistence is quiet; localStorage remains the live source of truth.
+        setFocusSyncError('Network error syncing the active focus session.');
       }
     };
     const next = focusQueueRef.current.then(run, run);
@@ -946,143 +833,38 @@ export function OSProvider({ children }: { children: ReactNode }) {
   const data = useMemo<OSPayload | null>(() => {
     if (!serverData) return null;
     void liveDayTick;
-    const effectiveTodayDate = getClientTodayDate(serverData.timezone);
-
-    const existingWaterIds = new Set(serverData.hydration.logs.map((l) => l.id));
-    const mergedWaterLogs = [
-      ...pendingWaterAdds.filter((l) => !existingWaterIds.has(l.id)),
-      ...serverData.hydration.logs,
-    ].filter((l) => !pendingWaterDeletes.has(l.id));
-
-    const existingStudyIds = new Set(serverData.studySessions.map((s) => s.id));
-    const mergedStudy = [
-      ...pendingStudyAdds.filter((s) => !existingStudyIds.has(s.id)),
-      ...serverData.studySessions,
-    ].filter((s) => !pendingStudyDeletes.has(s.id));
-
-    let mergedEntries = serverData.dailyEntries;
-    if (pendingBullets.length > 0 || pendingBulletDeletes.size > 0) {
-      const byDate = new Map(
-        mergedEntries.map((e) => [
-          e.day_date,
-          pendingBulletDeletes.size > 0
-            ? {
-                ...e,
-                quick_notes: e.quick_notes.filter((q) => !pendingBulletDeletes.has(q.id)),
-              }
-            : e,
-        ]),
-      );
-      for (const item of pendingBullets) {
-        if (pendingBulletDeletes.has(item.bullet.id)) continue;
-        const existing = byDate.get(item.dayDate);
-        if (existing) {
-          if (!existing.quick_notes.some((q) => q.id === item.bullet.id)) {
-            byDate.set(item.dayDate, {
-              ...existing,
-              quick_notes: [...existing.quick_notes, item.bullet],
-            });
-          }
-        } else {
-          byDate.set(item.dayDate, {
-            id: `pending-${item.dayDate}`,
-            user_id: serverData.user.id,
-            day_date: item.dayDate,
-            quick_notes: [item.bullet],
-            journal_markdown: '',
-            day_rating: null,
-            mood: null,
-            energy_level: null,
-            focus_level: null,
-            tags: [],
-            pinned: false,
-            revision: 1,
-            ritual_morning_done_at: null,
-            ritual_evening_done_at: null,
-            evening_wins: null,
-            evening_open_loops: null,
-            tomorrow_mit_drafts: [],
-            deleted_at: null,
-            created_at: item.bullet.created_at,
-            updated_at: item.bullet.created_at,
-          });
-        }
-      }
-      mergedEntries = Array.from(byDate.values()).sort((a, b) =>
-        a.day_date < b.day_date ? 1 : -1,
-      );
-    }
-
-    const mergedTasks = mergeById(
-      serverData.tasks ?? [],
-      pendingTaskUpserts,
-      pendingTaskDeletes,
-    ).sort((a, b) => a.sort_order - b.sort_order || (a.created_at < b.created_at ? 1 : -1));
-    const mergedHabits = mergeById(serverData.habits ?? [], pendingHabitUpserts, new Set()).sort(
-      (a, b) => a.sort_order - b.sort_order || (a.created_at < b.created_at ? -1 : 1),
-    );
-    const mergedHabitLogs = mergeHabitLogs(serverData.habitLogs ?? [], pendingHabitLogUpserts);
-    const mergedGoals = mergeById(
-      serverData.goals ?? [],
-      pendingGoalUpserts,
-      pendingGoalDeletes,
-    ).sort((a, b) => a.sort_order - b.sort_order || (a.created_at < b.created_at ? 1 : -1));
-    const deletedGoalIds = pendingGoalDeletes;
-    const mergedMilestones = mergeById(
-      serverData.goalMilestones ?? [],
-      pendingMilestoneUpserts,
-      pendingMilestoneDeletes,
-    )
-      .filter((milestone) => !deletedGoalIds.has(milestone.goal_id))
-      .sort((a, b) => a.sort_order - b.sort_order || (a.created_at < b.created_at ? -1 : 1));
-    const mergedVault = mergeById(
-      serverData.vaultItems ?? [],
-      pendingVaultUpserts,
-      pendingVaultDeletes,
-    ).sort((a, b) => a.sort_order - b.sort_order || (a.created_at < b.created_at ? 1 : -1));
-
-    return rebuildDerived(
-      {
-        ...serverData,
-        todayDate: effectiveTodayDate,
-        currentVitals: resolveCurrentVitals(serverData.allHistoryMetrics, effectiveTodayDate),
-        hydration: {
-          ...serverData.hydration,
-          logs: mergedWaterLogs,
-        },
-        studySessions: mergedStudy,
-        dailyEntries: mergedEntries,
-        tasks: mergedTasks,
-        habits: mergedHabits,
-        habitLogs: mergedHabitLogs,
-        goals: mergedGoals,
-        goalMilestones: mergedMilestones,
-        scratchpad: pendingScratchpad ?? serverData.scratchpad ?? null,
-        vaultItems: mergedVault,
-        weeklyReviews: serverData.weeklyReviews ?? [],
-        experiments: serverData.experiments ?? [],
-        experimentDays: serverData.experimentDays ?? [],
-        commitments: sortCommitments(
-          mergeById(
-            serverData.commitments ?? [],
-            pendingCommitmentUpserts,
-            pendingCommitmentDeletes,
-          ),
-        ),
-        decisions: sortDecisions(
-          mergeById(serverData.decisions ?? [], pendingDecisionUpserts, pendingDecisionDeletes),
-        ),
-        bodyMetrics: mergeBodyMetrics(
-          serverData.bodyMetrics ?? [],
-          pendingBodyMetricUpserts,
-          pendingBodyMetricDeletes,
-        ),
-        benchmarks: sortBenchmarks(
-          mergeById(serverData.benchmarks ?? [], pendingBenchmarkUpserts, pendingBenchmarkDeletes),
-        ),
-      },
+    return applyPendingOverlays({
+      serverData,
+      todayDate: getClientTodayDate(serverData.timezone),
       activeFocus,
-    );
+      pending: {
+        pendingWaterAdds,
+        pendingWaterDeletes,
+        pendingBullets,
+        pendingBulletDeletes,
+        pendingStudyAdds,
+        pendingStudyDeletes,
+        pendingTaskUpserts,
+        pendingTaskDeletes,
+        pendingHabitUpserts,
+        pendingHabitLogUpserts,
+        pendingGoalUpserts,
+        pendingGoalDeletes,
+        pendingMilestoneUpserts,
+        pendingMilestoneDeletes,
+        pendingScratchpad,
+        pendingVaultUpserts,
+        pendingVaultDeletes,
+        pendingCommitmentUpserts,
+        pendingCommitmentDeletes,
+        pendingDecisionUpserts,
+        pendingDecisionDeletes,
+        pendingBodyMetricUpserts,
+        pendingBodyMetricDeletes,
+        pendingBenchmarkUpserts,
+        pendingBenchmarkDeletes,
+      },
+    });
   }, [
     serverData,
     pendingWaterAdds,
@@ -1126,27 +908,82 @@ export function OSProvider({ children }: { children: ReactNode }) {
     syncingRef.current = syncing;
   }, [syncing]);
 
+  const insightTodayDate = data?.todayDate;
+  const insightTimezone = data?.timezone;
+  const insightMetrics = data?.allHistoryMetrics;
+  const insightWhoopWorkouts = data?.whoopWorkouts;
+  const insightWorkoutSessions = data?.workoutSessions;
+  const insightDailyEntries = data?.dailyEntries;
+  const insightStudySessions = data?.studySessions;
+  const insightHydrationLogs = data?.hydration.logs;
+  const insightGoalMl = data?.hydration.goalMl;
+  const insightTasks = data?.tasks;
+  const insightHabits = data?.habits;
+  const insightHabitLogs = data?.habitLogs;
+  const insightTravelUntil = data?.profile.travel_until;
+  const insightGoals = data?.goals;
+
   // 0ms client-side insights recomputation when switching 14D / 30D / 90D
   const insights = useMemo<PersonalInsights | null>(() => {
-    if (!data) return null;
+    if (
+      insightTodayDate == null ||
+      insightTimezone == null ||
+      insightMetrics == null ||
+      insightWhoopWorkouts == null ||
+      insightWorkoutSessions == null ||
+      insightDailyEntries == null ||
+      insightStudySessions == null ||
+      insightHydrationLogs == null ||
+      insightGoalMl == null ||
+      insightTasks == null ||
+      insightHabits == null ||
+      insightHabitLogs == null ||
+      insightGoals == null
+    ) {
+      return null;
+    }
     return computePersonalInsights({
       range,
-      todayDate: data.todayDate,
-      timezone: data.timezone,
-      allMetrics: data.allHistoryMetrics,
-      whoopWorkouts: data.whoopWorkouts,
-      workoutSessions: data.workoutSessions,
-      dailyEntries: data.dailyEntries,
-      studySessions: data.studySessions,
-      hydrationLogs: data.hydration.logs,
-      goalMl: data.hydration.goalMl,
-      tasks: data.tasks,
-      habits: data.habits,
-      habitLogs: data.habitLogs,
-      travelUntil: data.profile.travel_until,
-      goals: data.goals,
+      todayDate: insightTodayDate,
+      timezone: insightTimezone,
+      allMetrics: insightMetrics,
+      whoopWorkouts: insightWhoopWorkouts,
+      workoutSessions: insightWorkoutSessions,
+      dailyEntries: insightDailyEntries,
+      studySessions: insightStudySessions,
+      hydrationLogs: insightHydrationLogs,
+      goalMl: insightGoalMl,
+      tasks: insightTasks,
+      habits: insightHabits,
+      habitLogs: insightHabitLogs,
+      travelUntil: insightTravelUntil,
+      goals: insightGoals,
     });
-  }, [data, range]);
+  }, [
+    range,
+    insightTodayDate,
+    insightTimezone,
+    insightMetrics,
+    insightWhoopWorkouts,
+    insightWorkoutSessions,
+    insightDailyEntries,
+    insightStudySessions,
+    insightHydrationLogs,
+    insightGoalMl,
+    insightTasks,
+    insightHabits,
+    insightHabitLogs,
+    insightTravelUntil,
+    insightGoals,
+  ]);
+
+  const hotInsights = useMemo<HotHomeInsights | null>(() => {
+    if (insightTodayDate == null || insightMetrics == null) return null;
+    return computeHotHomeInsights({
+      todayDate: insightTodayDate,
+      allMetrics: insightMetrics,
+    });
+  }, [insightTodayDate, insightMetrics]);
 
   const fetchOS = useCallback(async (force = false) => {
     void force;
@@ -1234,6 +1071,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
     async (mode: 'incremental' | 'backfill' = 'incremental'): Promise<SyncResult> => {
       setSyncing(true);
       setSyncMode(mode);
+      broadcastSyncNotice('whoop_sync_started');
       try {
         const res = await fetch(`/api/whoop/sync?mode=${mode}`, {
           method: 'POST',
@@ -1274,6 +1112,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       } finally {
         setSyncing(false);
         setSyncMode(null);
+        broadcastSyncNotice('whoop_sync_done');
       }
     },
     [fetchOS],
@@ -1328,6 +1167,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           return;
         }
         lastAutoSyncAttemptMsRef.current = Date.now();
+        if (!tryClaimWhoopAutoSyncLease()) return;
         void syncWhoop('incremental');
       }, cooldownMs - elapsed);
       return () => window.clearTimeout(retry);
@@ -1336,6 +1176,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       if (document.visibilityState !== 'visible' || syncingRef.current) return;
       if (Date.now() - lastAutoSyncAttemptMsRef.current < cooldownMs) return;
       lastAutoSyncAttemptMsRef.current = Date.now();
+      if (!tryClaimWhoopAutoSyncLease()) return;
       void syncWhoop('incremental');
     }, 900);
     return () => window.clearTimeout(timer);
@@ -1419,6 +1260,53 @@ export function OSProvider({ children }: { children: ReactNode }) {
     writeLocalActiveFocus(sanitizeFocusSession(serverFocus));
   }, [isPublicRoute, serverFocus, storedDismissedId, storedFocus]);
 
+  useEffect(() => {
+    persistFocusRef.current = persistFocus;
+  }, [persistFocus]);
+
+  useEffect(() => {
+    activeFocusRef.current = activeFocus;
+  }, [activeFocus]);
+
+  useEffect(() => {
+    if (isPublicRoute) return;
+    refreshQueuedMutationCount(setQueuedMutationCount);
+
+    const replayQueued = () => {
+      void flushDurableMutations(() => {
+        refreshQueuedMutationCount(setQueuedMutationCount);
+        void fetchOSRef.current(true);
+        broadcastSyncNotice('data_updated');
+      }).then(() => {
+        refreshQueuedMutationCount(setQueuedMutationCount);
+      });
+    };
+
+    replayQueued();
+    const onOnline = () => {
+      replayQueued();
+    };
+    window.addEventListener('online', onOnline);
+
+    const unsubscribeSync = subscribeSyncNotices((type) => {
+      if (type === 'data_updated' || type === 'whoop_sync_done') {
+        void fetchOSRef.current(true);
+      }
+    });
+
+    const cleanupLifecycle = installLifecycleFlush(() => {
+      const liveFocus = activeFocusRef.current;
+      if (liveFocus) persistFocusRef.current(liveFocus);
+      void flushDurableMutations();
+    });
+
+    return () => {
+      window.removeEventListener('online', onOnline);
+      unsubscribeSync();
+      cleanupLifecycle();
+    };
+  }, [isPublicRoute]);
+
   const setRange = useCallback((nextRange: OSRange) => {
     rangeTouchedRef.current = true;
     setRangeState(nextRange);
@@ -1486,21 +1374,31 @@ export function OSProvider({ children }: { children: ReactNode }) {
       };
 
       setPendingWaterAdds((prev) => [optimisticLog, ...prev]);
+      const waterBody = {
+        id: clientId,
+        amount_ml: amountMl,
+        drink_type: drinkType,
+        day_date: targetDay,
+      };
+      enqueueDurableMutation({
+        id: clientId,
+        kind: 'hydration_log',
+        endpoint: '/api/hydration',
+        method: 'POST',
+        body: waterBody,
+      });
+      refreshQueuedMutationCount(setQueuedMutationCount);
 
       const run = async () => {
         try {
           const res = await fetch('/api/hydration', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              id: clientId,
-              amount_ml: amountMl,
-              drink_type: drinkType,
-              day_date: targetDay,
-            }),
+            body: JSON.stringify(waterBody),
           });
           if (res.status === 401) {
             router.push('/login');
+            settleDurableMutation(clientId, res.status, setQueuedMutationCount);
             return { ok: false, error: 'Session expired.' };
           }
           const json = (await res.json().catch(() => ({}))) as {
@@ -1508,7 +1406,10 @@ export function OSProvider({ children }: { children: ReactNode }) {
             error?: string;
           };
           if (!res.ok || !json.log) {
-            setPendingWaterAdds((prev) => prev.filter((l) => l.id !== clientId));
+            settleDurableMutation(clientId, res.status, setQueuedMutationCount);
+            if (shouldClearDurableMutation(res.status) || (res.ok && !json.log)) {
+              setPendingWaterAdds((prev) => prev.filter((l) => l.id !== clientId));
+            }
             return { ok: false, error: json.error || 'Could not log water.' };
           }
           const savedLog = json.log;
@@ -1527,10 +1428,12 @@ export function OSProvider({ children }: { children: ReactNode }) {
               : prev,
           );
           setPendingWaterAdds((prev) => prev.filter((l) => l.id !== clientId));
+          settleDurableMutation(clientId, res.status, setQueuedMutationCount);
           lastMutationAtRef.current = Date.now();
+          broadcastSyncNotice('data_updated');
           return { ok: true, log: savedLog };
         } catch {
-          setPendingWaterAdds((prev) => prev.filter((l) => l.id !== clientId));
+          settleDurableMutation(clientId, null, setQueuedMutationCount);
           return { ok: false, error: 'Network error logging water.' };
         }
       };
@@ -1634,32 +1537,46 @@ export function OSProvider({ children }: { children: ReactNode }) {
         pending: true,
       };
       setPendingBullets((prev) => [...prev, { dayDate, bullet: optimisticBullet }]);
+      const bulletBody = {
+        action: 'append_bullet',
+        day_date: dayDate,
+        text: cleaned,
+        bullet_id: bulletId,
+      };
+      enqueueDurableMutation({
+        id: bulletId,
+        kind: 'quick_bullet',
+        endpoint: '/api/journal',
+        method: 'POST',
+        body: bulletBody,
+      });
+      refreshQueuedMutationCount(setQueuedMutationCount);
 
       return enqueueJournalDay(dayDate, async () => {
         try {
           const res = await fetch('/api/journal', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              action: 'append_bullet',
-              day_date: dayDate,
-              text: cleaned,
-              bullet_id: bulletId,
-            }),
+            body: JSON.stringify(bulletBody),
           });
           const json = (await res.json().catch(() => ({}))) as {
             entry?: DailyEntry;
             error?: string;
           };
           if (!res.ok || !json.entry) {
-            setPendingBullets((prev) => prev.filter((p) => p.bullet.id !== bulletId));
+            settleDurableMutation(bulletId, res.status, setQueuedMutationCount);
+            if (shouldClearDurableMutation(res.status) || (res.ok && !json.entry)) {
+              setPendingBullets((prev) => prev.filter((p) => p.bullet.id !== bulletId));
+            }
             return { ok: false, error: json.error || 'Could not save quick note.' };
           }
           applyEntryUpdate(json.entry);
           setPendingBullets((prev) => prev.filter((p) => p.bullet.id !== bulletId));
+          settleDurableMutation(bulletId, res.status, setQueuedMutationCount);
+          broadcastSyncNotice('data_updated');
           return { ok: true, entry: json.entry, bullet: { id: bulletId, text: cleaned, created_at: optimisticBullet.created_at } };
         } catch {
-          setPendingBullets((prev) => prev.filter((p) => p.bullet.id !== bulletId));
+          settleDurableMutation(bulletId, null, setQueuedMutationCount);
           return { ok: false, error: 'Network error saving quick note.' };
         }
       });
@@ -1794,39 +1711,51 @@ export function OSProvider({ children }: { children: ReactNode }) {
       };
 
       setPendingStudyAdds((prev) => [optimisticSession, ...prev]);
+      const studyBody = {
+        id: clientId,
+        ...input,
+        planned_min:
+          input.planned_min === undefined
+            ? undefined
+            : sanitizePlannedMin(input.planned_min),
+        task_id:
+          input.task_id == null
+            ? input.task_id
+            : isUuid(input.task_id)
+              ? input.task_id
+              : null,
+        goal_id:
+          input.goal_id == null
+            ? input.goal_id
+            : isUuid(input.goal_id)
+              ? input.goal_id
+              : null,
+      };
+      enqueueDurableMutation({
+        id: clientId,
+        kind: 'study_log',
+        endpoint: '/api/study',
+        method: 'POST',
+        body: studyBody as Record<string, unknown>,
+      });
+      refreshQueuedMutationCount(setQueuedMutationCount);
 
       const run = async () => {
         try {
           const res = await fetch('/api/study', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              id: clientId,
-              ...input,
-              planned_min:
-                input.planned_min === undefined
-                  ? undefined
-                  : sanitizePlannedMin(input.planned_min),
-              task_id:
-                input.task_id == null
-                  ? input.task_id
-                  : isUuid(input.task_id)
-                    ? input.task_id
-                    : null,
-              goal_id:
-                input.goal_id == null
-                  ? input.goal_id
-                  : isUuid(input.goal_id)
-                    ? input.goal_id
-                    : null,
-            }),
+            body: JSON.stringify(studyBody),
           });
           const json = (await res.json().catch(() => ({}))) as {
             session?: StudySession;
             error?: string;
           };
           if (!res.ok || !json.session) {
-            setPendingStudyAdds((prev) => prev.filter((s) => s.id !== clientId));
+            settleDurableMutation(clientId, res.status, setQueuedMutationCount);
+            if (shouldClearDurableMutation(res.status) || (res.ok && !json.session)) {
+              setPendingStudyAdds((prev) => prev.filter((s) => s.id !== clientId));
+            }
             return { ok: false, error: json.error || 'Could not save study block.' };
           }
           const saved = json.session;
@@ -1842,10 +1771,12 @@ export function OSProvider({ children }: { children: ReactNode }) {
               : prev,
           );
           setPendingStudyAdds((prev) => prev.filter((s) => s.id !== clientId));
+          settleDurableMutation(clientId, res.status, setQueuedMutationCount);
           lastMutationAtRef.current = Date.now();
+          broadcastSyncNotice('data_updated');
           return { ok: true, session: saved };
         } catch {
-          setPendingStudyAdds((prev) => prev.filter((s) => s.id !== clientId));
+          settleDurableMutation(clientId, null, setQueuedMutationCount);
           return { ok: false, error: 'Network error saving study block.' };
         }
       };
@@ -1977,17 +1908,26 @@ export function OSProvider({ children }: { children: ReactNode }) {
         updated_at: nowIso,
       };
       upsertPendingTasks([optimistic]);
+      const taskBody = { id: clientId, ...input, title };
+      enqueueDurableMutation({
+        id: clientId,
+        kind: 'task_create',
+        endpoint: '/api/tasks',
+        method: 'POST',
+        body: taskBody as Record<string, unknown>,
+      });
+      refreshQueuedMutationCount(setQueuedMutationCount);
 
       return enqueueKeyed(taskQueuesRef.current, clientId, async () => {
         try {
           const res = await fetch('/api/tasks', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: clientId, ...input, title }),
+            body: JSON.stringify(taskBody),
           });
           if (res.status === 401) {
             router.push('/login');
-            clearPendingTasks([clientId]);
+            settleDurableMutation(clientId, res.status, setQueuedMutationCount);
             return { ok: false, error: 'Session expired.' };
           }
           const json = (await res.json().catch(() => ({}))) as {
@@ -1996,7 +1936,10 @@ export function OSProvider({ children }: { children: ReactNode }) {
             error?: string;
           };
           if (!res.ok || !json.task) {
-            clearPendingTasks([clientId]);
+            settleDurableMutation(clientId, res.status, setQueuedMutationCount);
+            if (shouldClearDurableMutation(res.status) || (res.ok && !json.task)) {
+              clearPendingTasks([clientId]);
+            }
             return { ok: false, error: json.error || 'Could not create task.' };
           }
           const saved = json.task;
@@ -2005,10 +1948,12 @@ export function OSProvider({ children }: { children: ReactNode }) {
             prev ? { ...prev, tasks: mergeTaskRows(prev.tasks, savedRows) } : prev,
           );
           clearPendingTasks([clientId, ...savedRows.map((row) => row.id)]);
+          settleDurableMutation(clientId, res.status, setQueuedMutationCount);
           lastMutationAtRef.current = Date.now();
+          broadcastSyncNotice('data_updated');
           return { ok: true, task: saved };
         } catch {
-          clearPendingTasks([clientId]);
+          settleDurableMutation(clientId, null, setQueuedMutationCount);
           return { ok: false, error: 'Network error creating task.' };
         }
       });
@@ -2496,27 +2441,40 @@ export function OSProvider({ children }: { children: ReactNode }) {
         ...prev.filter((log) => habitLogKey(log) !== key),
         optimistic,
       ]);
+      const habitBody = {
+        id: clientId,
+        habit_id: habitId,
+        day_date: targetDay,
+        completed,
+      };
+      const mutationId = createClientId();
+      enqueueDurableMutation({
+        id: mutationId,
+        kind: 'habit_toggle',
+        endpoint: '/api/habits/logs',
+        method: 'POST',
+        body: habitBody,
+      });
+      refreshQueuedMutationCount(setQueuedMutationCount);
 
       return enqueueKeyed(habitQueuesRef.current, `habit:${habitId}`, async () => {
         try {
           const res = await fetch('/api/habits/logs', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              id: clientId,
-              habit_id: habitId,
-              day_date: targetDay,
-              completed,
-            }),
+            body: JSON.stringify(habitBody),
           });
           if (res.status === 401) {
             router.push('/login');
-            setPendingHabitLogUpserts((prev) => prev.filter((log) => habitLogKey(log) !== key));
+            settleDurableMutation(mutationId, res.status, setQueuedMutationCount);
             return { ok: false, error: 'Session expired.' };
           }
           const json = (await res.json().catch(() => ({}))) as { log?: HabitLog; error?: string };
           if (!res.ok || !json.log) {
-            setPendingHabitLogUpserts((prev) => prev.filter((log) => habitLogKey(log) !== key));
+            settleDurableMutation(mutationId, res.status, setQueuedMutationCount);
+            if (shouldClearDurableMutation(res.status) || (res.ok && !json.log)) {
+              setPendingHabitLogUpserts((prev) => prev.filter((log) => habitLogKey(log) !== key));
+            }
             return { ok: false, error: json.error || 'Could not update habit.' };
           }
           const saved = json.log;
@@ -2534,10 +2492,12 @@ export function OSProvider({ children }: { children: ReactNode }) {
               : prev,
           );
           setPendingHabitLogUpserts((prev) => prev.filter((log) => habitLogKey(log) !== key));
+          settleDurableMutation(mutationId, res.status, setQueuedMutationCount);
           lastMutationAtRef.current = Date.now();
+          broadcastSyncNotice('data_updated');
           return { ok: true, log: saved };
         } catch {
-          setPendingHabitLogUpserts((prev) => prev.filter((log) => habitLogKey(log) !== key));
+          settleDurableMutation(mutationId, null, setQueuedMutationCount);
           return { ok: false, error: 'Network error updating habit.' };
         }
       });
@@ -4471,8 +4431,11 @@ export function OSProvider({ children }: { children: ReactNode }) {
     () => ({
       data,
       insights,
+      hotInsights,
       loading: effectiveLoading,
       error,
+      queuedMutationCount,
+      focusSyncError,
       range,
       setRange,
       syncing,
@@ -4542,8 +4505,11 @@ export function OSProvider({ children }: { children: ReactNode }) {
     [
       data,
       insights,
+      hotInsights,
       effectiveLoading,
       error,
+      queuedMutationCount,
+      focusSyncError,
       range,
       setRange,
       syncing,

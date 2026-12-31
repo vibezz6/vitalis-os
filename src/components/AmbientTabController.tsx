@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useOS } from '@/components/OSProvider';
+import { FOCUS_CLASS } from '@/components/ui/tokens';
 import {
   playQuietFocusChime,
   readFocusAlertPrefs,
@@ -11,8 +12,6 @@ import {
 } from '@/lib/focus-alerts';
 import type { ActiveFocusSession } from '@/types/os';
 
-const FOCUS_CLASS =
-  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
 const STRIP_BTN_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full border border-outline-subtle bg-surface px-2.5 font-body text-[12px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`;
 const QUIET_ACTION_CLASS = `inline-flex min-h-11 items-center rounded-full px-2 font-body text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`;
 const RATING_BTN_CLASS = `inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border font-mono text-[12px] tabular-nums transition-colors duration-100 ${FOCUS_CLASS}`;
@@ -164,6 +163,27 @@ export function AmbientTabController() {
     }
     document.title = openMitCount > 0 ? `${openMitCount} open · MalexOS` : 'MalexOS';
   }, [activeFocus, clockStr, openMitCount, pathname, recoveryScore]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined') return;
+    if (!('setAppBadge' in navigator)) return;
+    const nav = navigator as Navigator & {
+      setAppBadge?: (contents?: number) => Promise<void>;
+      clearAppBadge?: () => Promise<void>;
+    };
+    const applyBadge = async () => {
+      try {
+        if (openMitCount > 0) {
+          await nav.setAppBadge?.(openMitCount);
+        } else {
+          await nav.clearAppBadge?.();
+        }
+      } catch {
+        // Badge APIs can reject when the document is not installed or permitted.
+      }
+    };
+    void applyBadge();
+  }, [openMitCount]);
 
   useEffect(() => {
     const href = `data:image/svg+xml,${encodeURIComponent(buildFaviconSvg(recoveryScore))}`;

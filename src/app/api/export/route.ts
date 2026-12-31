@@ -1,12 +1,18 @@
 import { NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
-import { normalizeDailyEntry } from '@/lib/analytics/insights';
+import {
+  buildDayArchive,
+  isSubstantiveWhoopDay,
+  normalizeDailyEntry,
+} from '@/lib/analytics/insights';
+import { formatDateInTimeZone, isValidTimeZone } from '@/lib/format';
 import {
   BACKUP_SCHEMA_VERSION,
   csvEscape,
   fetchAllPages,
 } from '@/lib/os/backup';
+import { buildStoredZip, formatDayAsObsidianMarkdown } from '@/lib/os/markdown-export';
 import type {
   BodyMetric,
   Benchmark,
@@ -39,7 +45,8 @@ const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' } as const;
 
 export async function GET(request: Request) {
   const startedAt = performance.now();
-  const format = new URL(request.url).searchParams.get('format') === 'csv' ? 'csv' : 'json';
+  const formatParam = new URL(request.url).searchParams.get('format');
+  const format = formatParam === 'csv' ? 'csv' : formatParam === 'md-zip' ? 'md-zip' : 'json';
   let outcome: 'success' | 'error' | 'unauthorized' = 'error';
 
   try {
@@ -305,6 +312,60 @@ export async function GET(request: Request) {
 
     const dateStamp = new Date().toISOString().slice(0, 10);
     const normalizedEntries = (dailyEntries.data ?? []).map(normalizeDailyEntry);
+
+    if (format === 'md-zip') {
+      const liveEntries = normalizedEntries.filter((entry) => entry.deleted_at == null);
+      const liveSessions = (sessions.data ?? []).filter((session) => session.deleted_at == null);
+      const setsBySession = new Map<string, NonNullable<typeof sets.data>>();
+      for (const set of sets.data ?? []) {
+        const list = setsBySession.get(set.session_id) ?? [];
+        list.push(set);
+        setsBySession.set(set.session_id, list);
+      }
+      const hydrationByDay: Record<string, number> = {};
+      for (const log of hydration.data ?? []) {
+        hydrationByDay[log.day_date] = (hydrationByDay[log.day_date] ?? 0) + log.amount_ml;
+      }
+      const tz = isValidTimeZone(profile.data?.timezone) ? profile.data.timezone : 'America/New_York';
+      const todayDate = formatDateInTimeZone(new Date(), tz);
+      const archive = buildDayArchive({
+        todayDate,
+        historyMetrics: daily.data ?? [],
+        whoopWorkouts: whoopWorkouts.data ?? [],
+        workoutSessions: liveSessions.map((session) => ({
+          ...session,
+          sets: setsBySession.get(session.id) ?? [],
+        })),
+        hydrationByDay,
+        dailyEntries: liveEntries,
+        studySessions: studySessions.data ?? [],
+        tasks: tasks.data ?? [],
+        habitLogs: habitLogs.data ?? [],
+      });
+
+      const files = archive
+        .filter((day) => {
+          const notes = day.entry?.quick_notes.length ?? 0;
+          const markdown = (day.entry?.journal_markdown ?? '').trim();
+          return notes > 0 || markdown !== '' || isSubstantiveWhoopDay(day.whoop);
+        })
+        .sort((a, b) => (a.dayDate < b.dayDate ? 1 : -1))
+        .map((day) => ({
+          name: `${day.dayDate}.md`,
+          content: formatDayAsObsidianMarkdown(day),
+        }));
+
+      const zip = buildStoredZip(files);
+      outcome = 'success';
+      return new NextResponse(Buffer.from(zip), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/zip',
+          'Content-Disposition': `attachment; filename="malexos-journal-${dateStamp}.zip"`,
+          ...NO_STORE_HEADERS,
+        },
+      });
+    }
 
     if (format === 'csv') {
       const dateSet = new Set<string>();

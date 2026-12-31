@@ -39,6 +39,16 @@ interface SearchDoc {
   pinned?: boolean;
 }
 
+interface IndexedSearchDoc extends SearchDoc {
+  haystack: string;
+}
+
+export type OSSearchIndex = {
+  docs: IndexedSearchDoc[];
+};
+
+const searchIndexCache = new WeakMap<OSPayload, OSSearchIndex>();
+
 const TIER_PREFIX = 4;
 const TIER_TITLE = 3;
 const TIER_TITLE_TOKENS = 2;
@@ -124,8 +134,7 @@ function titleToken(token: string): string {
   return tagName(token) ?? token;
 }
 
-function matchTier(doc: SearchDoc, tokens: string[], fullQuery: string): number | null {
-  const haystack = haystackFor(doc);
+function matchTier(doc: SearchDoc, haystack: string, tokens: string[], fullQuery: string): number | null {
   if (!tokens.every((token) => tokenMatches(doc, haystack, token))) return null;
 
   const title = doc.title.toLowerCase();
@@ -421,7 +430,24 @@ function collectDocs(data: OSPayload): SearchDoc[] {
   return docs;
 }
 
-export function searchOS(data: OSPayload, rawQuery: string, limit = 18): OSSearchResult[] {
+export function buildSearchIndex(data: OSPayload): OSSearchIndex {
+  const cached = searchIndexCache.get(data);
+  if (cached) return cached;
+
+  const docs: IndexedSearchDoc[] = collectDocs(data).map((doc) => ({
+    ...doc,
+    haystack: haystackFor(doc),
+  }));
+  const index: OSSearchIndex = { docs };
+  searchIndexCache.set(data, index);
+  return index;
+}
+
+export function querySearchIndex(
+  index: OSSearchIndex,
+  rawQuery: string,
+  limit = 18,
+): OSSearchResult[] {
   const tokens = tokenize(rawQuery);
   if (tokens.length === 0) return [];
 
@@ -430,8 +456,8 @@ export function searchOS(data: OSPayload, rawQuery: string, limit = 18): OSSearc
   if (cap === 0) return [];
 
   const ranked: OSSearchResult[] = [];
-  for (const doc of collectDocs(data)) {
-    const tier = matchTier(doc, tokens, fullQuery);
+  for (const doc of index.docs) {
+    const tier = matchTier(doc, doc.haystack, tokens, fullQuery);
     if (tier == null) continue;
     ranked.push({
       id: doc.id,
@@ -451,4 +477,8 @@ export function searchOS(data: OSPayload, rawQuery: string, limit = 18): OSSearc
   });
 
   return ranked.slice(0, cap);
+}
+
+export function searchOS(data: OSPayload, rawQuery: string, limit = 18): OSSearchResult[] {
+  return querySearchIndex(buildSearchIndex(data), rawQuery, limit);
 }

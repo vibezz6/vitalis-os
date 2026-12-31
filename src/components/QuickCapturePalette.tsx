@@ -3,24 +3,26 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
+  useCallback,
+  useDeferredValue,
   useEffect,
   useId,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ClipboardEvent,
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
-import { X } from 'lucide-react';
+import { Mic, X } from 'lucide-react';
 import { computeElapsedMs, formatFocusClock, useLiveNowMs } from '@/components/AmbientTabController';
 import { useOS } from '@/components/OSProvider';
+import { FOCUS_CLASS } from '@/components/ui/tokens';
 import { formatDateShort, getClientTodayDate } from '@/lib/format';
-import { searchOS, type OSSearchResult } from '@/lib/os/search';
+import { buildSearchIndex, querySearchIndex, type OSSearchResult } from '@/lib/os/search';
 import type { Goal, Task, VaultKind } from '@/types/os';
 
-const FOCUS_CLASS =
-  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
 const PILL_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full border border-outline-subtle bg-surface px-3 font-body text-[12px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`;
 const QUIET_ACTION_CLASS = `inline-flex min-h-11 items-center rounded-full px-2 font-body text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`;
 const RATING_BTN_CLASS = `inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border font-mono text-[12px] tabular-nums transition-colors duration-100 ${FOCUS_CLASS}`;
@@ -100,6 +102,50 @@ function commandMatches(label: string, query: string): boolean {
   if (tokens.length === 0) return true;
   const haystack = label.toLowerCase();
   return tokens.every((token) => haystack.includes(token));
+}
+
+type SpeechRecognitionResultLike = {
+  isFinal: boolean;
+  0?: { transcript?: string };
+};
+
+type SpeechRecognitionEventLike = {
+  results: ArrayLike<SpeechRecognitionResultLike>;
+};
+
+type SpeechRecognitionLike = {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+};
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const speechWindow = window as Window & {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition ?? null;
+}
+
+function subscribeSpeechSupport(): () => void {
+  return () => undefined;
+}
+
+function getSpeechSupportSnapshot(): boolean {
+  return getSpeechRecognitionCtor() != null;
+}
+
+function getSpeechSupportServerSnapshot(): boolean {
+  return false;
 }
 
 function HorizonSelect({
@@ -186,8 +232,16 @@ export function QuickCapturePalette({
   const [finishOpen, setFinishOpen] = useState(false);
   const [focusRating, setFocusRating] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchIndex, setSearchIndex] = useState(0);
+  const [selectedRowIndex, setSelectedRowIndex] = useState(0);
   const [commandError, setCommandError] = useState<string | null>(null);
+  const [listening, setListening] = useState(false);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const dictationBaseRef = useRef('');
+  const speechSupported = useSyncExternalStore(
+    subscribeSpeechSupport,
+    getSpeechSupportSnapshot,
+    getSpeechSupportServerSnapshot,
+  );
   const pickerKey = open ? (activeFocus?.id ?? '') : '';
   const [trackedPickerKey, setTrackedPickerKey] = useState(pickerKey);
   if (pickerKey !== trackedPickerKey) {
@@ -205,9 +259,15 @@ export function QuickCapturePalette({
     if (open) {
       setMode(initialTab);
       setSearchQuery('');
-      setSearchIndex(0);
+      setSelectedRowIndex(0);
       setCommandError(null);
     }
+    if (listening) setListening(false);
+  }
+
+  const dictationAllowed = open && (mode === 'note' || mode === 'task');
+  if (!dictationAllowed && listening) {
+    setListening(false);
   }
 
   const todayDate = data ? getClientTodayDate(data.timezone) : null;
@@ -218,6 +278,8 @@ export function QuickCapturePalette({
   const liveFocusClock = Boolean(open && activeFocus && !activeFocus.pausedAt);
   const nowMs = useLiveNowMs(liveFocusClock);
   const pendingTaskTitle = mode === 'note' ? taskCaptureTitle(note) : null;
+  const searchIndex = useMemo(() => (data ? buildSearchIndex(data) : null), [data]);
+  const deferredSearchQuery = useDeferredValue(searchQuery);
 
   function closePalette() {
     const dialog = dialogRef.current;
@@ -342,7 +404,7 @@ export function QuickCapturePalette({
   ]);
 
   const searchRows = useMemo<PaletteRow[]>(() => {
-    const query = searchQuery.trim();
+    const query = deferredSearchQuery.trim();
     const visibleCommands = query
       ? commands.filter((command) => commandMatches(command.label, query))
       : commands;
@@ -351,19 +413,82 @@ export function QuickCapturePalette({
       type: 'command',
       command,
     }));
-    if (data && query) {
-      for (const result of searchOS(data, query)) {
+    if (searchIndex && query) {
+      for (const result of querySearchIndex(searchIndex, query)) {
         rows.push({ id: result.id, type: 'result', result });
       }
     }
     return rows;
-  }, [commands, data, searchQuery]);
+  }, [commands, deferredSearchQuery, searchIndex]);
 
   const searchQueryKey = `${searchQuery}::${searchRows.length}`;
   const [trackedSearchKey, setTrackedSearchKey] = useState(searchQueryKey);
   if (searchQueryKey !== trackedSearchKey) {
     setTrackedSearchKey(searchQueryKey);
-    setSearchIndex(0);
+    setSelectedRowIndex(0);
+  }
+
+  const stopDictation = useCallback(() => {
+    const recognition = recognitionRef.current;
+    recognitionRef.current = null;
+    if (recognition) {
+      recognition.onresult = null;
+      recognition.onerror = null;
+      recognition.onend = null;
+      try {
+        recognition.abort();
+      } catch {
+        // Recognition may already be stopped.
+      }
+    }
+    setListening(false);
+  }, []);
+
+  function toggleDictation() {
+    if (listening) {
+      stopDictation();
+      noteInputRef.current?.focus();
+      return;
+    }
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) return;
+    const recognition = new Ctor();
+    recognition.lang = typeof navigator !== 'undefined' ? navigator.language || 'en-US' : 'en-US';
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    dictationBaseRef.current = note;
+    recognition.onresult = (event) => {
+      let spoken = '';
+      for (let i = 0; i < event.results.length; i += 1) {
+        spoken += event.results[i]?.[0]?.transcript ?? '';
+      }
+      const base = dictationBaseRef.current.trim();
+      const nextSpoken = spoken.trim();
+      const joined = [base, nextSpoken].filter(Boolean).join(base && nextSpoken ? ' ' : '');
+      const max = mode === 'task' ? 200 : 600;
+      setNote(joined.slice(0, max));
+      if (noteError) setNoteError(null);
+      if (noteSaved) setNoteSaved(false);
+      if (taskError) setTaskError(null);
+      if (taskSavedAs) setTaskSavedAs(null);
+    };
+    recognition.onerror = () => {
+      stopDictation();
+    };
+    recognition.onend = () => {
+      if (recognitionRef.current === recognition) {
+        recognitionRef.current = null;
+        setListening(false);
+      }
+    };
+    recognitionRef.current = recognition;
+    try {
+      recognition.start();
+      setListening(true);
+    } catch {
+      recognitionRef.current = null;
+      setListening(false);
+    }
   }
 
   function resetCaptureUi() {
@@ -384,8 +509,9 @@ export function QuickCapturePalette({
     setFinishOpen(false);
     setFocusRating(null);
     setSearchQuery('');
-    setSearchIndex(0);
+    setSelectedRowIndex(0);
     setCommandError(null);
+    stopDictation();
   }
 
   function close() {
@@ -446,9 +572,32 @@ export function QuickCapturePalette({
 
   useEffect(() => {
     selectedRowRef.current?.scrollIntoView({ block: 'nearest' });
-  }, [searchIndex, mode]);
+  }, [selectedRowIndex, mode]);
+
+  useEffect(() => {
+    if (dictationAllowed) return;
+    const recognition = recognitionRef.current;
+    if (!recognition) return;
+    recognition.onresult = null;
+    recognition.onerror = null;
+    recognition.onend = null;
+    recognitionRef.current = null;
+    try {
+      recognition.abort();
+    } catch {
+      // Recognition may already be stopped.
+    }
+  }, [dictationAllowed]);
+
+  useEffect(() => {
+    return () => {
+      recognitionRef.current?.abort();
+      recognitionRef.current = null;
+    };
+  }, []);
 
   function captureUrl(url: string) {
+    stopDictation();
     setMode('link');
     setLinkUrl(url);
     setLinkTitle((current) => (linkTitleEdited && current.trim() ? current : hostnameTitle(url)));
@@ -473,6 +622,7 @@ export function QuickCapturePalette({
 
   function saveNote() {
     if (!data || !todayDate) return;
+    stopDictation();
     const text = note.trim();
     if (!text) return;
 
@@ -490,6 +640,7 @@ export function QuickCapturePalette({
 
   function saveTask() {
     if (!data || !todayDate) return;
+    stopDictation();
     const text = note.trim();
     if (!text) return;
 
@@ -572,7 +723,7 @@ export function QuickCapturePalette({
   }
 
   function runSelectedSearchRow() {
-    const row = searchRows[searchIndex] ?? searchRows[0];
+    const row = searchRows[selectedRowIndex] ?? searchRows[0];
     if (!row) return;
     if (row.type === 'command') {
       row.command.run();
@@ -586,7 +737,7 @@ export function QuickCapturePalette({
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       if (searchRows.length === 0) return;
-      setSearchIndex((current) => {
+      setSelectedRowIndex((current) => {
         if (event.key === 'ArrowDown') return (current + 1) % searchRows.length;
         return (current - 1 + searchRows.length) % searchRows.length;
       });
@@ -703,6 +854,7 @@ export function QuickCapturePalette({
                 role="tab"
                 aria-selected={selected}
                 onClick={() => {
+                  stopDictation();
                   setMode(tab.id);
                   setNoteError(null);
                   setTaskError(null);
@@ -754,7 +906,7 @@ export function QuickCapturePalette({
                     </p>
                   ) : (
                     searchRows.map((row, index) => {
-                      const selected = index === searchIndex;
+                      const selected = index === selectedRowIndex;
                       const title = row.type === 'command' ? row.command.label : row.result.title;
                       const subtitle =
                         row.type === 'command'
@@ -767,9 +919,9 @@ export function QuickCapturePalette({
                           type="button"
                           role="option"
                           aria-selected={selected}
-                          onMouseEnter={() => setSearchIndex(index)}
+                          onMouseEnter={() => setSelectedRowIndex(index)}
                           onClick={() => {
-                            setSearchIndex(index);
+                            setSelectedRowIndex(index);
                             if (row.type === 'command') row.command.run();
                             else {
                               router.push(row.result.href);
@@ -917,13 +1069,15 @@ export function QuickCapturePalette({
                   onChange={(event) => {
                     const next = event.target.value;
                     if (mode === 'note' && next === '/') {
+                      stopDictation();
                       setMode('search');
                       setNote('');
                       setSearchQuery('');
-                      setSearchIndex(0);
+                      setSelectedRowIndex(0);
                       focusModeInput('search');
                       return;
                     }
+                    if (listening) dictationBaseRef.current = next;
                     setNote(next);
                     if (noteError) setNoteError(null);
                     if (noteSaved) setNoteSaved(false);
@@ -934,6 +1088,21 @@ export function QuickCapturePalette({
                   onKeyDown={handleInputKeyDown}
                   className={`min-h-11 w-full min-w-0 flex-1 rounded-lg border border-outline-subtle bg-surface-container-low px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline disabled:opacity-60 sm:text-[14px] ${FOCUS_CLASS}`}
                 />
+                {speechSupported && (mode === 'note' || mode === 'task') ? (
+                  <button
+                    type="button"
+                    onClick={toggleDictation}
+                    aria-pressed={listening}
+                    aria-label="Dictate note"
+                    className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border transition-colors duration-100 ${FOCUS_CLASS} ${
+                      listening
+                        ? 'border-outline bg-surface-container text-on-surface'
+                        : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
+                    }`}
+                  >
+                    <Mic className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                ) : null}
                 <button
                   type="submit"
                   disabled={!canSave}
@@ -943,10 +1112,16 @@ export function QuickCapturePalette({
                 </button>
               </form>
             )}
+            {listening ? (
+              <p role="status" className="font-body text-[12px] text-on-surface-muted">
+                Listening…
+              </p>
+            ) : null}
             {mode === 'note' && pendingTaskTitle != null ? (
               <button
                 type="button"
                 onClick={() => {
+                  stopDictation();
                   setNote(pendingTaskTitle);
                   setMode('task');
                   setNoteSaved(false);

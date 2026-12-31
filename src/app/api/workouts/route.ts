@@ -6,7 +6,7 @@ import { computeSetVolumeLb, estimate1RM, EXERCISE_CATALOG } from '@/lib/gym/cat
 import { formatDateInTimeZone, isValidTimeZone } from '@/lib/format';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@/types/database';
-import type { ExerciseUnit, LoadType } from '@/types/os';
+import type { ExerciseUnit, LoadType, WorkoutSet } from '@/types/os';
 
 const SetInputFields = {
   exercise_slug: z.string().min(1).max(64),
@@ -57,15 +57,24 @@ async function recomputePrsForSlugs(
 ) {
   if (slugs.length === 0) return;
 
-  const { data: remainingSets } = await supabase
-    .from('workout_sets')
-    .select('*')
-    .eq('user_id', userId)
-    .in('exercise_slug', slugs);
+  const [{ data: remainingSets }, { data: liveSessions }] = await Promise.all([
+    supabase
+      .from('workout_sets')
+      .select('*')
+      .eq('user_id', userId)
+      .in('exercise_slug', slugs),
+    supabase
+      .from('workout_sessions')
+      .select('id')
+      .eq('user_id', userId)
+      .is('deleted_at', null),
+  ]);
 
+  const liveSessionIds = new Set((liveSessions ?? []).map((session) => session.id));
   const bySlug = new Map<string, Database['public']['Tables']['workout_sets']['Row'][]>();
   for (const row of remainingSets ?? []) {
     if (row.is_warmup === true) continue;
+    if (!liveSessionIds.has(row.session_id)) continue;
     const arr = bySlug.get(row.exercise_slug) ?? [];
     arr.push(row);
     bySlug.set(row.exercise_slug, arr);
@@ -134,6 +143,48 @@ async function recomputePrsForSlugs(
       .from('personal_records')
       .upsert(toUpsert, { onConflict: 'user_id,exercise_slug' });
   }
+}
+
+export async function GET() {
+  const { supabase, user } = await getAuthenticatedOwner();
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+  const { data: sessions, error } = await supabase
+    .from('workout_sessions')
+    .select('*')
+    .eq('user_id', user.id)
+    .is('deleted_at', null)
+    .order('started_at', { ascending: false })
+    .limit(150);
+
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+  const sessionIds = (sessions ?? []).map((session) => session.id);
+  let sets: WorkoutSet[] = [];
+  if (sessionIds.length > 0) {
+    const { data: setRows, error: setsError } = await supabase
+      .from('workout_sets')
+      .select('*')
+      .eq('user_id', user.id)
+      .in('session_id', sessionIds)
+      .order('set_number', { ascending: true });
+    if (setsError) return NextResponse.json({ error: setsError.message }, { status: 500 });
+    sets = setRows ?? [];
+  }
+
+  const setsBySession = new Map<string, WorkoutSet[]>();
+  for (const set of sets) {
+    const list = setsBySession.get(set.session_id) ?? [];
+    list.push(set);
+    setsBySession.set(set.session_id, list);
+  }
+
+  return NextResponse.json({
+    sessions: (sessions ?? []).map((session) => ({
+      ...session,
+      sets: setsBySession.get(session.id) ?? [],
+    })),
+  });
 }
 
 export async function POST(request: Request) {
@@ -535,10 +586,12 @@ export async function DELETE(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-  const id = new URL(request.url).searchParams.get('id');
+  const url = new URL(request.url);
+  const id = url.searchParams.get('id');
+  const permanent = url.searchParams.get('permanent') === '1';
   if (!id) return NextResponse.json({ error: 'Missing id' }, { status: 400 });
 
-  // Capture affected exercise slugs before cascade delete so PRs stay accurate
+  // Capture affected exercise slugs before delete so PRs stay accurate
   const { data: affectedSets } = await supabase
     .from('workout_sets')
     .select('exercise_slug')
@@ -547,13 +600,27 @@ export async function DELETE(request: Request) {
 
   const affectedSlugs = Array.from(new Set((affectedSets ?? []).map((s) => s.exercise_slug)));
 
-  const { error } = await supabase
-    .from('workout_sessions')
-    .delete()
-    .eq('id', id)
-    .eq('user_id', user.id);
+  if (permanent) {
+    const { error } = await supabase
+      .from('workout_sessions')
+      .delete()
+      .eq('id', id)
+      .eq('user_id', user.id);
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  } else {
+    const { data, error } = await supabase
+      .from('workout_sessions')
+      .update({ deleted_at: new Date().toISOString() })
+      .eq('id', id)
+      .eq('user_id', user.id)
+      .is('deleted_at', null)
+      .select('id')
+      .maybeSingle();
+
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (!data) return NextResponse.json({ error: 'Workout session not found' }, { status: 404 });
+  }
 
   await recomputePrsForSlugs(supabase, user.id, affectedSlugs);
   return NextResponse.json({ deleted: true, id });

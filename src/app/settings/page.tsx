@@ -41,6 +41,7 @@ import {
   isValidTimeZone,
 } from '@/lib/format';
 import { isSubstantiveWhoopDay, shiftDayDate } from '@/lib/analytics/insights';
+import { formatLast7DaysMarkdown } from '@/lib/os/markdown-export';
 import {
   playQuietFocusChime,
   readFocusAlertPrefs,
@@ -1189,11 +1190,15 @@ function handleRenameImeEnter(
 }
 
 function LifeOSCard({ data }: { data: OSPayload }) {
-  const { updateHabit, updateGoal } = useOS();
+  const { updateHabit, updateGoal, refresh } = useOS();
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const travelUntil = data.profile.travel_until;
+  const travelActive = Boolean(travelUntil && travelUntil >= data.todayDate);
+  const [travelDate, setTravelDate] = useState(travelUntil && travelUntil >= data.todayDate ? travelUntil : data.todayDate);
+  const [travelBusy, setTravelBusy] = useState(false);
 
   const openTasks = data.tasks.filter((task) => task.status === 'todo').length;
   const activeHabits = data.habits.filter((habit) => !habit.archived).length;
@@ -1248,6 +1253,32 @@ function LifeOSCard({ data }: { data: OSPayload }) {
     setFeedback({ ok: false, text: result.error || 'Could not reopen this horizon.' });
   }
 
+  async function saveTravelUntil(next: string | null) {
+    if (travelBusy) return;
+    setTravelBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ travel_until: next }),
+      });
+      if (!res.ok) {
+        setFeedback({ ok: false, text: await readError(res, 'Could not update travel mode.') });
+        return;
+      }
+      await refresh(true);
+      setFeedback({
+        ok: true,
+        text: next ? `Travel mode on through ${formatDateShort(next)}.` : 'Travel mode ended.',
+      });
+    } catch (err) {
+      setFeedback({ ok: false, text: errorText(err, 'Could not update travel mode.') });
+    } finally {
+      setTravelBusy(false);
+    }
+  }
+
   return (
     <section id="life-os" aria-labelledby="life-os-title" className={CARD}>
       <header className="flex flex-col gap-1">
@@ -1256,6 +1287,55 @@ function LifeOSCard({ data }: { data: OSPayload }) {
         </h2>
         <p className={CARD_DESC}>Tasks, habits, horizons, and recent focus.</p>
       </header>
+
+      <div className="flex flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-low/60 p-4 sm:p-5">
+        <h3 className={BLOCK_TITLE}>Travel mode</h3>
+        <p className={CARD_DESC}>
+          Daily Protocol adherence pauses while travel mode is active.
+          {travelActive && travelUntil ? ` Active through ${formatDateShort(travelUntil)}.` : ''}
+        </p>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <label htmlFor="settings-travel-until" className={LABEL}>
+              Travel until
+            </label>
+            <input
+              id="settings-travel-until"
+              type="date"
+              min={data.todayDate}
+              value={travelDate}
+              disabled={travelBusy}
+              onChange={(event) => setTravelDate(event.target.value)}
+              className={INPUT_NUM}
+            />
+          </div>
+          {travelActive ? (
+            <button
+              type="button"
+              onClick={() => void saveTravelUntil(null)}
+              disabled={travelBusy}
+              className={BTN_SECONDARY}
+            >
+              {travelBusy ? 'Saving…' : 'End travel mode'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(travelDate) || travelDate < data.todayDate) {
+                  setFeedback({ ok: false, text: 'Choose a travel end date of today or later.' });
+                  return;
+                }
+                void saveTravelUntil(travelDate);
+              }}
+              disabled={travelBusy}
+              className={BTN_SECONDARY}
+            >
+              {travelBusy ? 'Saving…' : 'Enable travel mode'}
+            </button>
+          )}
+        </div>
+      </div>
 
       <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <MetricTile
@@ -2003,6 +2083,15 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
   const [restoreWarnings, setRestoreWarnings] = useState<string[]>([]);
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [restoreFeedback, setRestoreFeedback] = useState<Feedback | null>(null);
+  const [digestCopied, setDigestCopied] = useState(false);
+  const [digestError, setDigestError] = useState<string | null>(null);
+  const [deletedOpen, setDeletedOpen] = useState(false);
+  const [deletedItems, setDeletedItems] = useState<
+    Array<{ entity: 'daily_entry' | 'vault_item' | 'workout_session'; id: string; label: string; deletedAt: string }>
+  >([]);
+  const [deletedLoading, setDeletedLoading] = useState(false);
+  const [deletedError, setDeletedError] = useState<string | null>(null);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
   const lastExportRaw = useSyncExternalStore(
     subscribeLastExport,
     getLastExportSnapshot,
@@ -2474,7 +2563,36 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
             <Download className="h-4 w-4" aria-hidden="true" />
             Export daily CSV
           </a>
+          <a
+            href="/api/export?format=md-zip"
+            download
+            onClick={recordLocalExport}
+            className={BTN_SECONDARY}
+          >
+            <Download className="h-4 w-4" aria-hidden="true" />
+            Journal Markdown (.zip)
+          </a>
+          <button
+            type="button"
+            onClick={() => {
+              void (async () => {
+                setDigestError(null);
+                try {
+                  await navigator.clipboard.writeText(formatLast7DaysMarkdown(data));
+                  setDigestCopied(true);
+                  window.setTimeout(() => setDigestCopied(false), 2000);
+                } catch {
+                  setDigestCopied(false);
+                  setDigestError('Could not copy the 7-day digest.');
+                }
+              })();
+            }}
+            className={BTN_SECONDARY}
+          >
+            {digestCopied ? 'Copied 7d digest' : 'Copy last 7 days (Markdown)'}
+          </button>
         </div>
+        {digestError ? <p className={CARD_DESC}>{digestError}</p> : null}
         <p className={MONO}>{backupCaption(lastExportAt)}</p>
 
         <div className="flex flex-col gap-3 pt-2">
@@ -2571,6 +2689,108 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
             ) : null}
 
             <FeedbackLine feedback={restoreFeedback} />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              const next = !deletedOpen;
+              setDeletedOpen(next);
+              if (!next) return;
+              setDeletedLoading(true);
+              setDeletedError(null);
+              void fetch('/api/restore', { cache: 'no-store' })
+                .then(async (res) => {
+                  if (!res.ok) throw new Error(await readError(res, 'Could not load recently deleted items.'));
+                  const json = (await res.json()) as {
+                    items?: Array<{
+                      entity: 'daily_entry' | 'vault_item' | 'workout_session';
+                      id: string;
+                      label: string;
+                      deletedAt: string;
+                    }>;
+                  };
+                  setDeletedItems(json.items ?? []);
+                })
+                .catch((err: unknown) => {
+                  setDeletedError(errorText(err, 'Could not load recently deleted items.'));
+                })
+                .finally(() => setDeletedLoading(false));
+            }}
+            aria-expanded={deletedOpen}
+            aria-controls="recently-deleted-panel"
+            className={`${BTN_QUIET} self-start`}
+          >
+            Recently deleted (30d)
+            <ChevronDown
+              className={`h-4 w-4 transition-transform duration-200 ${deletedOpen ? 'rotate-180' : ''}`}
+              aria-hidden="true"
+            />
+          </button>
+
+          <div
+            id="recently-deleted-panel"
+            hidden={!deletedOpen}
+            className="flex flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-low/60 p-4"
+          >
+            <p className={CARD_DESC}>Restore journal days, vault items, and workouts deleted in the last 30 days.</p>
+            {deletedLoading ? <p className={CARD_DESC}>Loading recently deleted…</p> : null}
+            {deletedError ? (
+              <p role="alert" className={`${ALERT_BOX} font-body text-[13px] leading-5 text-on-surface`}>
+                {deletedError}
+              </p>
+            ) : null}
+            {!deletedLoading && !deletedError && deletedItems.length === 0 ? (
+              <p className={CARD_DESC}>Nothing deleted in the last 30 days.</p>
+            ) : null}
+            {deletedItems.length > 0 ? (
+              <ul className="flex flex-col divide-y divide-outline-subtle rounded-xl border border-outline-subtle bg-surface">
+                {deletedItems.map((item) => (
+                  <li key={`${item.entity}:${item.id}`} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                      <span className="truncate font-body text-[14px] text-on-surface">{item.label}</span>
+                      <span className={MONO}>
+                        {item.entity === 'daily_entry'
+                          ? 'Journal'
+                          : item.entity === 'vault_item'
+                            ? 'Vault'
+                            : 'Workout'}{' '}
+                        · {formatRelativeTime(item.deletedAt)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={restoringId != null}
+                      onClick={() => {
+                        void (async () => {
+                          setRestoringId(item.id);
+                          setDeletedError(null);
+                          try {
+                            const res = await fetch('/api/restore', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ entity: item.entity, id: item.id }),
+                            });
+                            if (!res.ok) {
+                              throw new Error(await readError(res, 'Could not restore this item.'));
+                            }
+                            setDeletedItems((current) => current.filter((row) => row.id !== item.id));
+                            await refresh(true);
+                          } catch (err) {
+                            setDeletedError(errorText(err, 'Could not restore this item.'));
+                          } finally {
+                            setRestoringId(null);
+                          }
+                        })();
+                      }}
+                      className={BTN_SECONDARY}
+                    >
+                      {restoringId === item.id ? 'Restoring…' : 'Restore'}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
           </div>
         </div>
       </footer>

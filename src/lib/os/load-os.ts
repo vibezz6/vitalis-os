@@ -148,6 +148,7 @@ export async function loadOSPayloadForUser(
       .from('workout_sessions')
       .select('*')
       .eq('user_id', user.id)
+      .is('deleted_at', null)
       .gte('day_date', shiftDayDate(todayDate, -120))
       .order('started_at', { ascending: false })
       .limit(150),
@@ -181,6 +182,7 @@ export async function loadOSPayloadForUser(
       .from('daily_entries')
       .select('*')
       .eq('user_id', user.id)
+      .is('deleted_at', null)
       .gte('day_date', shiftDayDate(todayDate, -365))
       .order('day_date', { ascending: false })
       .limit(400),
@@ -247,6 +249,7 @@ export async function loadOSPayloadForUser(
       .from('vault_items')
       .select('*')
       .eq('user_id', user.id)
+      .is('deleted_at', null)
       .order('sort_order', { ascending: true })
       .order('created_at', { ascending: false })
       .limit(200),
@@ -402,7 +405,12 @@ export async function loadOSPayloadForUser(
   const goalMl = bottleSizeMl * goalBottles;
   const todayMl = hydrationByDay[todayDate] ?? 0;
 
-  const dailyEntries = (entriesRes.data ?? []).map(normalizeDailyEntry);
+  const journalMarkdownCutoff = shiftDayDate(todayDate, -14);
+  const dailyEntries = (entriesRes.data ?? []).map((row) => {
+    const entry = normalizeDailyEntry(row);
+    if (entry.day_date >= journalMarkdownCutoff) return entry;
+    return { ...entry, journal_markdown: '' };
+  });
   const studySessions = studyRes.data ?? [];
   const personalRecords = prsRes.data ?? [];
   const tasks = tasksRes.data ?? [];

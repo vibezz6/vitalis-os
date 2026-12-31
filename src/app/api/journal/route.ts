@@ -111,6 +111,7 @@ async function journalConflictResponse(
     .select('*')
     .eq('user_id', userId)
     .eq('day_date', dayDate)
+    .is('deleted_at', null)
     .maybeSingle();
 
   metric('journal.conflict', 1);
@@ -128,7 +129,8 @@ export async function GET(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-  const dayDate = new URL(request.url).searchParams.get('day_date');
+  const params = new URL(request.url).searchParams;
+  const dayDate = params.get('date') ?? params.get('day_date');
   if (dayDate) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dayDate)) {
       return NextResponse.json({ error: 'Invalid day_date' }, { status: 400 });
@@ -138,6 +140,7 @@ export async function GET(request: Request) {
       .select('*')
       .eq('user_id', user.id)
       .eq('day_date', dayDate)
+      .is('deleted_at', null)
       .maybeSingle();
 
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
@@ -148,6 +151,7 @@ export async function GET(request: Request) {
     .from('daily_entries')
     .select('*')
     .eq('user_id', user.id)
+    .is('deleted_at', null)
     .order('day_date', { ascending: false })
     .limit(200);
 
@@ -355,6 +359,7 @@ export async function PATCH(request: Request) {
     .select('quick_notes')
     .eq('user_id', user.id)
     .eq('day_date', payload.day_date)
+    .is('deleted_at', null)
     .maybeSingle();
 
   const targetBullet = normalizeQuickNotes(existingEntry?.quick_notes).find(
@@ -421,11 +426,13 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ deleted: true, entry: normalizeDailyEntry(data) });
   }
 
+  const nowIso = new Date().toISOString();
   const { error } = await supabase
     .from('daily_entries')
-    .delete()
+    .update({ deleted_at: nowIso, updated_at: nowIso })
     .eq('user_id', user.id)
-    .eq('day_date', dayDate);
+    .eq('day_date', dayDate)
+    .is('deleted_at', null);
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   return NextResponse.json({ deleted: true, day_date: dayDate });

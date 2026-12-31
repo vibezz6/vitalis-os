@@ -13,6 +13,7 @@ const ProfilePatchSchema = z.object({
   height_in: z.number().min(36).max(96).nullable().optional(),
   max_hr: z.number().int().min(120).max(230).optional(),
   manifesto: z.string().trim().max(280).optional(),
+  travel_until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
 });
 
 export async function PATCH(request: Request) {

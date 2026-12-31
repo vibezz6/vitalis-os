@@ -8,6 +8,8 @@ import { shiftDayDate } from '@/lib/analytics/insights';
 const DateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const UuidString = z.string().uuid();
 const PrioritySlot = z.union([z.literal(1), z.literal(2), z.literal(3)]);
+const RecurRule = z.enum(['weekly']).nullable().optional();
+const RecurWeekday = z.number().int().min(0).max(6).nullable().optional();
 
 const CreateTaskSchema = z.object({
   id: UuidString.optional(),
@@ -22,6 +24,8 @@ const CreateTaskSchema = z.object({
   tags: z.array(z.string().trim().min(1).max(40)).max(12).optional(),
   sort_order: z.number().int().optional(),
   estimate_min: z.number().int().min(1).max(720).nullable().optional(),
+  recur_rule: RecurRule,
+  recur_weekday: RecurWeekday,
 });
 
 const PatchTaskSchema = z.discriminatedUnion('action', [
@@ -37,6 +41,8 @@ const PatchTaskSchema = z.discriminatedUnion('action', [
     tags: z.array(z.string().trim().min(1).max(40)).max(12).optional(),
     estimate_min: z.number().int().min(1).max(720).nullable().optional(),
     status: z.enum(['todo', 'archived']).optional(),
+    recur_rule: RecurRule,
+    recur_weekday: RecurWeekday,
   }),
   z.object({
     action: z.literal('complete'),
@@ -106,6 +112,76 @@ function withPrioritizedTask<T extends { id: string }>(rows: T[] | null, priorit
   return [prioritized, ...list];
 }
 
+function weekdayFromDayDate(dayDate: string): number {
+  return new Date(`${dayDate}T12:00:00Z`).getUTCDay();
+}
+
+type RecurringTaskRow = {
+  id: string;
+  title: string;
+  notes: string | null;
+  scheduled_date: string | null;
+  due_date: string | null;
+  completed_day_date: string | null;
+  goal_id: string | null;
+  category: string | null;
+  tags: string[] | null;
+  sort_order: number | null;
+  estimate_min: number | null;
+  recur_rule: string | null;
+  recur_weekday: number | null;
+  recur_parent_id: string | null;
+};
+
+async function spawnNextWeeklyTask(
+  supabase: Awaited<ReturnType<typeof getAuthenticatedOwner>>['supabase'],
+  userId: string,
+  task: RecurringTaskRow,
+) {
+  if (task.recur_rule !== 'weekly') return;
+
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('timezone')
+    .eq('id', userId)
+    .maybeSingle();
+  const tz = isValidTimeZone(profile?.timezone) ? profile.timezone : 'America/New_York';
+  const today = formatDateInTimeZone(new Date(), tz);
+  const baseDate = task.scheduled_date || task.completed_day_date || today;
+  const nextDate = shiftDayDate(baseDate, 7);
+  const parentId = task.recur_parent_id ?? task.id;
+
+  const { data: existing } = await supabase
+    .from('tasks')
+    .select('id')
+    .eq('user_id', userId)
+    .eq('status', 'todo')
+    .eq('scheduled_date', nextDate)
+    .or(`recur_parent_id.eq.${parentId},id.eq.${parentId}`)
+    .limit(1)
+    .maybeSingle();
+
+  if (existing) return;
+
+  await supabase.from('tasks').insert({
+    user_id: userId,
+    title: task.title,
+    notes: task.notes,
+    scheduled_date: nextDate,
+    due_date: task.due_date ? shiftDayDate(task.due_date, 7) : null,
+    is_priority: false,
+    priority_slot: null,
+    goal_id: task.goal_id,
+    category: task.category,
+    tags: task.tags ?? [],
+    sort_order: task.sort_order ?? 0,
+    estimate_min: task.estimate_min,
+    recur_rule: 'weekly',
+    recur_weekday: task.recur_weekday ?? weekdayFromDayDate(nextDate),
+    recur_parent_id: parentId,
+  });
+}
+
 export async function GET() {
   const { supabase, user } = await getAuthenticatedOwner();
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -156,6 +232,10 @@ export async function POST(request: Request) {
   const { is_priority, priority_slot } = normalizePriority(parsed.data);
   const scheduledDate = parsed.data.scheduled_date ?? null;
   const wantsPriority = is_priority && priority_slot != null;
+  const recurRule = parsed.data.recur_rule ?? null;
+  const recurWeekday =
+    parsed.data.recur_weekday ??
+    (recurRule === 'weekly' && scheduledDate ? weekdayFromDayDate(scheduledDate) : null);
 
   const { data, error } = await supabase
     .from('tasks')
@@ -173,6 +253,8 @@ export async function POST(request: Request) {
       tags: parsed.data.tags ?? [],
       sort_order: parsed.data.sort_order ?? 0,
       estimate_min: parsed.data.estimate_min ?? null,
+      recur_rule: recurRule,
+      recur_weekday: recurRule === 'weekly' ? recurWeekday : null,
     })
     .select('*')
     .single();
@@ -249,10 +331,28 @@ export async function PATCH(request: Request) {
     const { action: _action, id, ...fields } = payload;
     void _action;
 
+    const patch: typeof fields & { recur_weekday?: number | null } = { ...fields };
+    if (patch.recur_rule === null) {
+      patch.recur_weekday = null;
+    } else if (patch.recur_rule === 'weekly' && patch.recur_weekday == null) {
+      const scheduled =
+        patch.scheduled_date ??
+        (
+          await supabase
+            .from('tasks')
+            .select('scheduled_date')
+            .eq('id', id)
+            .eq('user_id', user.id)
+            .maybeSingle()
+        ).data?.scheduled_date ??
+        null;
+      if (scheduled) patch.recur_weekday = weekdayFromDayDate(scheduled);
+    }
+
     const { data, error } = await supabase
       .from('tasks')
       .update({
-        ...fields,
+        ...patch,
         updated_at: new Date().toISOString(),
       })
       .eq('id', id)
@@ -283,6 +383,10 @@ export async function PATCH(request: Request) {
         { error: error?.message || 'Could not update task completion' },
         { status: statusForDbError(error?.code) },
       );
+    }
+
+    if (payload.done && data.recur_rule === 'weekly') {
+      await spawnNextWeeklyTask(supabase, user.id, data);
     }
 
     metric('tasks.completed', 1, { outcome: 'success' });

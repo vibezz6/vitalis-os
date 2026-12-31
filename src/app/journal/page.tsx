@@ -1,5 +1,6 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Fragment,
@@ -17,12 +18,10 @@ import {
 } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, MoreHorizontal, Search } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
-import { DecisionsPanel } from '@/components/journal/DecisionsPanel';
-import { WeeklyReviewPanel, ritualWeekStart } from '@/components/journal/WeeklyReviewPanel';
 import { useOS } from '@/components/OSProvider';
 import { StudyQuickLogger } from '@/components/StudyQuickLogger';
 import { WaterBottleCard } from '@/components/WaterBottleCard';
-import { shiftDayDate } from '@/lib/analytics/insights';
+import { isoWeekStartMonday, shiftDayDate } from '@/lib/analytics/insights';
 import {
   extractInlineTags,
   formatBottleAmount,
@@ -269,19 +268,82 @@ function deepFieldsMatchSaved(
   );
 }
 
+function normalizeTag(raw: string): string {
+  return raw.trim().replace(/^#/, '').toLowerCase().slice(0, 32);
+}
+
 function cleanTags(tags: string[]): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
   for (const raw of tags) {
-    const tag = raw.trim().replace(/^#+/, '').trim().slice(0, 32);
-    const key = tag.toLowerCase();
-    if (!tag || seen.has(key)) continue;
-    seen.add(key);
+    const tag = normalizeTag(raw);
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
     result.push(tag);
     if (result.length === 15) break;
   }
   return result;
 }
+
+function collectDistinctEntryTags(entries: DailyEntry[]): string[] {
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    for (const raw of entry.tags ?? []) {
+      const tag = normalizeTag(raw);
+      if (tag) seen.add(tag);
+    }
+  }
+  return Array.from(seen).sort((a, b) => a.localeCompare(b));
+}
+
+function overlayHydratedMarkdown(
+  live: DailyEntry | null,
+  hydrated: DailyEntry | null | undefined,
+): DailyEntry | null {
+  if (!hydrated) return live;
+  if (!live) return hydrated;
+  if ((live.journal_markdown ?? '').trim() !== '') return live;
+  return {
+    ...live,
+    journal_markdown: hydrated.journal_markdown,
+    quick_notes: live.quick_notes.length > 0 ? live.quick_notes : hydrated.quick_notes,
+  };
+}
+
+function weekdayUtc(dayDate: string): number {
+  return new Date(`${dayDate}T12:00:00Z`).getUTCDay();
+}
+
+/** Sunday → current week; Monday → previous week; otherwise null. */
+function ritualWeekStart(todayDate: string): string | null {
+  const currentWeekStart = isoWeekStartMonday(todayDate);
+  const dow = weekdayUtc(todayDate);
+  if (dow === 0) return currentWeekStart;
+  if (dow === 1) return shiftDayDate(currentWeekStart, -7);
+  return null;
+}
+
+function PanelLoadingCard() {
+  return (
+    <div
+      role="status"
+      className="rounded-2xl border border-outline-subtle bg-surface p-8"
+    >
+      <span className="sr-only">Loading panel…</span>
+      <div className="h-24 animate-pulse rounded-xl bg-surface-container-low" aria-hidden="true" />
+    </div>
+  );
+}
+
+const WeeklyReviewPanel = dynamic(
+  () => import('@/components/journal/WeeklyReviewPanel').then((mod) => mod.WeeklyReviewPanel),
+  { loading: PanelLoadingCard, ssr: false },
+);
+
+const DecisionsPanel = dynamic(
+  () => import('@/components/journal/DecisionsPanel').then((mod) => mod.DecisionsPanel),
+  { loading: PanelLoadingCard, ssr: false },
+);
 
 function entryPayload(
   dayDate: string,
@@ -752,6 +814,7 @@ function JournalArchive({
   const [pinnedOnly, setPinnedOnly] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [loadedDays, setLoadedDays] = useState<Record<string, true>>({});
+  const [hydratedDays, setHydratedDays] = useState<Record<string, DailyEntry | null>>({});
   const [remoteError, setRemoteError] = useState<{ day: string; message: string } | null>(null);
   const [remoteAttempt, setRemoteAttempt] = useState(0);
 
@@ -761,24 +824,43 @@ function JournalArchive({
   const archivedDay = dayArchive.find((d) => d.dayDate === selectedDate) ?? null;
   const cachedEntry = data.dailyEntries.find((e) => e.day_date === selectedDate) ?? null;
   const oldestEntry = data.dailyEntries[data.dailyEntries.length - 1]?.day_date;
-  const needsRemote =
+  const hydratedEntry = hydratedDays[selectedDate];
+  const bulkMarkdown = (hydratedEntry?.journal_markdown ?? cachedEntry?.journal_markdown ?? '').trim();
+  const olderThan14Days = selectedDate < shiftDayDate(todayDate, -14);
+  const needsMissingEntry =
     (!cachedEntry || cachedEntry.id.startsWith('pending-')) &&
     data.dailyEntries.length >= 100 &&
     oldestEntry != null &&
     selectedDate < oldestEntry &&
     !loadedDays[selectedDate];
+  const needsMarkdownHydration =
+    olderThan14Days && bulkMarkdown === '' && hydratedDays[selectedDate] === undefined;
+  const needsRemote = needsMissingEntry || needsMarkdownHydration;
+  const tagSuggestions = useMemo(
+    () => collectDistinctEntryTags(data.dailyEntries),
+    [data.dailyEntries],
+  );
 
   useEffect(() => {
     if (!needsRemote) return;
     const controller = new AbortController();
     const day = selectedDate;
-    fetch(`/api/journal?day_date=${day}`, { cache: 'no-store', signal: controller.signal })
+    fetch(`/api/journal?date=${encodeURIComponent(day)}&day_date=${encodeURIComponent(day)}`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    })
       .then(async (res) => {
         if (!res.ok) throw new Error('Unable to load this day.');
-        const json = (await res.json()) as { entry?: DailyEntry | null };
+        const json = (await res.json()) as {
+          entry?: DailyEntry | null;
+          entries?: DailyEntry[];
+        };
         if (controller.signal.aborted) return;
-        if (json.entry) applyEntryUpdate(json.entry);
+        const entry =
+          json.entry ?? json.entries?.find((item) => item.day_date === day) ?? null;
+        if (entry) applyEntryUpdate(entry);
         setLoadedDays((prev) => ({ ...prev, [day]: true }));
+        setHydratedDays((prev) => ({ ...prev, [day]: entry }));
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
@@ -831,29 +913,32 @@ function JournalArchive({
     : data.habitLogs.filter((log) => log.day_date === selectedDate);
   const fallbackHabitCompletedCount = fallbackHabitLogs.filter((log) => log.completed === true).length;
   const fallbackHabitLoggedCount = fallbackHabitLogs.length;
-  const day: DaySummary = archivedDay ?? {
-    dayDate: selectedDate,
-    whoop: data.allHistoryMetrics.find((m) => m.day_date === selectedDate) ?? null,
-    whoopWorkouts: data.whoopWorkouts.filter(
-      (w) => formatDateInTimeZone(new Date(w.start_time), data.timezone) === selectedDate,
-    ),
-    workoutSessions: data.workoutSessions.filter((s) => s.day_date === selectedDate),
-    hydrationMl: data.hydration.byDay[selectedDate] ?? 0,
-    studySessions: fallbackStudy,
-    studyMinutes: fallbackFocusMinutes,
-    focusMinutes: fallbackFocusMinutes,
-    tasksCompleted: fallbackTasksCompleted,
-    tasksCompletedCount: fallbackTasksCompleted.length,
-    mitCompletedCount: fallbackTasksCompleted.filter((task) => task.is_priority === true).length,
-    habitLogs: fallbackHabitLogs,
-    habitCompletedCount: fallbackHabitCompletedCount,
-    habitLoggedCount: fallbackHabitLoggedCount,
-    habitCompletionRate:
-      fallbackHabitLoggedCount > 0
-        ? Math.round((fallbackHabitCompletedCount / fallbackHabitLoggedCount) * 100) / 100
-        : null,
-    entry: cachedEntry,
-  };
+  const resolvedEntry = overlayHydratedMarkdown(archivedDay?.entry ?? cachedEntry, hydratedEntry);
+  const day: DaySummary = archivedDay
+    ? { ...archivedDay, entry: resolvedEntry }
+    : {
+        dayDate: selectedDate,
+        whoop: data.allHistoryMetrics.find((m) => m.day_date === selectedDate) ?? null,
+        whoopWorkouts: data.whoopWorkouts.filter(
+          (w) => formatDateInTimeZone(new Date(w.start_time), data.timezone) === selectedDate,
+        ),
+        workoutSessions: data.workoutSessions.filter((s) => s.day_date === selectedDate),
+        hydrationMl: data.hydration.byDay[selectedDate] ?? 0,
+        studySessions: fallbackStudy,
+        studyMinutes: fallbackFocusMinutes,
+        focusMinutes: fallbackFocusMinutes,
+        tasksCompleted: fallbackTasksCompleted,
+        tasksCompletedCount: fallbackTasksCompleted.length,
+        mitCompletedCount: fallbackTasksCompleted.filter((task) => task.is_priority === true).length,
+        habitLogs: fallbackHabitLogs,
+        habitCompletedCount: fallbackHabitCompletedCount,
+        habitLoggedCount: fallbackHabitLoggedCount,
+        habitCompletionRate:
+          fallbackHabitLoggedCount > 0
+            ? Math.round((fallbackHabitCompletedCount / fallbackHabitLoggedCount) * 100) / 100
+            : null,
+        entry: resolvedEntry,
+      };
 
   const visibleDays =
     !archivedDay && !activeQuery && !activeTag && !pinnedFilterActive
@@ -1068,6 +1153,7 @@ function JournalArchive({
               selectedDate={selectedDate}
               onSelectDate={onSelectDate}
               onSelectTag={selectTag}
+              tagSuggestions={tagSuggestions}
             />
           )}
         </div>
@@ -1168,12 +1254,14 @@ function DayWorkspace({
   selectedDate,
   onSelectDate,
   onSelectTag,
+  tagSuggestions,
 }: {
   data: OSPayload;
   day: DaySummary;
   selectedDate: string;
   onSelectDate: (day: string) => void;
   onSelectTag?: (tag: string) => void;
+  tagSuggestions: string[];
 }) {
   const uid = useId();
   const { applyEntryUpdate, appendQuickBullet, enqueueJournalDay, createTask, logExperimentDay } =
@@ -1831,6 +1919,36 @@ function DayWorkspace({
             {draft.pinned ? 'Pinned' : 'Pin'}
           </button>
         </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {draft.day_rating != null ? (
+            <span className={`${archivePillClass} text-on-surface-variant`}>
+              Rating {draft.day_rating}
+            </span>
+          ) : null}
+          {draft.mood ? (
+            <span className={`${archivePillClass} text-on-surface-variant`}>{draft.mood}</span>
+          ) : null}
+          {draft.energy_level != null ? (
+            <span className={`${archivePillClass} text-on-surface-variant`}>
+              Energy {draft.energy_level}
+            </span>
+          ) : (
+            <div role="group" aria-label="Energy 1–5" className="flex items-center gap-1">
+              <span className="font-body text-[11px] text-on-surface-muted">Energy</span>
+              {RATING_VALUES.map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={draft.energy_level === value}
+                  onClick={() => update({ energy_level: value })}
+                  className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-2 font-mono text-[11px] tabular-nums text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface"
+                >
+                  {value}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <div role="group" aria-label="Day view" className={viewToggleWrapClass}>
             {(['workspace', 'timeline'] as const).map((view) => (
@@ -2140,6 +2258,7 @@ function DayWorkspace({
               type="text"
               maxLength={33}
               autoComplete="off"
+              list={`${uid}-tag-suggestions`}
               value={tagText}
               placeholder="#tags"
               disabled={draft.tags.length >= 15}
@@ -2153,6 +2272,11 @@ function DayWorkspace({
               }}
               className="min-h-11 w-28 rounded-full border border-outline-subtle bg-surface px-3 py-0.5 font-mono text-[16px] sm:text-[14px] text-on-surface placeholder:text-on-surface-muted focus:border-outline disabled:opacity-40"
             />
+            <datalist id={`${uid}-tag-suggestions`}>
+              {tagSuggestions.map((tag) => (
+                <option key={tag} value={tag} />
+              ))}
+            </datalist>
           </ControlRow>
         </fieldset>
       </section>

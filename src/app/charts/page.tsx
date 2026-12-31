@@ -1,5 +1,6 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -12,7 +13,6 @@ import {
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { ConsistencyHeatmap } from '@/components/charts/ConsistencyHeatmap';
-import { ExperimentsPanel } from '@/components/charts/ExperimentsPanel';
 import { useOS } from '@/components/OSProvider';
 import {
   computeHorizonExecution,
@@ -61,6 +61,15 @@ import type {
   WorkoutSession,
   WorkoutSet,
 } from '@/types/os';
+
+const ExperimentsPanel = dynamic(
+  () => import('@/components/charts/ExperimentsPanel').then((m) => m.ExperimentsPanel),
+  {
+    loading: () => (
+      <div className="h-48 animate-pulse rounded-2xl border border-outline-subtle bg-surface" />
+    ),
+  },
+);
 
 const RANGES: OSRange[] = [14, 30, 90];
 const EARLY_HISTORY_DAYS = 15;

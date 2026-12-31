@@ -76,6 +76,7 @@ export async function GET() {
     .from('vault_items')
     .select('*')
     .eq('user_id', user.id)
+    .is('deleted_at', null)
     .order('sort_order', { ascending: true })
     .order('created_at', { ascending: false })
     .limit(200);
@@ -236,18 +237,29 @@ export async function DELETE(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-  const id = new URL(request.url).searchParams.get('id');
+  const url = new URL(request.url);
+  const id = url.searchParams.get('id');
+  const permanent = url.searchParams.get('permanent') === '1';
   if (!id || !UuidString.safeParse(id).success) {
     return NextResponse.json({ error: 'Missing or invalid id' }, { status: 400 });
   }
 
-  const { data, error } = await supabase
-    .from('vault_items')
-    .delete()
-    .eq('id', id)
-    .eq('user_id', user.id)
-    .select('id')
-    .maybeSingle();
+  const { data, error } = permanent
+    ? await supabase
+        .from('vault_items')
+        .delete()
+        .eq('id', id)
+        .eq('user_id', user.id)
+        .select('id')
+        .maybeSingle()
+    : await supabase
+        .from('vault_items')
+        .update({ deleted_at: new Date().toISOString() })
+        .eq('id', id)
+        .eq('user_id', user.id)
+        .is('deleted_at', null)
+        .select('id')
+        .maybeSingle();
 
   if (error) {
     metric('vault.deleted', 1, { outcome: 'error' });

@@ -45,6 +45,10 @@ function dueChipLabel(dueDate: string, todayDate: string): string {
   return `Due ${formatDateShort(dueDate)}`;
 }
 
+function weekdayFromDayDate(dayDate: string): number {
+  return new Date(`${dayDate}T12:00:00Z`).getUTCDay();
+}
+
 function parseEstimate(value: string): number | null {
   if (!value) return null;
   const parsed = Number(value);
@@ -89,12 +93,16 @@ function TaskMetaChips({
   goalTitle?: string;
   scheduledLabel?: string;
 }) {
-  if (!task.due_date && task.estimate_min == null && !goalTitle && !scheduledLabel) return null;
+  const weekly = task.recur_rule === 'weekly';
+  if (!task.due_date && task.estimate_min == null && !goalTitle && !scheduledLabel && !weekly) {
+    return null;
+  }
   return (
     <div className="mt-0.5 flex flex-wrap gap-1">
       {scheduledLabel ? <span className={META_CHIP_CLASS}>{scheduledLabel}</span> : null}
       {task.due_date ? <span className={META_CHIP_CLASS}>{dueChipLabel(task.due_date, todayDate)}</span> : null}
       {task.estimate_min != null ? <span className={META_CHIP_CLASS}>{task.estimate_min}m</span> : null}
+      {weekly ? <span className={META_CHIP_CLASS}>Weekly</span> : null}
       {goalTitle ? <HorizonChip title={goalTitle} /> : null}
     </div>
   );
@@ -111,6 +119,7 @@ export function TodayTasksPanel() {
     updateTask,
     rolloverOpenTasks,
     startFocus,
+    refresh,
   } = useOS();
 
   const [slotDrafts, setSlotDrafts] = useState<Record<Slot, string>>({ 1: '', 2: '', 3: '' });
@@ -224,6 +233,9 @@ export function TodayTasksPanel() {
     if (!result.ok) {
       setError(result.error || 'Could not update task.');
       return;
+    }
+    if (nextDone && task.recur_rule === 'weekly') {
+      await refresh();
     }
     if (!nextDone) {
       setLoggedMitIds((prev) => {
@@ -405,6 +417,33 @@ export function TodayTasksPanel() {
     if (!result.ok) setError(result.error || 'Could not link horizon.');
   }
 
+  async function toggleWeekly(task: Task) {
+    setError(null);
+    const enable = task.recur_rule !== 'weekly';
+    const scheduled = task.scheduled_date ?? todayDate;
+    try {
+      const res = await fetch('/api/tasks', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'update',
+          id: task.id,
+          recur_rule: enable ? 'weekly' : null,
+          recur_weekday: enable ? weekdayFromDayDate(scheduled) : null,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setError(json.error || 'Could not update weekly repeat.');
+        return;
+      }
+      setMenuId(null);
+      await refresh();
+    } catch {
+      setError('Could not update weekly repeat.');
+    }
+  }
+
   function beginEdit(task: Task) {
     if (task.status !== 'todo') return;
     setEditingId(task.id);
@@ -474,6 +513,20 @@ export function TodayTasksPanel() {
         onClick={() => setMenuId(open ? null : task.id)}
       >
         ⋯
+      </button>
+    );
+  }
+
+  function RepeatWeeklyButton({ task }: { task: Task }) {
+    const weekly = task.recur_rule === 'weekly';
+    return (
+      <button
+        type="button"
+        aria-pressed={weekly}
+        className={QUIET_PILL_CLASS}
+        onClick={() => void toggleWeekly(task)}
+      >
+        Repeat weekly
       </button>
     );
   }
@@ -634,6 +687,7 @@ export function TodayTasksPanel() {
                           </button>
                         </>
                       )}
+                      <RepeatWeeklyButton task={task} />
                       <HorizonSelect task={task} />
                       <button
                         type="button"
@@ -755,6 +809,7 @@ export function TodayTasksPanel() {
                       >
                         Move to inbox
                       </button>
+                      <RepeatWeeklyButton task={task} />
                       <HorizonSelect task={task} />
                       <button
                         type="button"
@@ -913,6 +968,7 @@ export function TodayTasksPanel() {
                       >
                         Edit
                       </button>
+                      <RepeatWeeklyButton task={task} />
                       <HorizonSelect task={task} />
                       <button
                         type="button"
@@ -963,9 +1019,12 @@ export function TodayTasksPanel() {
                     >
                       <CheckMark checked />
                     </button>
-                    <p className="min-w-0 flex-1 truncate font-body text-[14px] text-on-surface-muted line-through">
-                      {task.title}
-                    </p>
+                    <div className="min-w-0 flex-1 py-2">
+                      <p className="truncate font-body text-[14px] text-on-surface-muted line-through">
+                        {task.title}
+                      </p>
+                      <TaskMetaChips task={task} todayDate={todayDate} />
+                    </div>
                   </li>
                 ))}
               </ul>
