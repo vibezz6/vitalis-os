@@ -24,6 +24,11 @@ export async function POST(request: Request) {
     return json({ error: auth.error }, auth.status);
   }
 
+  if (auth.mode === 'desktop' && auth.trackingPaused) {
+    metric('desktop.telemetry', 1, { outcome: 'paused' });
+    return json({ error: 'Tracking is paused for this device.' }, 423);
+  }
+
   const contentLength = Number(request.headers.get('content-length') ?? '');
   if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
     metric('desktop.telemetry', 1, { outcome: 'too_large' });

@@ -9,11 +9,14 @@ import {
 import { rollupDesktopDays } from '@/lib/analytics/desktop-physiology';
 import { formatDateInTimeZone, isValidTimeZone } from '@/lib/format';
 import {
+  BACKUP_PAGE_SIZE,
   BACKUP_SCHEMA_VERSION,
   csvEscape,
   fetchAllPages,
 } from '@/lib/os/backup';
 import { buildStoredZip, formatDayAsObsidianMarkdown } from '@/lib/os/markdown-export';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type { Database } from '@/types/database';
 import type {
   BodyMetric,
   Benchmark,
@@ -44,6 +47,55 @@ import type {
 export const maxDuration = 60;
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' } as const;
+const DESKTOP_EXPORT_MAX_BLOCKS = 50_000;
+
+async function fetchDesktopBlocksForExport(
+  supabase: SupabaseClient<Database>,
+  userId: string,
+): Promise<{
+  data: DesktopActivityBlock[] | null;
+  error: { message: string } | null;
+  truncated: boolean;
+}> {
+  const rows: DesktopActivityBlock[] = [];
+  const pageSize = BACKUP_PAGE_SIZE;
+  const maxPages = Math.ceil(DESKTOP_EXPORT_MAX_BLOCKS / pageSize);
+
+  for (let page = 0; page < maxPages; page += 1) {
+    const from = page * pageSize;
+    const remaining = DESKTOP_EXPORT_MAX_BLOCKS - rows.length;
+    const to = from + Math.min(pageSize, remaining) - 1;
+    const { data, error } = await supabase
+      .from('desktop_activity_blocks')
+      .select('*')
+      .eq('user_id', userId)
+      .order('started_at', { ascending: false })
+      .order('id', { ascending: true })
+      .range(from, to);
+    if (error) return { data: null, error, truncated: false };
+    const chunk = data ?? [];
+    rows.push(...chunk);
+    if (chunk.length < Math.min(pageSize, remaining) || rows.length >= DESKTOP_EXPORT_MAX_BLOCKS) {
+      if (rows.length < DESKTOP_EXPORT_MAX_BLOCKS) {
+        return { data: rows, error: null, truncated: false };
+      }
+      const peekFrom = DESKTOP_EXPORT_MAX_BLOCKS;
+      const { data: extra, error: extraError } = await supabase
+        .from('desktop_activity_blocks')
+        .select('id')
+        .eq('user_id', userId)
+        .order('started_at', { ascending: false })
+        .order('id', { ascending: true })
+        .range(peekFrom, peekFrom);
+      if (extraError) {
+        return { data: rows, error: null, truncated: true };
+      }
+      return { data: rows, error: null, truncated: (extra ?? []).length > 0 };
+    }
+  }
+
+  return { data: rows, error: null, truncated: true };
+}
 
 export async function GET(request: Request) {
   const startedAt = performance.now();
@@ -278,14 +330,7 @@ export async function GET(request: Request) {
           .order('day_date', { ascending: false })
           .order('id', { ascending: true }),
       ),
-      fetchAllPages<DesktopActivityBlock>(() =>
-        supabase
-          .from('desktop_activity_blocks')
-          .select('*')
-          .eq('user_id', user.id)
-          .order('started_at', { ascending: false })
-          .order('id', { ascending: true }),
-      ),
+      fetchDesktopBlocksForExport(supabase, user.id),
     ]);
 
     const queryError =
@@ -571,6 +616,7 @@ export async function GET(request: Request) {
       bodyMetrics: bodyMetrics.data ?? [],
       benchmarks: benchmarks.data ?? [],
       desktopActivityBlocks: exportDesktopBlocks,
+      desktopBlocksTruncated: desktopActivityBlocks.truncated,
     };
 
     outcome = 'success';

@@ -17,6 +17,7 @@ import {
 } from '@/lib/analytics/insights';
 import { formatDateInTimeZone, isValidTimeZone } from '@/lib/format';
 import { rollupDesktopDays } from '@/lib/analytics/desktop-physiology';
+import { ACTIVE_PRESENCE_MS } from '@/lib/desktop/status';
 import { BACKUP_PAGE_SIZE, fetchAllPages } from '@/lib/os/backup';
 import type {
   DesktopActivityBlock,
@@ -34,8 +35,7 @@ import type {
 
 const STALE_SYNC_MS = 30 * 60_000;
 const ERROR_BACKOFF_MS = 15 * 60_000;
-const DESKTOP_BLOCK_MAX_PAGES = 20;
-const DESKTOP_PRESENCE_ACTIVE_MS = 10 * 60_000;
+const DESKTOP_BLOCK_MAX_PAGES = 26;
 
 type DesktopDeviceStatusRow = Pick<
   DesktopDevice,
@@ -129,7 +129,7 @@ function buildDesktopStatus(
   const lastSeenMs = lastSeenAt ? Date.parse(lastSeenAt) : Number.NaN;
   const presence: DesktopStatusSummary['presence'] = !connected
     ? 'unpaired'
-    : Number.isFinite(lastSeenMs) && nowMs - lastSeenMs <= DESKTOP_PRESENCE_ACTIVE_MS
+      : Number.isFinite(lastSeenMs) && nowMs - lastSeenMs <= ACTIVE_PRESENCE_MS
       ? 'active'
       : 'idle';
 

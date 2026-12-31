@@ -30,6 +30,29 @@ function json(body: unknown, status = 200) {
   return NextResponse.json(body, { status, headers: NO_STORE });
 }
 
+function isUniqueViolation(error: { code?: string } | null | undefined): boolean {
+  return error?.code === '23505';
+}
+
+function foldSourceAppIntoNotes(
+  notes: string | null | undefined,
+  sourceApp: string | undefined,
+): string | null {
+  const trimmedNotes = notes?.trim() ?? '';
+  if (!sourceApp) return trimmedNotes || null;
+  if (trimmedNotes.includes(sourceApp)) return trimmedNotes.slice(0, 4000) || null;
+  const folded = trimmedNotes ? `${trimmedNotes} · ${sourceApp}` : sourceApp;
+  return folded.slice(0, 4000);
+}
+
+function journalTextWithSourceApp(text: string, sourceApp: string | undefined): string {
+  if (!sourceApp) return text.slice(0, 600);
+  const suffix = ` · ${sourceApp}`;
+  if (text.endsWith(suffix) || text.includes(sourceApp)) return text.slice(0, 600);
+  const maxBase = Math.max(0, 600 - suffix.length);
+  return `${text.slice(0, maxBase)}${suffix}`.slice(0, 600);
+}
+
 function elapsedFocusMs(session: ActiveFocusSession, now = Date.now()): number {
   if (session.pausedAt) return Math.max(0, session.accumulatedMs);
   const started = Date.parse(session.startedAt);
@@ -97,6 +120,7 @@ export async function POST(request: Request) {
         const { data, error } = await auth.supabase
           .from('hydration_logs')
           .insert({
+            ...(action.id ? { id: action.id } : {}),
             user_id: auth.user.id,
             day_date: ctx.todayDate,
             amount_ml: amount,
@@ -104,6 +128,17 @@ export async function POST(request: Request) {
           })
           .select('*')
           .single();
+        if (error && action.id && isUniqueViolation(error)) {
+          const { data: existing } = await auth.supabase
+            .from('hydration_logs')
+            .select('*')
+            .eq('id', action.id)
+            .eq('user_id', auth.user.id)
+            .maybeSingle();
+          if (!existing) throw new Error(error.message || 'Could not log hydration');
+          result = { log: existing };
+          break;
+        }
         if (error || !data) throw new Error(error?.message || 'Could not log hydration');
         result = { log: data };
         break;
@@ -210,9 +245,8 @@ export async function POST(request: Request) {
         result = { session: data };
         break;
       }
-      case 'capture_note':
-      case 'journal_ocr': {
-        const bulletId = crypto.randomUUID();
+      case 'capture_note': {
+        const bulletId = action.id ?? crypto.randomUUID();
         const nowIso = new Date().toISOString();
         const { data, error } = await auth.supabase.rpc('append_quick_note', {
           p_day_date: ctx.todayDate,
@@ -224,40 +258,81 @@ export async function POST(request: Request) {
         result = { entry: data, bulletId };
         break;
       }
+      case 'journal_ocr': {
+        const bulletId = action.id ?? crypto.randomUUID();
+        const nowIso = new Date().toISOString();
+        const { data, error } = await auth.supabase.rpc('append_quick_note', {
+          p_day_date: action.day_date ?? ctx.todayDate,
+          p_bullet_id: bulletId,
+          p_text: journalTextWithSourceApp(action.text, action.source_app),
+          p_created_at: nowIso,
+        });
+        if (error || !data) throw new Error(error?.message || 'Could not save note');
+        result = { entry: data, bulletId };
+        break;
+      }
       case 'capture_task': {
         const { data, error } = await auth.supabase
           .from('tasks')
           .insert({
+            ...(action.id ? { id: action.id } : {}),
             user_id: auth.user.id,
             title: action.title,
             scheduled_date: ctx.todayDate,
           })
           .select('*')
           .single();
+        if (error && action.id && isUniqueViolation(error)) {
+          const { data: existing } = await auth.supabase
+            .from('tasks')
+            .select('*')
+            .eq('id', action.id)
+            .eq('user_id', auth.user.id)
+            .maybeSingle();
+          if (!existing) throw new Error(error.message || 'Could not create task');
+          result = { task: existing };
+          break;
+        }
         if (error || !data) throw new Error(error?.message || 'Could not create task');
         result = { task: data };
         break;
       }
       case 'vault_ocr': {
+        const kind = action.kind ?? (action.url ? 'article' : 'reference');
         const { data, error } = await auth.supabase
           .from('vault_items')
           .insert({
+            ...(action.id ? { id: action.id } : {}),
             user_id: auth.user.id,
             title: action.title,
-            notes: action.notes ?? null,
-            kind: 'reference',
+            notes: foldSourceAppIntoNotes(action.notes, action.source_app),
+            url: action.url ?? null,
+            kind,
           })
           .select('*')
           .single();
+        if (error && action.id && isUniqueViolation(error)) {
+          const { data: existing } = await auth.supabase
+            .from('vault_items')
+            .select('*')
+            .eq('id', action.id)
+            .eq('user_id', auth.user.id)
+            .maybeSingle();
+          if (!existing) throw new Error(error.message || 'Could not save vault item');
+          result = { item: existing };
+          break;
+        }
         if (error || !data) throw new Error(error?.message || 'Could not save vault item');
         result = { item: data };
         break;
       }
       case 'toggle_habit': {
+        const habitId = action.habitId ?? action.habit_id;
+        if (!habitId) return json({ error: 'Invalid quick action payload' }, 400);
         const { data: habit } = await auth.supabase
           .from('habits')
           .select('id, archived')
-          .eq('id', action.habitId)
+          .eq('id', habitId)
           .eq('user_id', auth.user.id)
           .maybeSingle();
         if (!habit || habit.archived) return json({ error: 'Habit not found' }, 404);
@@ -266,14 +341,14 @@ export async function POST(request: Request) {
           .from('habit_logs')
           .select('id, completed')
           .eq('user_id', auth.user.id)
-          .eq('habit_id', action.habitId)
+          .eq('habit_id', habitId)
           .eq('day_date', ctx.todayDate)
           .maybeSingle();
 
         const completed = action.completed ?? !(existing?.completed === true);
         const { data, error } = await auth.supabase.rpc('toggle_habit_log', {
           p_id: existing?.id ?? crypto.randomUUID(),
-          p_habit_id: action.habitId,
+          p_habit_id: habitId,
           p_day_date: ctx.todayDate,
           p_completed: completed,
         });

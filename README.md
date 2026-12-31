@@ -31,7 +31,7 @@ Navigation is five top-level pills: `Home · Today · Workout · Journal · Char
 
 ## Quick Self-Hosting Guide
 
-1. **Create a Supabase project** and apply the migrations in `supabase/migrations/` in chronological order (`01` → `14`). Confirm the chain with `node scripts/check-migrations.mjs`.
+1. **Create a Supabase project** and apply the migrations in `supabase/migrations/` in chronological order (`01` → `16`). Confirm the chain with `node scripts/check-migrations.mjs`.
 2. **Create a WHOOP Developer App** at [developer.whoop.com](https://developer.whoop.com):
    - Privacy Policy URL: `https://<your-domain>/privacy`
    - Redirect URI: `https://<your-domain>/api/whoop/callback`
@@ -54,3 +54,18 @@ Navigation is five top-level pills: `Home · Today · Workout · Journal · Char
 ## License
 
 MIT
+
+## MalexOS Desktop (macOS)
+
+Always-on lightweight (~2.9 MB) native macOS companion wrapping the live MalexOS web app with Menu Bar WHOOP HUD, global `⌥Space` Spotlight capture, on-demand `⌘⇧V` on-device Vision OCR, 24/7 privacy-safe Deep Work / late-night screen telemetry correlated against WHOOP recovery & sleep, Circadian Guard nudges, local Obsidian Markdown mirror, and optional click-through Ambient Hologram widget.
+
+```bash
+# Run native Swift unit tests (Command Line Tools only — no Xcode IDE required)
+cd desktop/MalexOS && swift run MalexOSTestRunner
+
+# Build, icon-render, and ad-hoc sign desktop/dist/MalexOS.app
+./scripts/build-macos-app.sh
+
+# Install to /Applications and launch
+./desktop/dist/"Install MalexOS.command"
+```

@@ -1,0 +1,161 @@
+import Foundation
+import WebKit
+
+public enum DesktopJSBridge {
+    public static let handlerName = "malexDesktop"
+    public static let version = "1.0.0"
+    public static let platform = "macos"
+
+    public static func userScript(appHost: String) -> WKUserScript {
+        let source = injectionSource(appHost: appHost)
+        return WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+    }
+
+    public static func injectionSource(appHost: String) -> String {
+        let hostLiteral = jsonString(appHost.lowercased())
+        return """
+        (function() {
+          try {
+            var expected = \(hostLiteral);
+            var host = (window.location && window.location.hostname ? window.location.hostname : '').toLowerCase();
+            if (!expected || host !== expected) { return; }
+            if (window.malexDesktop && window.malexDesktop.isDesktop) { return; }
+            window.malexDesktop = {
+              version: '1.0.0',
+              platform: 'macos',
+              isDesktop: true,
+              capabilities: { ocr: true, telemetry: true, hologram: true, hotkeys: true, menuBar: true },
+              post: function(type, payload) {
+                try {
+                  window.webkit.messageHandlers.malexDesktop.postMessage({ type: type, payload: payload || {} });
+                } catch (e) {}
+              }
+            };
+          } catch (e) {}
+        })();
+        """
+    }
+
+    public static func pairScript(label: String, deviceId: String, appVersion: String = version) -> String {
+        let body: [String: String] = [
+            "label": label,
+            "deviceId": deviceId,
+            "appVersion": appVersion
+        ]
+        let bodyJSON: String
+        if let data = try? JSONSerialization.data(withJSONObject: body, options: []),
+           let encoded = String(data: data, encoding: .utf8) {
+            bodyJSON = encoded
+        } else {
+            bodyJSON = "{\"label\":\"Mac\",\"appVersion\":\"1.0.0\"}"
+        }
+
+        return """
+        (function() {
+          function postPairFailed(status) {
+            try {
+              if (window.malexDesktop && typeof window.malexDesktop.post === 'function') {
+                window.malexDesktop.post('pairFailed', { status: status || 0 });
+              } else if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.malexDesktop) {
+                window.webkit.messageHandlers.malexDesktop.postMessage({ type: 'pairFailed', payload: { status: status || 0 } });
+              }
+            } catch (e) {}
+          }
+          try {
+            if (!window.malexDesktop || typeof window.malexDesktop.post !== 'function') {
+              postPairFailed(0);
+              return;
+            }
+            var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            var timedOut = false;
+            var timer = setTimeout(function() {
+              timedOut = true;
+              try { if (controller) { controller.abort(); } } catch (e) {}
+              postPairFailed(0);
+            }, 8000);
+            var options = {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(\(bodyJSON))
+            };
+            if (controller) { options.signal = controller.signal; }
+            fetch('/api/desktop/pair', options).then(function(response) {
+              return response.json().then(function(payload) {
+                return { ok: response.ok, status: response.status, payload: payload };
+              }).catch(function() {
+                return { ok: false, status: response.status, payload: {} };
+              });
+            }).then(function(result) {
+              clearTimeout(timer);
+              if (timedOut) { return; }
+              var session = result && result.payload ? result.payload.session : null;
+              if (result && result.ok && session && session.accessToken) {
+                window.malexDesktop.post('pairResult', result.payload);
+              } else {
+                postPairFailed(result ? result.status : 0);
+              }
+            }).catch(function() {
+              clearTimeout(timer);
+              if (!timedOut) { postPairFailed(0); }
+            });
+          } catch (e) {
+            postPairFailed(0);
+          }
+        })();
+        """
+    }
+
+    public static func desktopEventScript(name: String, payloadJSON: String) -> String {
+        let nameLiteral = jsonString(name)
+        let payload = payloadJSON.trimmingCharacters(in: .whitespacesAndNewlines)
+        let detail = payload.isEmpty ? "{}" : payload
+        return """
+        (function() {
+          try {
+            var detail = \(detail);
+            window.dispatchEvent(new CustomEvent(\(nameLiteral), { detail: detail }));
+          } catch (e) {}
+        })();
+        """
+    }
+
+    public static func isEligiblePairingPath(_ path: String) -> Bool {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized: String
+        if trimmed.isEmpty || trimmed == "/" {
+            normalized = "/"
+        } else if trimmed.hasSuffix("/") && trimmed.count > 1 {
+            normalized = String(trimmed.dropLast())
+        } else {
+            normalized = trimmed
+        }
+        if normalized == "/login" || normalized.hasPrefix("/login/") { return false }
+        if normalized == "/privacy" || normalized.hasPrefix("/privacy/") { return false }
+        return true
+    }
+
+    private static func jsonString(_ value: String) -> String {
+        if let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]),
+           let encoded = String(data: data, encoding: .utf8) {
+            return encoded
+        }
+        return "\"\""
+    }
+}
+
+public struct DesktopBridgeMessage {
+    public let type: String
+    public let payload: [String: Any]
+
+    public init?(body: Any) {
+        guard let dict = body as? [String: Any] else { return nil }
+        guard let type = dict["type"] as? String, !type.isEmpty else { return nil }
+        self.type = type
+        if let payload = dict["payload"] as? [String: Any] {
+            self.payload = payload
+        } else {
+            self.payload = [:]
+        }
+    }
+}

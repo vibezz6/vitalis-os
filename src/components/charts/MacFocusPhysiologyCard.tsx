@@ -158,7 +158,20 @@ function viewToggleClass(active: boolean): string {
   }`;
 }
 
-function EmptyStrip() {
+function EmptyStrip({ desktopConnected }: { desktopConnected: boolean }) {
+  if (desktopConnected) {
+    return (
+      <section
+        aria-label="Mac focus physiology"
+        className={`${PANEL} flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-4`}
+      >
+        <p className="font-body text-[13px] leading-5 text-on-surface-variant">
+          Mac paired — waiting for first 5-minute activity block
+        </p>
+      </section>
+    );
+  }
+
   return (
     <section
       aria-label="Mac focus physiology"
@@ -337,12 +350,14 @@ export function MacFocusPhysiologyCard({
   range,
   blocks,
   metrics,
+  desktopConnected = false,
 }: {
   todayDate: string;
   timezone: string;
   range: OSRange;
   blocks: DesktopActivityBlock[];
   metrics: WhoopDailyMetric[];
+  desktopConnected?: boolean;
 }) {
   const physiology = useMemo(
     () =>
@@ -356,7 +371,7 @@ export function MacFocusPhysiologyCard({
     [todayDate, timezone, range, blocks, metrics],
   );
 
-  if (!physiology.hasTelemetry) return <EmptyStrip />;
+  if (!physiology.hasTelemetry) return <EmptyStrip desktopConnected={desktopConnected} />;
 
   return (
     <section aria-labelledby="mac-focus-physiology" className={`${PANEL} flex flex-col gap-5 p-5 sm:p-6`}>

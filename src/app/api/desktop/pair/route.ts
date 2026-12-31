@@ -102,7 +102,6 @@ export async function POST(request: Request) {
     device,
     session: {
       accessToken: session.access_token,
-      refreshToken: session.refresh_token,
       expiresAt: session.expires_at ?? null,
     },
   });

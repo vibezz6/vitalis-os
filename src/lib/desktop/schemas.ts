@@ -21,9 +21,20 @@ const PRIVACY_FORBIDDEN_KEY_SET = new Set<string>(PRIVACY_FORBIDDEN_KEYS);
 
 const DateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const UuidString = z.string().uuid();
+const OptionalUuid = UuidString.optional();
 const IsoTimestamp = z.string().refine((value) => Number.isFinite(Date.parse(value)), {
   message: 'Invalid timestamp',
 });
+const OptionalSourceApp = z.string().trim().min(1).max(64).optional();
+const OptionalHttpUrl = z
+  .string()
+  .trim()
+  .max(2000)
+  .refine((value) => /^https?:\/\//i.test(value), {
+    message: 'URL must start with http:// or https://',
+  })
+  .optional();
+const VaultKind = z.enum(['article', 'video', 'book', 'tool', 'reference']);
 
 const DESKTOP_CATEGORIES = [
   'deep_work',
@@ -135,8 +146,8 @@ export const DesktopTelemetrySchema = z
   .strict();
 
 export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('hydrate_bottle') }).strict(),
-  z.object({ action: z.literal('hydrate_half') }).strict(),
+  z.object({ action: z.literal('hydrate_bottle'), id: OptionalUuid }).strict(),
+  z.object({ action: z.literal('hydrate_half'), id: OptionalUuid }).strict(),
   z.object({ action: z.literal('hydrate_undo') }).strict(),
   z
     .object({
@@ -161,32 +172,42 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
   z
     .object({
       action: z.literal('capture_note'),
+      id: OptionalUuid,
       text: z.string().trim().min(1).max(600),
     })
     .strict(),
   z
     .object({
       action: z.literal('capture_task'),
+      id: OptionalUuid,
       title: z.string().trim().min(1).max(200),
     })
     .strict(),
   z
     .object({
       action: z.literal('vault_ocr'),
+      id: OptionalUuid,
       title: z.string().trim().min(1).max(200),
       notes: z.string().max(4000).nullable().optional(),
+      url: OptionalHttpUrl,
+      source_app: OptionalSourceApp,
+      kind: VaultKind.optional(),
     })
     .strict(),
   z
     .object({
       action: z.literal('journal_ocr'),
+      id: OptionalUuid,
       text: z.string().trim().min(1).max(600),
+      source_app: OptionalSourceApp,
+      day_date: DateString.optional(),
     })
     .strict(),
   z
     .object({
       action: z.literal('toggle_habit'),
-      habitId: UuidString,
+      habitId: UuidString.optional(),
+      habit_id: UuidString.optional(),
       completed: z.boolean().optional(),
     })
     .strict(),
@@ -198,7 +219,15 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
       deviceId: UuidString.optional(),
     })
     .strict(),
-]);
+]).superRefine((value, ctx) => {
+  if (value.action !== 'toggle_habit') return;
+  if (value.habitId || value.habit_id) return;
+  ctx.addIssue({
+    code: 'custom',
+    message: 'habitId is required',
+    path: ['habitId'],
+  });
+});
 
 export const DesktopPairSchema = z
   .object({

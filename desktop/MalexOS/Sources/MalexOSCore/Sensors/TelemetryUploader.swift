@@ -1,0 +1,84 @@
+import Foundation
+
+public final class TelemetryUploader: @unchecked Sendable {
+    public static let batchLimit = 100
+
+    private let api: DesktopAPIClienting
+    private let queue: TelemetryQueueStore
+    private let deviceIdProvider: @Sendable () -> String
+    private let stateQueue = DispatchQueue(label: "com.malexos.telemetry-uploader")
+    private var isFlushing = false
+    private var consecutiveFailures = 0
+    private var nextAttemptAt: Date = .distantPast
+
+    public init(
+        api: DesktopAPIClienting,
+        queue: TelemetryQueueStore,
+        deviceIdProvider: @escaping @Sendable () -> String
+    ) {
+        self.api = api
+        self.queue = queue
+        self.deviceIdProvider = deviceIdProvider
+    }
+
+    public func flush(force: Bool = false) async {
+        let shouldStart: Bool = stateQueue.sync {
+            if isFlushing { return false }
+            if !force && Date() < nextAttemptAt { return false }
+            isFlushing = true
+            return true
+        }
+        guard shouldStart else { return }
+
+        defer {
+            stateQueue.sync { isFlushing = false }
+        }
+
+        while true {
+            let batch = queue.peek(limit: Self.batchLimit)
+            if batch.isEmpty { return }
+
+            let deviceId = sanitizedDeviceId(deviceIdProvider())
+            let request = TelemetryRequest(
+                deviceId: deviceId,
+                sentAt: ActivityBlockAggregator.isoString(Date()),
+                blocks: batch
+            )
+
+            do {
+                let response = try await api.postTelemetry(request)
+                guard response.ok else {
+                    registerFailure()
+                    return
+                }
+                queue.removeUploaded(batch)
+                registerSuccess()
+            } catch {
+                registerFailure()
+                return
+            }
+        }
+    }
+
+    private func sanitizedDeviceId(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return UUID(uuidString: trimmed) == nil ? nil : trimmed
+    }
+
+    private func registerSuccess() {
+        stateQueue.sync {
+            consecutiveFailures = 0
+            nextAttemptAt = .distantPast
+        }
+    }
+
+    private func registerFailure() {
+        stateQueue.sync {
+            consecutiveFailures += 1
+            let exponent = min(consecutiveFailures, 6)
+            let delay = min(60.0, pow(2.0, Double(exponent - 1)))
+            nextAttemptAt = Date().addingTimeInterval(delay)
+        }
+    }
+}

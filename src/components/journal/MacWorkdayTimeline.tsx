@@ -47,10 +47,12 @@ export function MacWorkdayTimeline({
   selectedDate,
   timezone,
   blocks,
+  desktopConnected = false,
 }: {
   selectedDate: string;
   timezone: string;
   blocks: DesktopActivityBlock[];
+  desktopConnected?: boolean;
 }) {
   const dayBlocks = useMemo(() => {
     return (blocks ?? [])
@@ -88,7 +90,17 @@ export function MacWorkdayTimeline({
     return { deepWorkMin, switches, topApps, minutesByCategory };
   }, [dayBlocks]);
 
-  if (dayBlocks.length === 0) return null;
+  if (dayBlocks.length === 0) {
+    if (!desktopConnected) return null;
+    return (
+      <p
+        aria-label="No Mac activity logged this day"
+        className="flex min-h-11 items-center border-t border-outline-subtle pt-6 font-body text-[13px] text-on-surface-muted"
+      >
+        No Mac activity logged this day
+      </p>
+    );
+  }
 
   const topAppsLabel =
     summary.topApps.length > 0

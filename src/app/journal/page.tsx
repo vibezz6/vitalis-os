@@ -2351,6 +2351,7 @@ function DayWorkspace({
         selectedDate={selectedDate}
         timezone={data.timezone}
         blocks={data.desktopActivity?.blocks ?? []}
+        desktopConnected={Boolean(data.desktopStatus?.connected)}
       />
 
       <section

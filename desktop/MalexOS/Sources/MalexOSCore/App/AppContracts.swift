@@ -1,0 +1,108 @@
+import Foundation
+
+public enum DesktopAPIError: Error, LocalizedError, Equatable, Sendable {
+    case notAuthenticated
+    case unauthorized
+    case badRequest(String)
+    case syncInProgress
+    case rateLimited
+    case serverError(Int, String)
+    case network(String)
+    case decoding(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notAuthenticated: return "Sign in inside MalexOS to pair this Mac."
+        case .unauthorized: return "Session expired or device revoked."
+        case .badRequest(let msg): return msg
+        case .syncInProgress: return "WHOOP sync already in progress."
+        case .rateLimited: return "WHOOP rate limit reached; try shortly."
+        case .serverError(let code, let msg): return "Server error (\(code)): \(msg)"
+        case .network(let msg): return "Network error: \(msg)"
+        case .decoding(let msg): return "Response parse error: \(msg)"
+        }
+    }
+}
+
+@MainActor
+public protocol StatusPresenting: AnyObject {
+    func apply(status: DesktopStatus)
+    func applyOffline(lastError: String?)
+    func applyTrackingPaused(_ paused: Bool)
+}
+
+@MainActor
+public protocol WebShellControlling: AnyObject {
+    func showMainWindow()
+    func load(path: String)
+    func reload()
+    func triggerWebPairIfSignedIn()
+    func requestFreshAccessToken() async -> DesktopSessionCredentials?
+    func evaluateDesktopEvent(_ name: String, payloadJSON: String)
+}
+
+public protocol DesktopAPIClienting: Sendable {
+    func hasCredentials() -> Bool
+    func fetchStatus() async throws -> DesktopStatus
+    func postTelemetry(_ body: TelemetryRequest) async throws -> TelemetryResponse
+    func postQuickAction(_ body: QuickActionRequest) async throws -> QuickActionResponse
+    func postWhoopSync() async throws -> Bool
+    func fetchDayMarkdown(dayDate: String) async throws -> DayMarkdownResponse
+}
+
+@MainActor
+public protocol TrackingControlling: AnyObject {
+    var isPaused: Bool { get }
+    func setPaused(_ paused: Bool)
+    func flushNow()
+}
+
+@MainActor
+public protocol PermissionChecking: AnyObject {
+    func snapshot() async -> PermissionSnapshot
+    func openOnboarding()
+}
+
+@MainActor
+public protocol SpotlightControlling: AnyObject {
+    func toggleSpotlight()
+}
+
+@MainActor
+public protocol ScreenOCRControlling: AnyObject {
+    func captureAndOCR(destination: OCRDestination, targetAppPID: pid_t?)
+}
+
+public extension ScreenOCRControlling {
+    func captureAndOCR(destination: OCRDestination) {
+        captureAndOCR(destination: destination, targetAppPID: nil)
+    }
+}
+
+public enum OCRDestination: String, Sendable {
+    case vault
+    case journal
+}
+
+@MainActor
+public protocol HologramControlling: AnyObject {
+    var isVisible: Bool { get }
+    func setVisible(_ visible: Bool)
+    func update(status: DesktopStatus)
+}
+
+@MainActor
+public protocol CircadianGuarding: AnyObject {
+    func handleStatus(_ status: DesktopStatus)
+    func handleSample(_ sample: LiveSampleSnapshot, status: DesktopStatus?)
+    func handleMorningWake(status: DesktopStatus)
+    func notifyFocusStarted()
+    func notifyFocusStopped()
+}
+
+@MainActor
+public protocol ObsidianMirroring: AnyObject {
+    func syncToday(dayDate: String)
+    func pickFolder()
+    var folderDisplayPath: String? { get }
+}

@@ -4,6 +4,7 @@ import type { Database } from '@/types/database';
 const BEARER_HEADER_RE = /^Bearer [A-Za-z0-9._-]{20,8192}$/;
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const DEVICE_REQUIRED_ERROR = 'Device required or revoked.';
 
 export type DesktopAuthUser = {
   id: string;
@@ -15,7 +16,10 @@ export type DesktopAuthSuccess = {
   user: DesktopAuthUser;
   mode: 'session' | 'desktop';
   deviceId: string | null;
+  trackingPaused: boolean;
 };
+
+export type DesktopOwner = DesktopAuthSuccess;
 
 export type DesktopAuthFailure = {
   user: null;
@@ -62,6 +66,10 @@ function parseBearerJwt(header: string | null): string | null {
   return header.slice('Bearer '.length);
 }
 
+function deviceRequiredFailure(): DesktopAuthFailure {
+  return { user: null, status: 401, error: DEVICE_REQUIRED_ERROR };
+}
+
 async function touchDesktopDevice(
   supabase: SupabaseClient<Database>,
   userId: string,
@@ -98,6 +106,7 @@ export async function getDesktopOrSessionOwner(request: Request): Promise<Deskto
       user: { id: sessionAuth.user.id, email: sessionAuth.user.email ?? '' },
       mode: 'session',
       deviceId: null,
+      trackingPaused: false,
     };
   }
 
@@ -127,38 +136,34 @@ export async function getDesktopOrSessionOwner(request: Request): Promise<Deskto
   }
 
   const deviceHeader = request.headers.get('x-malex-device-id');
-  let deviceId: string | null = null;
-
-  if (deviceHeader != null && deviceHeader.trim() !== '') {
-    const candidate = deviceHeader.trim();
-    if (!isUuid(candidate)) {
-      return { user: null, status: 400, error: 'Invalid device id.' };
-    }
-
-    const { data: device, error: deviceError } = await client
-      .from('desktop_devices')
-      .select('id, label, tracking_paused, revoked_at')
-      .eq('id', candidate)
-      .eq('user_id', user.id)
-      .maybeSingle();
-
-    if (deviceError || !device || device.revoked_at !== null) {
-      return { user: null, status: 401, error: 'Device revoked or unknown.' };
-    }
-
-    deviceId = device.id;
-    await touchDesktopDevice(
-      client,
-      user.id,
-      device.id,
-      request.headers.get('x-malex-desktop-version'),
-    );
+  const candidate = deviceHeader?.trim() ?? '';
+  if (!candidate || !isUuid(candidate)) {
+    return deviceRequiredFailure();
   }
+
+  const { data: device, error: deviceError } = await client
+    .from('desktop_devices')
+    .select('id, label, tracking_paused, revoked_at')
+    .eq('id', candidate)
+    .eq('user_id', user.id)
+    .maybeSingle();
+
+  if (deviceError || !device || device.revoked_at !== null) {
+    return deviceRequiredFailure();
+  }
+
+  await touchDesktopDevice(
+    client,
+    user.id,
+    device.id,
+    request.headers.get('x-malex-desktop-version'),
+  );
 
   return {
     supabase: client,
     user: { id: user.id, email: user.email ?? '' },
     mode: 'desktop',
-    deviceId,
+    deviceId: device.id,
+    trackingPaused: device.tracking_paused === true,
   };
 }

@@ -42,3 +42,5 @@ next-env.d.ts
 
 # local agent handoff notes (never commit)
 .local/
+desktop/MalexOS/.build/
+desktop/dist/

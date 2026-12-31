@@ -1,0 +1,373 @@
+import Foundation
+
+public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
+    public static let defaultTimeout: TimeInterval = 15
+    public static let whoopSyncTimeout: TimeInterval = 60
+    public static let desktopVersion = "1.0.0"
+    public static let expiryLeeway: TimeInterval = 60
+
+    private let baseURLProvider: @Sendable () -> URL
+    private let keychain: KeychainStore
+    private let session: URLSession
+    private let refreshGate = TokenRefreshGate()
+    private let decoder = JSONDecoder()
+    private let encoder = JSONEncoder()
+    private let rePairLock = NSLock()
+    private var storedRePairProvider: (@Sendable () async -> DesktopSessionCredentials?)?
+
+    /// Fetches a fresh access token from the WKWebView pair bridge without using a refresh token.
+    public var rePairProvider: (@Sendable () async -> DesktopSessionCredentials?)? {
+        get {
+            rePairLock.lock()
+            defer { rePairLock.unlock() }
+            return storedRePairProvider
+        }
+        set {
+            rePairLock.lock()
+            storedRePairProvider = newValue
+            rePairLock.unlock()
+        }
+    }
+
+    public init(
+        baseURLProvider: @escaping @Sendable () -> URL,
+        keychain: KeychainStore = .shared,
+        rePairProvider: (@Sendable () async -> DesktopSessionCredentials?)? = nil
+    ) {
+        self.baseURLProvider = baseURLProvider
+        self.keychain = keychain
+        self.storedRePairProvider = rePairProvider
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = Self.defaultTimeout
+        configuration.timeoutIntervalForResource = Self.whoopSyncTimeout
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        self.session = URLSession(configuration: configuration)
+    }
+
+    public func hasCredentials() -> Bool {
+        keychain.load() != nil
+    }
+
+    public func fetchStatus() async throws -> DesktopStatus {
+        try await send(method: "GET", path: "/api/desktop/status")
+    }
+
+    public func postTelemetry(_ body: TelemetryRequest) async throws -> TelemetryResponse {
+        try await send(method: "POST", path: "/api/desktop/telemetry", body: body)
+    }
+
+    public func postQuickAction(_ body: QuickActionRequest) async throws -> QuickActionResponse {
+        try await send(method: "POST", path: "/api/desktop/quick-action", body: body)
+    }
+
+    public func postWhoopSync() async throws -> Bool {
+        struct SyncBody: Encodable { let mode: String }
+        struct SyncResponse: Decodable { let ok: Bool? }
+        let response: SyncResponse = try await send(
+            method: "POST",
+            path: "/api/desktop/sync-whoop",
+            body: SyncBody(mode: "incremental"),
+            timeout: Self.whoopSyncTimeout
+        )
+        return response.ok ?? true
+    }
+
+    public func fetchDayMarkdown(dayDate: String) async throws -> DayMarkdownResponse {
+        try await send(
+            method: "GET",
+            path: "/api/desktop/day-markdown",
+            queryItems: [URLQueryItem(name: "date", value: dayDate)]
+        )
+    }
+
+    private func send<Response: Decodable>(
+        method: String,
+        path: String,
+        queryItems: [URLQueryItem] = [],
+        timeout: TimeInterval = DesktopAPIClient.defaultTimeout
+    ) async throws -> Response {
+        try await send(method: method, path: path, queryItems: queryItems, body: Optional<EmptyBody>.none, timeout: timeout)
+    }
+
+    private func send<Body: Encodable, Response: Decodable>(
+        method: String,
+        path: String,
+        queryItems: [URLQueryItem] = [],
+        body: Body?,
+        timeout: TimeInterval = DesktopAPIClient.defaultTimeout
+    ) async throws -> Response {
+        guard var credentials = keychain.load() else {
+            throw DesktopAPIError.notAuthenticated
+        }
+
+        if isExpiringSoon(credentials) {
+            credentials = try await renewSession(using: credentials)
+        }
+
+        let first = try await perform(method: method, path: path, queryItems: queryItems, body: body, timeout: timeout, credentials: credentials)
+        if first.status != 401 {
+            return try decode(Response.self, data: first.data, status: first.status)
+        }
+
+        let refreshed: DesktopSessionCredentials
+        do {
+            refreshed = try await renewSession(using: credentials)
+        } catch {
+            keychain.clear()
+            throw DesktopAPIError.unauthorized
+        }
+
+        let retry = try await perform(method: method, path: path, queryItems: queryItems, body: body, timeout: timeout, credentials: refreshed)
+        if retry.status == 401 {
+            keychain.clear()
+            throw DesktopAPIError.unauthorized
+        }
+        return try decode(Response.self, data: retry.data, status: retry.status)
+    }
+
+    private func perform<Body: Encodable>(
+        method: String,
+        path: String,
+        queryItems: [URLQueryItem],
+        body: Body?,
+        timeout: TimeInterval,
+        credentials: DesktopSessionCredentials
+    ) async throws -> (data: Data, status: Int) {
+        var request = try makeRequest(method: method, path: path, queryItems: queryItems, timeout: timeout, credentials: credentials)
+        if let body {
+            do {
+                request.httpBody = try encoder.encode(body)
+            } catch {
+                throw DesktopAPIError.decoding("Could not encode request body.")
+            }
+        }
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw DesktopAPIError.network(error.localizedDescription)
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw DesktopAPIError.network("Invalid server response.")
+        }
+        return (data, http.statusCode)
+    }
+
+    private func isExpiringSoon(_ credentials: DesktopSessionCredentials) -> Bool {
+        guard let expiresAt = credentials.expiresAt else { return false }
+        return expiresAt - Date().timeIntervalSince1970 <= Self.expiryLeeway
+    }
+
+    private func renewSession(using current: DesktopSessionCredentials) async throws -> DesktopSessionCredentials {
+        try await refreshGate.refresh { [self] in
+            try await self.renewCredentials(using: current)
+        }
+    }
+
+    private func renewCredentials(using current: DesktopSessionCredentials) async throws -> DesktopSessionCredentials {
+        if let latest = keychain.load(), latest.accessToken != current.accessToken, !latest.accessToken.isEmpty {
+            return latest
+        }
+
+        if let provider = rePairProvider {
+            if let fresh = await provider(), !fresh.accessToken.isEmpty {
+                let persisted = DesktopSessionCredentials(
+                    deviceId: fresh.deviceId.isEmpty ? current.deviceId : fresh.deviceId,
+                    label: fresh.label.isEmpty ? current.label : fresh.label,
+                    accessToken: fresh.accessToken,
+                    refreshToken: nil,
+                    expiresAt: fresh.expiresAt
+                )
+                do {
+                    try keychain.save(persisted)
+                } catch {
+                    throw DesktopAPIError.network("Could not persist re-paired session.")
+                }
+                return persisted
+            }
+            keychain.clear()
+            throw DesktopAPIError.unauthorized
+        }
+
+        guard let refreshToken = current.refreshToken, !refreshToken.isEmpty else {
+            keychain.clear()
+            throw DesktopAPIError.unauthorized
+        }
+
+        return try await refreshCredentials(using: current, refreshToken: refreshToken)
+    }
+
+    private func refreshCredentials(using current: DesktopSessionCredentials, refreshToken: String) async throws -> DesktopSessionCredentials {
+        struct RefreshBody: Encodable {
+            let refreshToken: String
+            let deviceId: String
+        }
+        struct RefreshEnvelope: Decodable {
+            struct Session: Decodable {
+                let accessToken: String
+                let refreshToken: String?
+                let expiresAt: TimeInterval?
+            }
+            let ok: Bool?
+            let session: Session
+        }
+
+        let deviceId = current.deviceId
+        var request = try makeRequest(
+            method: "POST",
+            path: "/api/desktop/refresh",
+            queryItems: [],
+            timeout: Self.defaultTimeout,
+            credentials: current
+        )
+        do {
+            request.httpBody = try encoder.encode(RefreshBody(refreshToken: refreshToken, deviceId: deviceId))
+        } catch {
+            throw DesktopAPIError.decoding("Could not encode refresh body.")
+        }
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw DesktopAPIError.network(error.localizedDescription)
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw DesktopAPIError.network("Invalid refresh response.")
+        }
+
+        if http.statusCode == 401 {
+            keychain.clear()
+            throw DesktopAPIError.unauthorized
+        }
+        if http.statusCode == 403 {
+            keychain.clear()
+            throw DesktopAPIError.unauthorized
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw mapHTTPError(status: http.statusCode, data: data)
+        }
+
+        let envelope: RefreshEnvelope
+        do {
+            envelope = try decoder.decode(RefreshEnvelope.self, from: data)
+        } catch {
+            throw DesktopAPIError.decoding("Could not parse refresh response.")
+        }
+
+        let updated = DesktopSessionCredentials(
+            deviceId: deviceId,
+            label: current.label,
+            accessToken: envelope.session.accessToken,
+            refreshToken: envelope.session.refreshToken,
+            expiresAt: envelope.session.expiresAt
+        )
+        do {
+            try keychain.save(updated)
+        } catch {
+            throw DesktopAPIError.network("Could not persist refreshed session.")
+        }
+        return updated
+    }
+
+    private func makeRequest(
+        method: String,
+        path: String,
+        queryItems: [URLQueryItem],
+        timeout: TimeInterval,
+        credentials: DesktopSessionCredentials
+    ) throws -> URLRequest {
+        let base = baseURLProvider()
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            throw DesktopAPIError.network("Invalid base URL.")
+        }
+        let normalizedPath = path.hasPrefix("/") ? path : "/\(path)"
+        components.path = normalizedPath
+        components.queryItems = queryItems.isEmpty ? nil : queryItems
+        guard let url = components.url else {
+            throw DesktopAPIError.network("Could not build request URL.")
+        }
+
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        request.httpMethod = method
+        request.setValue("Bearer \(credentials.accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        request.setValue(Self.desktopVersion, forHTTPHeaderField: "X-Malex-Desktop-Version")
+        request.setValue(credentials.deviceId, forHTTPHeaderField: "X-Malex-Device-Id")
+        return request
+    }
+
+    private func decode<Response: Decodable>(_ type: Response.Type, data: Data, status: Int) throws -> Response {
+        if (200..<300).contains(status) {
+            do {
+                return try decoder.decode(Response.self, from: data)
+            } catch {
+                throw DesktopAPIError.decoding("Could not parse server response.")
+            }
+        }
+        throw mapHTTPError(status: status, data: data)
+    }
+
+    private func mapHTTPError(status: Int, data: Data) -> DesktopAPIError {
+        let message = errorMessage(from: data)
+        let code = errorCode(from: data)
+        switch status {
+        case 400:
+            return .badRequest(message ?? "Bad request.")
+        case 401, 403:
+            return .unauthorized
+        case 409:
+            return .syncInProgress
+        case 429:
+            return .rateLimited
+        default:
+            if code == "sync_in_progress" { return .syncInProgress }
+            if code == "rate_limited" { return .rateLimited }
+            return .serverError(status, message ?? "Request failed.")
+        }
+    }
+
+    private func errorMessage(from data: Data) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return object["error"] as? String
+    }
+
+    private func errorCode(from data: Data) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return object["code"] as? String
+    }
+}
+
+private struct EmptyBody: Encodable {}
+
+private actor TokenRefreshGate {
+    private var inFlight: Task<DesktopSessionCredentials, Error>?
+
+    func refresh(_ work: @escaping @Sendable () async throws -> DesktopSessionCredentials) async throws -> DesktopSessionCredentials {
+        if let inFlight {
+            return try await inFlight.value
+        }
+        let task = Task {
+            try await work()
+        }
+        inFlight = task
+        do {
+            let credentials = try await task.value
+            inFlight = nil
+            return credentials
+        } catch {
+            inFlight = nil
+            throw error
+        }
+    }
+}

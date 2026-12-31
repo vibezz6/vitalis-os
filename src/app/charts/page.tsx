@@ -825,6 +825,7 @@ function ChartsContent({
         range={range}
         blocks={data.desktopActivity?.blocks ?? []}
         metrics={data.allHistoryMetrics}
+        desktopConnected={Boolean(data.desktopStatus?.connected)}
       />
 
       <BodyMetricsPanel data={data} />

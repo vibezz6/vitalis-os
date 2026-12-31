@@ -24,7 +24,7 @@ Open-source, self-hosted personal operating system powered by **Next.js 16 (App 
 1. **100% Real Data Only:** No mock/demo telemetry modes, no simulated heart rate, no browser Web Bluetooth gimmicks. Always show real WHOOP cloud syncs with exact timestamps or calm empty states. Persist through Supabase Postgres with RLS.
 2. **Quiet Hologram Mount:** Keep `src/components/HologramMount.tsx` and `#hologram-mount` minimal and decoupled so custom hologram ideas can be dropped in cleanly later.
 3. **Public GitHub Repo — Zero Secrets:** Never commit `.env*` (except `.env.example`), `.local/`, tokens, or personal emails.
-4. **Strict Supabase RLS:** Every table in `public` enforces `TO authenticated` per-user RLS (`(select auth.uid()) = user_id`). Keep SQL migrations in `supabase/migrations/` and apply them in order `01` → `14`. Verify the chain with `node scripts/check-migrations.mjs`.
+4. **Strict Supabase RLS:** Every table in `public` enforces `TO authenticated` per-user RLS (`(select auth.uid()) = user_id`). Keep SQL migrations in `supabase/migrations/` and apply them in order `01` → `16`. Verify the chain with `node scripts/check-migrations.mjs`.
 5. **Token handling:** WHOOP access and refresh tokens are stored with AES-256-GCM. Prefer `WHOOP_TOKEN_ENCRYPTION_KEY`; legacy `WHOOP_CLIENT_SECRET` ciphertext re-encrypts on next use. Never log or document real tokens, webhook secrets, or owner emails.
 6. **Atomic writes:** Journal, task, habit, vault, and related mutations go through `SECURITY INVOKER` RPCs so RLS stays in force.
 7. **Universal capture:** `⌘K` / `Ctrl+K` opens Quick Capture (`Search | Note | Task | Link`) from anywhere in the shell.
@@ -37,3 +37,8 @@ Open-source, self-hosted personal operating system powered by **Next.js 16 (App 
 - Charts stay honest: correlation copy waits for the raised sample gates, HRV CV / sleep timing / illness signals stay locked until baselines exist, and the Consistency Heatmap covers 91 days.
 - Workout logging is keyboard-first, with progressive overload suggestions and a per-side plate calculator.
 - Settings can restore a MalexOS JSON backup, download an Obsidian ZIP, and copy the last 7 days of journal Markdown.
+
+## Wave 13–14 desktop notes
+- Native macOS companion app lives in `desktop/MalexOS/` (SwiftPM `MalexOSCore` + `MalexOS` + `MalexOSTestRunner`) and packages to `desktop/dist/MalexOS.app` via `./scripts/build-macos-app.sh`.
+- Desktop telemetry stores only privacy-safe 5-minute app categories + domains (`desktop_activity_blocks`), never screenshots, passwords, or window titles. Vision OCR (`⌘⇧V`) runs 100% on-device.
+- `/api/desktop/devices` and `/api/desktop/pair` remain cookie-only; `/api/desktop/*` bearer endpoints require a verified active `X-Malex-Device-Id`.

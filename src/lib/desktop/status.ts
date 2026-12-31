@@ -26,7 +26,7 @@ import type {
 
 const STALE_SYNC_MS = 30 * 60_000;
 const ERROR_BACKOFF_MS = 15 * 60_000;
-const ACTIVE_PRESENCE_MS = 5 * 60_000;
+export const ACTIVE_PRESENCE_MS = 10 * 60_000;
 
 function toNum(value: number | string | null | undefined): number | null {
   if (value == null) return null;
@@ -38,10 +38,20 @@ function pad2(value: number): string {
   return String(value).padStart(2, '0');
 }
 
-function zonedLocalToUtc(dayDate: string, hour: number, minute: number, timeZone: string): Date {
-  const probe = new Date(`${dayDate}T${pad2(hour)}:${pad2(minute)}:00.000Z`);
+function resolvedTimeZone(timeZone: string): string {
+  return isValidTimeZone(timeZone) ? timeZone : 'UTC';
+}
+
+function zonedParts(date: Date, timeZone: string): {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+} {
   const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: isValidTimeZone(timeZone) ? timeZone : 'UTC',
+    timeZone: resolvedTimeZone(timeZone),
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
@@ -49,19 +59,74 @@ function zonedLocalToUtc(dayDate: string, hour: number, minute: number, timeZone
     minute: '2-digit',
     second: '2-digit',
     hourCycle: 'h23',
-  }).formatToParts(probe);
+  }).formatToParts(date);
   const read = (type: Intl.DateTimeFormatPartTypes) =>
     Number(parts.find((part) => part.type === type)?.value ?? '0');
-  const asUtc = Date.UTC(
-    read('year'),
-    read('month') - 1,
-    read('day'),
-    read('hour') === 24 ? 0 : read('hour'),
-    read('minute'),
-    read('second'),
-  );
-  const offset = asUtc - probe.getTime();
-  return new Date(probe.getTime() - offset);
+  const hour = read('hour');
+  return {
+    year: read('year'),
+    month: read('month'),
+    day: read('day'),
+    hour: hour === 24 ? 0 : hour,
+    minute: read('minute'),
+    second: read('second'),
+  };
+}
+
+function wallClockAsUtcMs(date: Date, timeZone: string): number {
+  const parts = zonedParts(date, timeZone);
+  return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
+}
+
+/**
+ * Convert a local wall-clock time in `timeZone` to a UTC Date.
+ * Two-pass offset convergence keeps US spring-forward and fall-back on the
+ * requested hour instead of drifting by the pre-transition offset.
+ */
+export function zonedLocalToUtc(
+  dayDate: string,
+  hour: number,
+  minute: number,
+  timeZone: string,
+): Date {
+  const tz = resolvedTimeZone(timeZone);
+  const year = Number(dayDate.slice(0, 4));
+  const month = Number(dayDate.slice(5, 7));
+  const day = Number(dayDate.slice(8, 10));
+  const targetWallMs = Date.UTC(year, month - 1, day, hour, minute, 0);
+
+  const probe = new Date(targetWallMs);
+  let utcMs = targetWallMs - (wallClockAsUtcMs(probe, tz) - probe.getTime());
+
+  for (let pass = 0; pass < 2; pass += 1) {
+    const actualWallMs = wallClockAsUtcMs(new Date(utcMs), tz);
+    utcMs += targetWallMs - actualWallMs;
+  }
+
+  return new Date(utcMs);
+}
+
+function localHourMinute(iso: string, timeZone: string): { hour: number; minute: number } {
+  const parts = zonedParts(new Date(iso), timeZone);
+  return { hour: parts.hour, minute: parts.minute };
+}
+
+/** Project last night's wind-down clock onto `todayDate` so the HUD never fires a yesterday timestamp. */
+export function suggestedWindDownAt(
+  lastSleepStart: string | null,
+  sleepNeedMin: number | null,
+  todayDate: string,
+  timezone: string,
+): string | null {
+  if (lastSleepStart && Number.isFinite(Date.parse(lastSleepStart))) {
+    const windDown = new Date(Date.parse(lastSleepStart) - 90 * 60_000);
+    const { hour, minute } = localHourMinute(windDown.toISOString(), timezone);
+    return zonedLocalToUtc(todayDate, hour, minute, timezone).toISOString();
+  }
+  if (sleepNeedMin != null) {
+    return zonedLocalToUtc(todayDate, 21, 30, timezone).toISOString();
+  }
+  return null;
 }
 
 function elapsedFocusMs(session: ActiveFocusSession, nowMs: number): number {
@@ -135,6 +200,7 @@ export async function buildDesktopStatusPayload(
 
   const timezone = isValidTimeZone(profile?.timezone) ? profile.timezone : 'America/New_York';
   const todayDate = formatDateInTimeZone(now, timezone);
+  const yesterdayDate = shiftDayDate(todayDate, -1);
   const historyCutoff = shiftDayDate(todayDate, -40);
 
   const [
@@ -195,9 +261,10 @@ export async function buildDesktopStatusPayload(
       .from('desktop_activity_blocks')
       .select('*')
       .eq('user_id', userId)
-      .eq('day_date', todayDate)
+      .gte('day_date', yesterdayDate)
+      .lte('day_date', todayDate)
       .order('started_at', { ascending: true })
-      .limit(288),
+      .limit(576),
     supabase
       .from('whoop_daily_metrics')
       .select('day_date, recovery_score, sleep_end')
@@ -302,14 +369,11 @@ export async function buildDesktopStatusPayload(
   const needMin = sleepNeedMin(primary);
   const lastSleepStart =
     metrics.find((metric) => Boolean(metric.sleep_start))?.sleep_start ?? primary?.sleep_start ?? null;
-  let suggestedWindDownAt: string | null = null;
-  if (lastSleepStart && Number.isFinite(Date.parse(lastSleepStart))) {
-    suggestedWindDownAt = new Date(Date.parse(lastSleepStart) - 90 * 60_000).toISOString();
-  } else if (needMin != null) {
-    suggestedWindDownAt = zonedLocalToUtc(todayDate, 21, 30, timezone).toISOString();
-  }
+  const windDownAt = suggestedWindDownAt(lastSleepStart, needMin, todayDate, timezone);
 
-  const lateNightScreenMin = todayMac?.lateNightScreenMin ?? 0;
+  const exposureNightDate = localHour < 5 ? yesterdayDate : todayDate;
+  const lateNightScreenMin =
+    rollups.find((day) => day.dayDate === exposureNightDate)?.lateNightScreenMin ?? 0;
   const guard: DesktopStatusApiPayload['circadian']['guard'] =
     isLateNight && lateNightScreenMin >= 15 ? 'watch' : isLateNight ? 'clear' : 'unknown';
 
@@ -388,7 +452,7 @@ export async function buildDesktopStatusPayload(
       localHour,
       isLateNight,
       sleepNeedMin: needMin,
-      suggestedWindDownAt,
+      suggestedWindDownAt: windDownAt,
       lateNightScreenMin,
       guard,
     },
