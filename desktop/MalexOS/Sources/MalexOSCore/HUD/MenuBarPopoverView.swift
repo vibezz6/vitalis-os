@@ -13,6 +13,8 @@ final class MenuBarPopoverModel: ObservableObject {
     @Published var feedback: String?
     @Published var feedbackIsError: Bool = false
     @Published var now: Date = Date()
+    @Published var isRitualActionInFlight: Bool = false
+    @Published var isHarvestInFlight: Bool = false
 }
 
 struct MenuBarPopoverView: View {
@@ -32,6 +34,12 @@ struct MenuBarPopoverView: View {
     var onToggleFocusPill: () -> Void
     var onOpenSpotlight: () -> Void
     var onScreenOCR: () -> Void
+    var onRegionOCR: () -> Void
+    var onLockMorningPlan: (Bool) -> Void
+    var onKeepMit1: () -> Void
+    var onCloseDay: () -> Void
+    var onSaveDayCheckin: (Int?, Int?) -> Void
+    var onHarvestUnlogged: () -> Void
     var onTogglePause: () -> Void
     var onToggleHologram: () -> Void
     var onOpenMain: () -> Void
@@ -57,6 +65,8 @@ struct MenuBarPopoverView: View {
                 if model.status?.vitals.illnessActive == true {
                     illnessCallout
                 }
+                morningStrip
+                eveningStrip
                 macSummaryLine
                 focusCard
                 hydrationRow
@@ -99,6 +109,32 @@ struct MenuBarPopoverView: View {
                 Text(whoopStatusLabel)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(muted)
+            }
+
+            if let budget = HUDTitleFormatter.recoveryBlockBudgetCopy(zone: zone) {
+                HStack(spacing: 8) {
+                    Text(budget)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(muted)
+                    Spacer(minLength: 0)
+                    if zone == .red, (model.status?.tasks.openMitCount ?? 0) > 1 {
+                        Button {
+                            guard !model.isRitualActionInFlight else { return }
+                            onKeepMit1()
+                        } label: {
+                            Text("Keep MIT 1")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(onSurface)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .overlay(
+                                    Capsule().stroke(hairline, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(model.isRitualActionInFlight)
+                    }
+                }
             }
 
             recoverySparkline
@@ -256,13 +292,155 @@ struct MenuBarPopoverView: View {
     }
 
     @ViewBuilder
-    private var macSummaryLine: some View {
-        if let mac = model.status?.todayMac, mac.activeMin > 0 {
-            Text("Mac · \(HUDTitleFormatter.formatMacDuration(minutes: mac.deepWorkMin)) deep work")
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
+    private var morningStrip: some View {
+        let hour = model.status?.circadian.localHour ?? Calendar.current.component(.hour, from: model.now)
+        if model.status != nil, hour < 13, model.status?.rituals?.morningDoneAt == nil {
+            let drafts = model.status?.rituals?.yesterdayTomorrowMitDrafts ?? []
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Morning plan unlocked")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(onSurface)
+                HStack(spacing: 8) {
+                    Button {
+                        guard !model.isRitualActionInFlight else { return }
+                        onLockMorningPlan(false)
+                    } label: {
+                        Text("Lock Plan")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(onSurface)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .overlay(Capsule().stroke(outline, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.isRitualActionInFlight)
+                    if !drafts.isEmpty {
+                        Button {
+                            guard !model.isRitualActionInFlight else { return }
+                            onLockMorningPlan(true)
+                        } label: {
+                            Text("+ Promote \(drafts.count) drafts")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(onSurface)
+                                .lineLimit(1)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .overlay(Capsule().stroke(hairline, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(model.isRitualActionInFlight)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            .padding(10)
+            .background(card)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(hairline, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    @ViewBuilder
+    private var eveningStrip: some View {
+        let hour = model.status?.circadian.localHour ?? Calendar.current.component(.hour, from: model.now)
+        if model.status != nil, hour >= 18, model.status?.rituals?.eveningDoneAt == nil {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Evening shutdown")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(onSurface)
+                    Spacer(minLength: 0)
+                    Button(action: onCloseDay) {
+                        Text("Close the Day")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(onSurface)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .overlay(Capsule().stroke(outline, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+                if model.status?.rituals?.dayRating == nil {
+                    inlineRating(title: "Day") { rating in
+                        onSaveDayCheckin(rating, nil)
+                    }
+                }
+                if model.status?.rituals?.energyLevel == nil {
+                    inlineRating(title: "Energy") { rating in
+                        onSaveDayCheckin(nil, rating)
+                    }
+                }
+            }
+            .padding(10)
+            .background(card)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(hairline, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private func inlineRating(title: String, onSelect: @escaping (Int) -> Void) -> some View {
+        HStack(spacing: 4) {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(muted)
-                .monospacedDigit()
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(width: 48, alignment: .leading)
+            ForEach(1...5, id: \.self) { rating in
+                Button {
+                    guard !model.isRitualActionInFlight else { return }
+                    onSelect(rating)
+                } label: {
+                    Text("\(rating)")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(onSurface)
+                        .monospacedDigit()
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(hairline, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(model.isRitualActionInFlight)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var macSummaryLine: some View {
+        if let status = model.status, let mac = status.todayMac, mac.activeMin > 0 {
+            let unlogged = HUDTitleFormatter.unloggedDeepWorkMinutes(status: status)
+            HStack(spacing: 8) {
+                Text("Mac · \(HUDTitleFormatter.formatMacDuration(minutes: mac.deepWorkMin)) deep work")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(muted)
+                    .monospacedDigit()
+                Spacer(minLength: 0)
+                if unlogged >= 25 {
+                    Button {
+                        guard !model.isHarvestInFlight else { return }
+                        onHarvestUnlogged()
+                    } label: {
+                        Text("+\(unlogged)m unlogged · Save")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(onSurface)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .overlay(
+                                Capsule().stroke(hairline, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.isHarvestInFlight)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -548,13 +726,16 @@ struct MenuBarPopoverView: View {
         return VStack(spacing: 6) {
             HStack(spacing: 6) {
                 gridButton("Quick Capture", hint: "⌥Space", action: onOpenSpotlight)
-                gridButton("Screen Snap OCR", hint: "⌘⇧V", action: onScreenOCR)
+                gridButton(pauseTitle, hint: nil, action: onTogglePause)
             }
             HStack(spacing: 6) {
-                gridButton(pauseTitle, hint: nil, action: onTogglePause)
-                gridButton(pillTitle, hint: nil, action: onToggleFocusPill)
+                gridButton("Screen Snap OCR", hint: "⌘⇧V", action: onScreenOCR)
+                gridButton("Region OCR (⌘⇧R)", hint: "⌘⇧R", action: onRegionOCR)
             }
-            gridButton(hologramTitle, hint: nil, action: onToggleHologram)
+            HStack(spacing: 6) {
+                gridButton(pillTitle, hint: nil, action: onToggleFocusPill)
+                gridButton(hologramTitle, hint: nil, action: onToggleHologram)
+            }
         }
     }
 

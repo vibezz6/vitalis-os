@@ -110,10 +110,14 @@ public final class CircadianGuard: CircadianGuarding {
                     self.latestStatus = refreshed
                 }
             }
+            let category = briefingStatus.vitals.recoveryZone == .red
+                ? NotificationCategoryID.morningBriefingRed
+                : NotificationCategoryID.morningBriefing
             self.notifications.post(
                 title: "MalexOS",
                 body: Self.morningBriefingCopy(briefingStatus),
-                identifier: "malexos.morning.\(day)"
+                identifier: "malexos.morning.\(day)",
+                categoryIdentifier: category
             )
         }
     }
@@ -214,21 +218,37 @@ public final class CircadianGuard: CircadianGuarding {
     }
 
     nonisolated public static func morningBriefingCopy(_ status: DesktopStatus) -> String {
-        let recoveryPart: String
+        var parts: [String] = []
+
         if let score = status.vitals.recoveryScore {
-            recoveryPart = "WHOOP \(Int(score.rounded()))% \(zoneLabel(status.vitals.recoveryZone))"
-        } else {
-            recoveryPart = "WHOOP —"
+            parts.append("WHOOP \(Int(score.rounded()))% \(zoneLabel(status.vitals.recoveryZone))")
         }
 
-        let sleepPart: String
         if let sleepMin = status.vitals.sleepMin {
-            sleepPart = "\(formatHoursMinutes(sleepMin)) sleep"
-        } else {
-            sleepPart = "— sleep"
+            parts.append("\(formatHoursMinutes(sleepMin)) sleep")
         }
 
-        return "\(recoveryPart) · \(sleepPart) · \(status.tasks.openMitCount) MITs ready"
+        if let target = status.vitals.strainTarget,
+           status.vitals.strainTargetState != "locked" {
+            parts.append("target \(formatStrain(target))")
+        }
+
+        if let need = status.circadian.sleepNeedMin ?? status.vitals.sleepNeedMin {
+            parts.append("Need \(formatHoursMinutes(need))")
+        }
+
+        parts.append("\(status.tasks.openMitCount) MITs ready")
+
+        if let yesterday = status.yesterdayMac {
+            parts.append("yesterday \(formatHoursMinutes(Double(yesterday.deepWorkMin))) deep work")
+            parts.append("yesterday \(yesterday.lateNightScreenMin)m late-night")
+        }
+
+        return parts.joined(separator: " · ")
+    }
+
+    nonisolated public static func formatStrain(_ value: Double) -> String {
+        String(format: "%.1f", value)
     }
 
     nonisolated public static func windDownCopy(sleepNeedMin: Double) -> String {
@@ -312,7 +332,8 @@ public final class CircadianGuard: CircadianGuarding {
         notifications.post(
             title: "MalexOS",
             body: Self.windDownCopy(sleepNeedMin: need),
-            identifier: "malexos.winddown.\(day)"
+            identifier: "malexos.winddown.\(day)",
+            categoryIdentifier: NotificationCategoryID.windDown
         )
         rescheduleWindDownTimer()
     }

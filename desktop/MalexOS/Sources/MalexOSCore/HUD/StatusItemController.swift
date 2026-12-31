@@ -8,6 +8,12 @@ public final class StatusItemController: NSObject, StatusPresenting {
     private let onToggleFocus: () -> Void
     private let onOpenSpotlight: () -> Void
     private let onScreenOCR: (pid_t?) -> Void
+    private let onRegionOCR: (pid_t?) -> Void
+    private let onLockMorningPlan: (Bool) -> Void
+    private let onKeepMit1: () -> Void
+    private let onCloseDay: () -> Void
+    private let onSaveDayCheckin: (Int?, Int?) -> Void
+    private let onHarvestUnlogged: () -> Void
     private let onTogglePause: () -> Void
     private let onToggleHologram: () -> Void
     private let onOpenMain: () -> Void
@@ -44,6 +50,12 @@ public final class StatusItemController: NSObject, StatusPresenting {
         onToggleFocus: @escaping () -> Void = {},
         onOpenSpotlight: @escaping () -> Void = {},
         onScreenOCR: @escaping (pid_t?) -> Void = { _ in },
+        onRegionOCR: @escaping (pid_t?) -> Void = { _ in },
+        onLockMorningPlan: @escaping (Bool) -> Void = { _ in },
+        onKeepMit1: @escaping () -> Void = {},
+        onCloseDay: @escaping () -> Void = {},
+        onSaveDayCheckin: @escaping (Int?, Int?) -> Void = { _, _ in },
+        onHarvestUnlogged: @escaping () -> Void = {},
         onTogglePause: @escaping () -> Void = {},
         onToggleHologram: @escaping () -> Void = {},
         onOpenMain: @escaping () -> Void = {},
@@ -64,6 +76,12 @@ public final class StatusItemController: NSObject, StatusPresenting {
         self.onToggleFocus = onToggleFocus
         self.onOpenSpotlight = onOpenSpotlight
         self.onScreenOCR = onScreenOCR
+        self.onRegionOCR = onRegionOCR
+        self.onLockMorningPlan = onLockMorningPlan
+        self.onKeepMit1 = onKeepMit1
+        self.onCloseDay = onCloseDay
+        self.onSaveDayCheckin = onSaveDayCheckin
+        self.onHarvestUnlogged = onHarvestUnlogged
         self.onTogglePause = onTogglePause
         self.onToggleHologram = onToggleHologram
         self.onOpenMain = onOpenMain
@@ -113,6 +131,8 @@ public final class StatusItemController: NSObject, StatusPresenting {
         model.lastError = nil
         model.trackingPaused = status.desktop.trackingPaused
         model.now = Date()
+        model.isRitualActionInFlight = false
+        model.isHarvestInFlight = false
         pruneCompletedFocusIds(active: status.focus.active)
         refreshTitle()
         maybeFireFocusComplete(now: Date())
@@ -203,7 +223,9 @@ public final class StatusItemController: NSObject, StatusPresenting {
                 todayMac: status.todayMac,
                 circadian: status.circadian,
                 wakeBriefing: status.wakeBriefing,
-                recentRecoveries: status.recentRecoveries
+                recentRecoveries: status.recentRecoveries,
+                rituals: status.rituals,
+                yesterdayMac: status.yesterdayMac
             )
             currentStatus = status
             model.status = status
@@ -231,6 +253,14 @@ public final class StatusItemController: NSObject, StatusPresenting {
     public func clearFeedback() {
         model.feedback = nil
         model.feedbackIsError = false
+    }
+
+    public func setRitualActionInFlight(_ inFlight: Bool) {
+        model.isRitualActionInFlight = inFlight
+    }
+
+    public func setHarvestInFlight(_ inFlight: Bool) {
+        model.isHarvestInFlight = inFlight
     }
 
     private func configureStatusItem() {
@@ -294,6 +324,14 @@ public final class StatusItemController: NSObject, StatusPresenting {
             onToggleFocusPill: { [weak self] in self?.handleToggleFocusPill() },
             onOpenSpotlight: { [weak self] in self?.handleOpenSpotlight() },
             onScreenOCR: { [weak self] in self?.handleScreenOCR() },
+            onRegionOCR: { [weak self] in self?.handleRegionOCR() },
+            onLockMorningPlan: { [weak self] promote in self?.handleLockMorningPlan(promote: promote) },
+            onKeepMit1: { [weak self] in self?.handleKeepMit1() },
+            onCloseDay: { [weak self] in self?.handleCloseDay() },
+            onSaveDayCheckin: { [weak self] day, energy in
+                self?.handleSaveDayCheckin(dayRating: day, energyLevel: energy)
+            },
+            onHarvestUnlogged: { [weak self] in self?.handleHarvestUnlogged() },
             onTogglePause: { [weak self] in self?.handleTogglePause() },
             onToggleHologram: { [weak self] in self?.handleToggleHologram() },
             onOpenMain: { [weak self] in self?.handleOpenMain() },
@@ -414,6 +452,46 @@ public final class StatusItemController: NSObject, StatusPresenting {
         popover.performClose(nil)
         NSApp.hide(nil)
         onScreenOCR(targetPID)
+    }
+
+    private func handleRegionOCR() {
+        let targetPID = priorFrontmostPID
+        popover.performClose(nil)
+        NSApp.hide(nil)
+        onRegionOCR(targetPID)
+    }
+
+    private func handleLockMorningPlan(promote: Bool) {
+        guard !model.isRitualActionInFlight else { return }
+        model.isRitualActionInFlight = true
+        showFeedback(promote ? "Locking plan and promoting drafts…" : "Locking morning plan…")
+        onLockMorningPlan(promote)
+    }
+
+    private func handleKeepMit1() {
+        guard !model.isRitualActionInFlight else { return }
+        model.isRitualActionInFlight = true
+        showFeedback("Keeping MIT 1…")
+        onKeepMit1()
+    }
+
+    private func handleCloseDay() {
+        popover.performClose(nil)
+        onCloseDay()
+    }
+
+    private func handleSaveDayCheckin(dayRating: Int?, energyLevel: Int?) {
+        guard !model.isRitualActionInFlight else { return }
+        model.isRitualActionInFlight = true
+        showFeedback("Saving check-in…")
+        onSaveDayCheckin(dayRating, energyLevel)
+    }
+
+    private func handleHarvestUnlogged() {
+        guard !model.isHarvestInFlight else { return }
+        model.isHarvestInFlight = true
+        showFeedback("Saving unlogged deep work…")
+        onHarvestUnlogged()
     }
 
     private func handleTogglePause() {

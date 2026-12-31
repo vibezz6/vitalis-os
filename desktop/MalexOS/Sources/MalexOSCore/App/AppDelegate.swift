@@ -24,6 +24,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
     private var mainWindow: MainWindowController?
     private var preferencesWindow: PreferencesWindowController?
     private var toast: HUDToastController?
+    private var eveningSheet: EveningShutdownSheetController?
     private var screenLockObserver: ScreenLockObserver?
     private var presentationGuard: PresentationGuard?
     private var focusLock: FocusLockController?
@@ -183,6 +184,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
 
         let spotlight = SpotlightHUDController(
             dispatcher: dispatcher,
+            api: api,
+            onOpenResult: { [weak self] href in
+                self?.mainWindow?.load(path: href)
+            },
             frontmostContextProvider: {
                 await Task.detached(priority: .userInitiated) {
                     BrowserDomainReader.readFrontmostBrowserContext()
@@ -223,10 +228,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
                     self?.mainWindow?.load(path: "/today?view=vault")
                 case .journal:
                     self?.mainWindow?.load(path: "/journal")
+                case .task:
+                    self?.mainWindow?.load(path: "/today")
                 }
             },
             onToast: { [weak self] text in
                 self?.toast?.show(text)
+            },
+            onStatusUpdated: { [weak self] status in
+                self?.applyStatus(status)
+                self?.notifyWebActionCompleted()
             }
         )
         self.ocr = ocr
@@ -247,6 +258,32 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             },
             onScreenOCR: { [weak self] pid in
                 self?.captureOCR(targetAppPID: pid)
+            },
+            onRegionOCR: { [weak self] pid in
+                self?.captureRegionOCR(targetAppPID: pid)
+            },
+            onLockMorningPlan: { [weak self] promote in
+                Task { @MainActor in
+                    await self?.lockMorningPlan(promoteYesterdayDrafts: promote)
+                }
+            },
+            onKeepMit1: { [weak self] in
+                Task { @MainActor in
+                    await self?.keepMit1()
+                }
+            },
+            onCloseDay: { [weak self] in
+                self?.presentEveningShutdown()
+            },
+            onSaveDayCheckin: { [weak self] dayRating, energyLevel in
+                Task { @MainActor in
+                    await self?.saveInlineDayCheckin(dayRating: dayRating, energyLevel: energyLevel)
+                }
+            },
+            onHarvestUnlogged: { [weak self] in
+                Task { @MainActor in
+                    await self?.harvestUnloggedDeepWork()
+                }
             },
             onTogglePause: { [weak self] in
                 self?.toggleTrackingPause()
@@ -346,6 +383,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             },
             onFocus: { [weak self] in
                 self?.handleFocusHotKey()
+            },
+            onRegionOCR: { [weak self] in
+                self?.captureRegionOCR(targetAppPID: nil)
             }
         )
         self.hotKeyCenter = hotKeyCenter
@@ -498,6 +538,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             Task { @MainActor in
                 await self.logBottleFromNotification(half: true)
             }
+        case NotificationActionID.openToday:
+            mainWindow?.load(path: "/today")
+        case NotificationActionID.lockMorningPlan:
+            Task { @MainActor in
+                await self.lockMorningPlan(promoteYesterdayDrafts: true)
+            }
+        case NotificationActionID.keepMit1:
+            Task { @MainActor in
+                await self.keepMit1()
+            }
+        case NotificationActionID.closeDay:
+            presentEveningShutdown()
         default:
             break
         }
@@ -644,10 +696,83 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
     private func captureOCR(targetAppPID: pid_t?) {
         Task { @MainActor [weak self] in
             await ActivityScope.withUserInitiatedActivity(reason: "MalexOS OCR") {
-                self?.ocr?.captureAndOCR(destination: .vault, targetAppPID: targetAppPID)
+                self?.ocr?.captureUsingDefaultDestination(targetAppPID: targetAppPID)
                 try? await Task.sleep(nanoseconds: 12_000_000_000)
             }
         }
+    }
+
+    private func captureRegionOCR(targetAppPID: pid_t?) {
+        Task { @MainActor [weak self] in
+            await ActivityScope.withUserInitiatedActivity(reason: "MalexOS Region OCR") {
+                self?.ocr?.captureRegionOCR(targetAppPID: targetAppPID)
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+            }
+        }
+    }
+
+    private func presentEveningShutdown() {
+        if eveningSheet == nil, let dispatcher {
+            eveningSheet = EveningShutdownSheetController(
+                dispatcher: dispatcher,
+                onToast: { [weak self] text in
+                    self?.toast?.show(text)
+                }
+            )
+        }
+        eveningSheet?.present(status: poller?.latestStatus)
+    }
+
+    private func lockMorningPlan(promoteYesterdayDrafts: Bool) async {
+        defer { statusItem?.setRitualActionInFlight(false) }
+        guard isPaired() else {
+            toast?.show(HUDToastCopy.pairFirst)
+            return
+        }
+        let result = await dispatcher?.saveMorningRitual(promoteYesterdayDrafts: promoteYesterdayDrafts)
+        guard case .success = result else { return }
+        toast?.show(promoteYesterdayDrafts ? "Morning plan locked · drafts promoted" : "Morning plan locked")
+    }
+
+    private func keepMit1() async {
+        defer { statusItem?.setRitualActionInFlight(false) }
+        guard isPaired() else {
+            toast?.show(HUDToastCopy.pairFirst)
+            return
+        }
+        let result = await dispatcher?.trimMitsToSlot1()
+        guard case .success = result else { return }
+        toast?.show("Kept MIT 1")
+    }
+
+    private func saveInlineDayCheckin(dayRating: Int?, energyLevel: Int?) async {
+        defer { statusItem?.setRitualActionInFlight(false) }
+        guard isPaired() else {
+            toast?.show(HUDToastCopy.pairFirst)
+            return
+        }
+        let result = await dispatcher?.saveDayCheckin(dayRating: dayRating, energyLevel: energyLevel)
+        guard case .success = result else { return }
+        if let dayRating {
+            toast?.show("Day \(dayRating)")
+        } else if let energyLevel {
+            toast?.show("Energy \(energyLevel)")
+        }
+    }
+
+    private func harvestUnloggedDeepWork() async {
+        defer { statusItem?.setHarvestInFlight(false) }
+        guard isPaired() else {
+            toast?.show(HUDToastCopy.pairFirst)
+            return
+        }
+        guard let status = poller?.latestStatus else { return }
+        let unlogged = HUDTitleFormatter.unloggedDeepWorkMinutes(status: status)
+        guard unlogged >= 25 else { return }
+        let minutes = QuickActionDispatcher.clampedUntrackedFocusMinutes(unlogged)
+        let result = await dispatcher?.logUntrackedFocus(durationMin: minutes)
+        guard case .success = result else { return }
+        toast?.show("Saved +\(minutes)m Mac deep work")
     }
 
     private func handleMorningWake() {

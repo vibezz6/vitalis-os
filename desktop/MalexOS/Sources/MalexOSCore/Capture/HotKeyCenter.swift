@@ -8,19 +8,28 @@ public final class HotKeyCenter {
     private let onScreenOCR: () -> Void
     private let onBottle: () -> Void
     private let onFocus: () -> Void
+    private let onRegionOCR: () -> Void
 
     private var spotlightHotKey: EventHotKeyRef?
     private var ocrHotKey: EventHotKeyRef?
     private var bottleHotKey: EventHotKeyRef?
     private var focusHotKey: EventHotKeyRef?
+    private var regionOCRHotKey: EventHotKeyRef?
     private var handlerRef: EventHandlerRef?
     private var registered = false
 
-    public init(onSpotlight: @escaping () -> Void = {}, onScreenOCR: @escaping () -> Void = {}, onBottle: @escaping () -> Void = {}, onFocus: @escaping () -> Void = {}) {
+    public init(
+        onSpotlight: @escaping () -> Void = {},
+        onScreenOCR: @escaping () -> Void = {},
+        onBottle: @escaping () -> Void = {},
+        onFocus: @escaping () -> Void = {},
+        onRegionOCR: @escaping () -> Void = {}
+    ) {
         self.onSpotlight = onSpotlight
         self.onScreenOCR = onScreenOCR
         self.onBottle = onBottle
         self.onFocus = onFocus
+        self.onRegionOCR = onRegionOCR
     }
 
     @discardableResult
@@ -94,6 +103,17 @@ public final class HotKeyCenter {
             warnings.append(warning)
         }
 
+        if enablement.isEnabled(.regionOCR),
+           let warning = registerHotKey(
+            id: 5,
+            keyCode: UInt32(kVK_ANSI_R),
+            modifiers: UInt32(cmdKey | shiftKey),
+            label: "⌘⇧R",
+            storage: &regionOCRHotKey
+           ) {
+            warnings.append(warning)
+        }
+
         registered = true
         return warnings
     }
@@ -115,6 +135,10 @@ public final class HotKeyCenter {
             UnregisterEventHotKey(focusHotKey)
             self.focusHotKey = nil
         }
+        if let regionOCRHotKey {
+            UnregisterEventHotKey(regionOCRHotKey)
+            self.regionOCRHotKey = nil
+        }
         if let handlerRef {
             RemoveEventHandler(handlerRef)
             self.handlerRef = nil
@@ -135,6 +159,8 @@ public final class HotKeyCenter {
             onBottle()
         case 4:
             onFocus()
+        case 5:
+            onRegionOCR()
         default:
             break
         }

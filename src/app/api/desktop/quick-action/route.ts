@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
 import { getDesktopOrSessionOwner } from '@/lib/supabase/desktop-auth';
-import { DesktopQuickActionSchema } from '@/lib/desktop/schemas';
+import { DesktopQuickActionSchema, SAVE_DAY_CHECKIN_COLUMNS } from '@/lib/desktop/schemas';
 import { buildDesktopStatusPayload, focusTimeOfDay } from '@/lib/desktop/status';
-import { parseActiveFocus } from '@/lib/analytics/insights';
+import { parseActiveFocus, shiftDayDate } from '@/lib/analytics/insights';
 import { formatDateInTimeZone, isValidTimeZone } from '@/lib/format';
 import {
   removeUntouchedWeeklySpawn,
@@ -71,12 +71,76 @@ async function loadProfileContext(supabase: QuickActionSupabase, userId: string)
     .eq('id', userId)
     .maybeSingle();
   const timezone = isValidTimeZone(profile?.timezone) ? profile.timezone : 'America/New_York';
+  const todayDate = formatDateInTimeZone(new Date(), timezone);
   return {
     timezone,
-    todayDate: formatDateInTimeZone(new Date(), timezone),
+    todayDate,
+    yesterdayDate: shiftDayDate(todayDate, -1),
     bottleSizeMl: profile?.water_bottle_ml || 500,
     activeFocus: parseActiveFocus(profile?.active_focus ?? null),
   };
+}
+
+function normalizeMitDrafts(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const drafts: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const title = item.trim();
+    if (!title) continue;
+    drafts.push(title.slice(0, 160));
+    if (drafts.length >= 3) break;
+  }
+  return drafts;
+}
+
+function nextOpenMitSlot(occupied: Set<number>): 1 | 2 | 3 | null {
+  if (!occupied.has(1)) return 1;
+  if (!occupied.has(2)) return 2;
+  if (!occupied.has(3)) return 3;
+  return null;
+}
+
+type OpenTodayTask = {
+  id: string;
+  title: string;
+  status: string;
+  is_priority: boolean | null;
+  scheduled_date: string | null;
+  priority_slot: number | null;
+};
+
+function summarizeOpenTodayTasks(todayTasks: OpenTodayTask[]) {
+  const openTitles = new Set(
+    todayTasks.map((task) => task.title.trim().toLowerCase()).filter(Boolean),
+  );
+  const openMits = todayTasks.filter((task) => task.is_priority === true);
+  const occupiedSlots = new Set(
+    openMits
+      .map((task) => task.priority_slot)
+      .filter((slot): slot is number => slot != null),
+  );
+  return {
+    openTitles,
+    occupiedSlots,
+    openMitCount: openMits.length,
+  };
+}
+
+const PROMOTE_DRAFT_MAX_ATTEMPTS = 4;
+const SCRATCHPAD_CAS_ATTEMPTS = 3;
+
+function compareMitOrder(
+  a: { priority_slot: number | null; created_at: string },
+  b: { priority_slot: number | null; created_at: string },
+): number {
+  const slotA = a.priority_slot;
+  const slotB = b.priority_slot;
+  if (slotA == null && slotB == null) return a.created_at.localeCompare(b.created_at);
+  if (slotA == null) return 1;
+  if (slotB == null) return -1;
+  if (slotA !== slotB) return slotA - slotB;
+  return a.created_at.localeCompare(b.created_at);
 }
 
 async function persistFocus(
@@ -426,6 +490,264 @@ export async function POST(request: Request) {
         if (error) throw new Error(error.message);
         if (!data) return json({ error: 'Device revoked or unknown.' }, 401);
         result = { device: data };
+        break;
+      }
+      case 'save_ritual': {
+        const nowIso = new Date().toISOString();
+        const rpcArgs: {
+          p_day_date: string;
+          p_ritual_morning_done_at?: string;
+          p_ritual_evening_done_at?: string;
+          p_evening_wins?: string;
+          p_evening_open_loops?: string;
+          p_tomorrow_mit_drafts?: Json;
+        } = { p_day_date: ctx.todayDate };
+
+        if (action.phase === 'morning') {
+          rpcArgs.p_ritual_morning_done_at = nowIso;
+        } else {
+          rpcArgs.p_ritual_evening_done_at = nowIso;
+        }
+        if (action.eveningWins !== undefined) {
+          rpcArgs.p_evening_wins = action.eveningWins ?? '';
+        }
+        if (action.eveningOpenLoops !== undefined) {
+          rpcArgs.p_evening_open_loops = action.eveningOpenLoops ?? '';
+        }
+        if (action.tomorrowMitDrafts !== undefined) {
+          rpcArgs.p_tomorrow_mit_drafts = action.tomorrowMitDrafts
+            .map((draft) => draft.trim())
+            .filter((draft) => draft.length > 0)
+            .slice(0, 3);
+        }
+
+        const { data, error } = await auth.supabase.rpc('save_daily_ritual', rpcArgs);
+        if (error || !data) throw new Error(error?.message || 'Could not save daily ritual');
+
+        const promotedTasks: unknown[] = [];
+        if (action.phase === 'morning' && action.promoteYesterdayDrafts === true) {
+          const [{ data: yesterdayEntry, error: yesterdayError }, { data: todayTasks, error: tasksError }] =
+            await Promise.all([
+              auth.supabase
+                .from('daily_entries')
+                .select('tomorrow_mit_drafts')
+                .eq('user_id', auth.user.id)
+                .eq('day_date', ctx.yesterdayDate)
+                .is('deleted_at', null)
+                .maybeSingle(),
+              auth.supabase
+                .from('tasks')
+                .select('id, title, status, is_priority, scheduled_date, priority_slot')
+                .eq('user_id', auth.user.id)
+                .eq('scheduled_date', ctx.todayDate)
+                .eq('status', 'todo'),
+            ]);
+          if (yesterdayError) throw new Error(yesterdayError.message);
+          if (tasksError) throw new Error(tasksError.message);
+
+          const drafts = normalizeMitDrafts(yesterdayEntry?.tomorrow_mit_drafts);
+          let { openTitles, occupiedSlots, openMitCount } = summarizeOpenTodayTasks(
+            todayTasks ?? [],
+          );
+
+          const refreshOpenTodayTasks = async () => {
+            const { data: refreshed, error: refreshError } = await auth.supabase
+              .from('tasks')
+              .select('id, title, status, is_priority, scheduled_date, priority_slot')
+              .eq('user_id', auth.user.id)
+              .eq('scheduled_date', ctx.todayDate)
+              .eq('status', 'todo');
+            if (refreshError) throw new Error(refreshError.message);
+            ({ openTitles, occupiedSlots, openMitCount } = summarizeOpenTodayTasks(
+              refreshed ?? [],
+            ));
+          };
+
+          for (const draft of drafts) {
+            if (openMitCount >= 3) break;
+            const draftKey = draft.toLowerCase();
+            if (openTitles.has(draftKey)) continue;
+
+            let created: { id: string; priority_slot: number | null } | null = null;
+            for (let attempt = 0; attempt < PROMOTE_DRAFT_MAX_ATTEMPTS; attempt += 1) {
+              const slot = nextOpenMitSlot(occupiedSlots);
+              if (slot == null) break;
+              const { data: inserted, error: insertError } = await auth.supabase
+                .from('tasks')
+                .insert({
+                  user_id: auth.user.id,
+                  title: draft,
+                  is_priority: true,
+                  priority_slot: slot,
+                  scheduled_date: ctx.todayDate,
+                })
+                .select('*')
+                .single();
+              if (!insertError && inserted) {
+                created = inserted;
+                occupiedSlots.add(slot);
+                break;
+              }
+              if (!isUniqueViolation(insertError)) {
+                throw new Error(insertError?.message || 'Could not promote MIT draft');
+              }
+              await refreshOpenTodayTasks();
+              if (openTitles.has(draftKey)) break;
+              if (openMitCount >= 3 || nextOpenMitSlot(occupiedSlots) == null) break;
+            }
+
+            if (!created) {
+              if (openMitCount >= 3) break;
+              continue;
+            }
+            promotedTasks.push(created);
+            openTitles.add(draftKey);
+            openMitCount += 1;
+          }
+        }
+
+        result = { entry: data, promotedTasks };
+        break;
+      }
+      case 'save_day_checkin': {
+        if (
+          action.dayRating === undefined &&
+          action.energyLevel === undefined &&
+          action.mood === undefined
+        ) {
+          return json({ error: 'Provide dayRating, energyLevel, or mood.' }, 400);
+        }
+        const fieldsJson: Record<string, unknown> = {};
+        if (action.dayRating !== undefined) {
+          fieldsJson[SAVE_DAY_CHECKIN_COLUMNS.dayRating] = action.dayRating;
+        }
+        if (action.energyLevel !== undefined) {
+          fieldsJson[SAVE_DAY_CHECKIN_COLUMNS.energyLevel] = action.energyLevel;
+        }
+        if (action.mood !== undefined) {
+          fieldsJson[SAVE_DAY_CHECKIN_COLUMNS.mood] = action.mood;
+        }
+        const { data, error } = await auth.supabase.rpc('save_daily_entry_checked', {
+          p_day_date: ctx.todayDate,
+          p_fields: fieldsJson as Json,
+          p_expected_revision: null as unknown as number,
+        });
+        if (error || !data) throw new Error(error?.message || 'Could not save day check-in');
+        result = { entry: data };
+        break;
+      }
+      case 'append_scratchpad': {
+        let saved: unknown = null;
+        for (let attempt = 0; attempt < SCRATCHPAD_CAS_ATTEMPTS; attempt += 1) {
+          const { data: existing, error: readError } = await auth.supabase
+            .from('scratchpad')
+            .select('body, updated_at')
+            .eq('user_id', auth.user.id)
+            .maybeSingle();
+          if (readError) throw new Error(readError.message);
+
+          const currentBody = existing?.body ?? '';
+          const nextBody = currentBody.trim()
+            ? `${currentBody}\n- ${action.text}`
+            : `- ${action.text}`;
+          if (nextBody.length > 20000) {
+            return json({ error: 'Scratchpad is full (20,000 character limit).' }, 400);
+          }
+
+          const nowIso = new Date().toISOString();
+          if (!existing) {
+            const { data, error } = await auth.supabase
+              .from('scratchpad')
+              .insert({ user_id: auth.user.id, body: nextBody, updated_at: nowIso })
+              .select('*')
+              .maybeSingle();
+            if (error && isUniqueViolation(error)) continue;
+            if (error || !data) throw new Error(error?.message || 'Could not append scratchpad');
+            saved = data;
+            break;
+          }
+
+          const { data, error } = await auth.supabase
+            .from('scratchpad')
+            .update({ body: nextBody, updated_at: nowIso })
+            .eq('user_id', auth.user.id)
+            .eq('updated_at', existing.updated_at)
+            .select('*')
+            .maybeSingle();
+          if (error) throw new Error(error.message);
+          if (!data) continue;
+          saved = data;
+          break;
+        }
+        if (!saved) {
+          return json({ error: 'Scratchpad was updated concurrently. Please retry.' }, 409);
+        }
+        result = { scratchpad: saved };
+        break;
+      }
+      case 'log_untracked_focus': {
+        const nowIso = new Date().toISOString();
+        const { data, error } = await auth.supabase
+          .from('study_sessions')
+          .insert({
+            ...(action.id ? { id: action.id } : {}),
+            user_id: auth.user.id,
+            day_date: ctx.todayDate,
+            subject: action.subject,
+            duration_min: action.durationMin,
+            started_at: new Date(Date.now() - action.durationMin * 60_000).toISOString(),
+            time_of_day: focusTimeOfDay(nowIso, ctx.timezone),
+            kind: 'deep_work',
+            mode: 'stopwatch',
+            notes: action.notes ?? 'Harvested from Mac deep work',
+          })
+          .select('*')
+          .single();
+        if (error && action.id && isUniqueViolation(error)) {
+          const { data: existing } = await auth.supabase
+            .from('study_sessions')
+            .select('*')
+            .eq('id', action.id)
+            .eq('user_id', auth.user.id)
+            .maybeSingle();
+          if (!existing) throw new Error(error.message || 'Could not log untracked focus');
+          result = { session: existing };
+          break;
+        }
+        if (error || !data) throw new Error(error?.message || 'Could not log untracked focus');
+        result = { session: data };
+        break;
+      }
+      case 'trim_mits_to_slot_1': {
+        const { data: openMits, error } = await auth.supabase
+          .from('tasks')
+          .select('id, priority_slot, created_at')
+          .eq('user_id', auth.user.id)
+          .eq('status', 'todo')
+          .eq('is_priority', true)
+          .eq('scheduled_date', ctx.todayDate);
+        if (error) throw new Error(error.message);
+        const ranked = [...(openMits ?? [])].sort(compareMitOrder);
+        const kept = ranked[0] ?? null;
+        const demoted = ranked.slice(1);
+        const demotedIds = demoted.map((task) => task.id);
+        if (demotedIds.length > 0) {
+          const { error: updateError } = await auth.supabase
+            .from('tasks')
+            .update({ is_priority: false, priority_slot: null })
+            .eq('user_id', auth.user.id)
+            .in('id', demotedIds);
+          if (updateError) throw new Error(updateError.message);
+        }
+        if (kept && kept.priority_slot !== 1) {
+          const { error: keepError } = await auth.supabase
+            .from('tasks')
+            .update({ is_priority: true, priority_slot: 1 })
+            .eq('id', kept.id)
+            .eq('user_id', auth.user.id);
+          if (keepError) throw new Error(keepError.message);
+        }
+        result = { keptId: kept?.id ?? null, demotedIds };
         break;
       }
     }

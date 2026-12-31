@@ -279,10 +279,13 @@ describe('proxy desktop allowlist', () => {
       '/api/desktop/quick-action',
       '/api/desktop/sync-whoop',
       '/api/desktop/day-markdown',
+      '/api/desktop/search',
     ]);
 
     expect(isDesktopAuthBypass('/api/desktop/status', 'GET', VALID_BEARER)).toBe(true);
     expect(isDesktopAuthBypass('/api/desktop/telemetry', 'POST', VALID_BEARER)).toBe(true);
+    expect(isDesktopAuthBypass('/api/desktop/search', 'GET', VALID_BEARER)).toBe(true);
+    expect(isDesktopAuthBypass('/api/desktop/search', 'GET', null)).toBe(false);
     expect(isDesktopAuthBypass('/api/desktop/status', 'GET', null)).toBe(false);
     expect(isDesktopAuthBypass('/api/desktop/refresh', 'POST', null)).toBe(true);
     expect(isDesktopAuthBypass('/api/desktop/refresh', 'GET', VALID_BEARER)).toBe(false);

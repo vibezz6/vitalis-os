@@ -819,6 +819,22 @@ export interface DesktopStatusApiPayload {
     score: number | null;
     zone: 'green' | 'amber' | 'red' | 'unknown';
   }>;
+  rituals?: {
+    morningDoneAt: string | null;
+    eveningDoneAt: string | null;
+    eveningWins: string | null;
+    eveningOpenLoops: string | null;
+    tomorrowMitDrafts: string[];
+    dayRating: number | null;
+    energyLevel: number | null;
+    yesterdayTomorrowMitDrafts: string[];
+  };
+  yesterdayMac?: {
+    dayDate: string;
+    deepWorkMin: number;
+    lateNightScreenMin: number;
+    activeMin: number;
+  } | null;
 }
 
 export interface OSPayload {

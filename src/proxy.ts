@@ -11,6 +11,7 @@ export const DESKTOP_BEARER_PATHS = [
   '/api/desktop/quick-action',
   '/api/desktop/sync-whoop',
   '/api/desktop/day-markdown',
+  '/api/desktop/search',
 ] as const;
 
 export function isDesktopAuthBypass(

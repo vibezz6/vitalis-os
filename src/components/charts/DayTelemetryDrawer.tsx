@@ -8,7 +8,9 @@ import {
   computeHrPctOfMax,
   computeTotalSleepNeedMin,
   extractRawZoneMinutes,
+  extractSleepNeedParts,
   type RawHrZoneMinutes,
+  type SleepNeedParts,
 } from '@/lib/analytics/physiology';
 import {
   formatBottlesLabel,
@@ -70,6 +72,7 @@ export interface DayTelemetryWorkout {
 export interface DayTelemetryModel {
   selectedDate: string;
   whoop: DayTelemetryWhoop;
+  sleepNeedParts: SleepNeedParts | null;
   mac: DesktopDayRollup | null;
   hydrationMl: number | null;
   goalMl: number;
@@ -260,6 +263,7 @@ export function buildDayTelemetryModel(data: OSPayload, selectedDate: string): D
   return {
     selectedDate,
     whoop: whoopFromMetric(whoopMetric, data.profile.max_hr, sumDayZones(whoopWorkouts)),
+    sleepNeedParts: extractSleepNeedParts(whoopMetric),
     mac,
     hydrationMl,
     goalMl: data.hydration.goalMl,
@@ -307,6 +311,25 @@ function whoopHasCardio(whoop: DayTelemetryWhoop): boolean {
 
 function dashMinutes(value: number | null): string {
   return value != null ? formatMinutes(value) : '—';
+}
+
+function signedNeedMinutes(value: number): string {
+  const rounded = Math.round(value);
+  if (rounded === 0) return '0m';
+  return `${rounded > 0 ? '+' : '−'}${formatMinutes(Math.abs(rounded))}`;
+}
+
+function sleepNeedPartsCopy(parts: SleepNeedParts): string {
+  const bits = [
+    `Base ${formatMinutes(parts.baselineMin)}`,
+    `Debt ${signedNeedMinutes(parts.debtMin)}`,
+    `Strain ${signedNeedMinutes(parts.strainMin)}`,
+  ];
+  if (Math.round(parts.napMin) !== 0) {
+    bits.push(`Nap ${signedNeedMinutes(parts.napMin)}`);
+  }
+  const line = bits.join(' + ');
+  return parts.metNeedPct != null ? `${line} · Met ${Math.round(parts.metNeedPct)}%` : line;
 }
 
 function dashPercent(value: number | null): string {
@@ -411,6 +434,7 @@ export function DayTelemetryDrawer({
   const { bottleSizeMl, goalBottles } = data.hydration;
   const showWater = model.hydrationMl != null && (model.hydrationMl > 0 || selectedDate === data.todayDate);
   const showSleepVitals = whoopHasSleepVitals(model.whoop);
+  const showSleepNeedParts = model.sleepNeedParts != null;
   const showCardio = whoopHasCardio(model.whoop);
 
   return (
@@ -486,10 +510,15 @@ export function DayTelemetryDrawer({
           <dd className={`${METRIC_SM} text-on-surface-variant`}>{macRowCopy(model.mac)}</dd>
         </div>
 
-        {showSleepVitals ? (
+        {showSleepVitals || showSleepNeedParts ? (
           <div className="flex flex-col gap-1 sm:col-span-2">
             <dt className={LABEL}>Sleep & vitals</dt>
-            <dd className={`${METRIC_SM} text-on-surface-variant`}>{sleepVitalsCopy(model.whoop)}</dd>
+            {showSleepVitals ? (
+              <dd className={`${METRIC_SM} text-on-surface-variant`}>{sleepVitalsCopy(model.whoop)}</dd>
+            ) : null}
+            {model.sleepNeedParts != null ? (
+              <dd className={`${METRIC_SM} text-sleep-indigo`}>{sleepNeedPartsCopy(model.sleepNeedParts)}</dd>
+            ) : null}
           </div>
         ) : null}
 

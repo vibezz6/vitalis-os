@@ -30,6 +30,8 @@ public final class AppConfig: ObservableObject {
         nonisolated public static let hotkeyOCREnabled = "malexos.hotkeyOCREnabled"
         nonisolated public static let hotkeyBottleEnabled = "malexos.hotkeyBottleEnabled"
         nonisolated public static let hotkeyFocusEnabled = "malexos.hotkeyFocusEnabled"
+        nonisolated public static let hotKeyRegionOCR = "malexos.hotKeyRegionOCR"
+        nonisolated public static let ocrDefaultDestination = "malexos.ocrDefaultDestination"
         nonisolated public static let lastFocusNudgeAt = "malexos.lastFocusNudgeAt"
         nonisolated public static let webHibernateDelaySec = "malexos.webHibernateDelaySec"
         nonisolated public static let focusChimeEnabled = "malexos.focusChimeEnabled"
@@ -152,6 +154,14 @@ public final class AppConfig: ObservableObject {
         didSet { defaults.set(hotkeyFocusEnabled, forKey: Keys.hotkeyFocusEnabled) }
     }
 
+    @Published public var hotKeyRegionOCR: Bool {
+        didSet { defaults.set(hotKeyRegionOCR, forKey: Keys.hotKeyRegionOCR) }
+    }
+
+    @Published public var ocrDefaultDestination: OCRDestinationChoice {
+        didSet { defaults.set(ocrDefaultDestination.rawValue, forKey: Keys.ocrDefaultDestination) }
+    }
+
     @Published public var webHibernateDelaySec: Int {
         didSet {
             let resolved = Self.clampWebHibernateDelay(webHibernateDelaySec)
@@ -181,7 +191,8 @@ public final class AppConfig: ObservableObject {
             spotlight: hotkeySpotlightEnabled,
             ocr: hotkeyOCREnabled,
             bottle: hotkeyBottleEnabled,
-            focus: hotkeyFocusEnabled
+            focus: hotkeyFocusEnabled,
+            regionOCR: hotKeyRegionOCR
         )
     }
 
@@ -273,6 +284,12 @@ public final class AppConfig: ObservableObject {
         self.hotkeyFocusEnabled = defaults.object(forKey: Keys.hotkeyFocusEnabled) != nil
             ? defaults.bool(forKey: Keys.hotkeyFocusEnabled)
             : true
+        self.hotKeyRegionOCR = defaults.object(forKey: Keys.hotKeyRegionOCR) != nil
+            ? defaults.bool(forKey: Keys.hotKeyRegionOCR)
+            : true
+        self.ocrDefaultDestination = OCRDestinationChoice(
+            rawValue: defaults.string(forKey: Keys.ocrDefaultDestination) ?? ""
+        ) ?? .ask
         if defaults.object(forKey: Keys.webHibernateDelaySec) != nil {
             self.webHibernateDelaySec = Self.clampWebHibernateDelay(defaults.integer(forKey: Keys.webHibernateDelaySec))
         } else {

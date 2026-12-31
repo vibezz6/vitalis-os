@@ -19,6 +19,8 @@ private final class KeyableSpotlightPanel: NSPanel {
 @MainActor
 public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWindowDelegate {
     private let dispatcher: QuickActionDispatcher
+    private let api: DesktopAPIClienting?
+    private let onOpenResult: (String) -> Void
     private let frontmostContextProvider: () async -> (title: String?, url: String?)
     private let model = SpotlightHUDModel()
 
@@ -27,12 +29,17 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
     private var resignObserver: NSObjectProtocol?
     private var closeWorkItem: DispatchWorkItem?
     private var contextLoadTask: Task<Void, Never>?
+    private var searchTask: Task<Void, Never>?
 
     public init(
         dispatcher: QuickActionDispatcher,
+        api: DesktopAPIClienting? = nil,
+        onOpenResult: @escaping (String) -> Void = { _ in },
         frontmostContextProvider: @escaping () async -> (title: String?, url: String?) = { (nil, nil) }
     ) {
         self.dispatcher = dispatcher
+        self.api = api
+        self.onOpenResult = onOpenResult
         self.frontmostContextProvider = frontmostContextProvider
         super.init()
     }
@@ -83,6 +90,8 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
         closeWorkItem = nil
         contextLoadTask?.cancel()
         contextLoadTask = nil
+        searchTask?.cancel()
+        searchTask = nil
         if let resignObserver {
             NotificationCenter.default.removeObserver(resignObserver)
             self.resignObserver = nil
@@ -119,6 +128,15 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
             onModeChange: { [weak self] mode in self?.changeMode(mode) },
             onToggleHabit: { [weak self] habitId, completed in
                 self?.toggleHabit(habitId: habitId, completed: completed)
+            },
+            onSearchQueryChange: { [weak self] in
+                self?.scheduleSearch()
+            },
+            onMoveSearchSelection: { [weak self] delta in
+                self?.model.moveSearchSelection(delta)
+            },
+            onOpenSearchResult: { [weak self] result in
+                self?.openSearchResult(result)
             }
         )
         let hosting = NSHostingController(rootView: view)
@@ -185,9 +203,68 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
                 loadFrontmostContext()
             }
         }
+        if mode == .search {
+            scheduleSearch()
+        } else {
+            searchTask?.cancel()
+            searchTask = nil
+            model.searchResults = []
+            model.selectedSearchIndex = 0
+            model.isSearching = false
+        }
         if let panel {
             position(panel)
         }
+    }
+
+    private func scheduleSearch() {
+        searchTask?.cancel()
+        let query = model.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard model.mode == .search else { return }
+        guard !query.isEmpty else {
+            model.searchResults = []
+            model.selectedSearchIndex = 0
+            model.isSearching = false
+            if let panel { position(panel) }
+            return
+        }
+        model.isSearching = true
+        searchTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            guard let self, !Task.isCancelled else { return }
+            await self.runSearch(query: query)
+        }
+    }
+
+    private func runSearch(query: String) async {
+        guard model.mode == .search else { return }
+        guard model.text.trimmingCharacters(in: .whitespacesAndNewlines) == query else { return }
+        do {
+            let response: DesktopSearchResponse
+            if let api {
+                response = try await api.search(query: query, limit: 8)
+            } else {
+                response = DesktopSearchResponse(ok: true, query: query, results: [])
+            }
+            guard !Task.isCancelled, model.mode == .search else { return }
+            model.searchResults = response.results
+            model.selectedSearchIndex = 0
+            model.isSearching = false
+            model.feedback = nil
+            if let panel { position(panel) }
+        } catch {
+            guard !Task.isCancelled else { return }
+            model.isSearching = false
+            model.feedbackIsError = true
+            model.feedback = error.localizedDescription
+        }
+    }
+
+    private func openSearchResult(_ result: DesktopSearchResult) {
+        let href = result.href.trimmingCharacters(in: .whitespacesAndNewlines)
+        dismiss()
+        guard !href.isEmpty else { return }
+        onOpenResult(href)
     }
 
     private func submit() {
@@ -195,6 +272,14 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
         model.isSaving = true
         model.feedback = nil
         model.feedbackIsError = false
+
+        if model.mode == .search {
+            model.isSaving = false
+            if let result = model.selectedSearchResult {
+                openSearchResult(result)
+            }
+            return
+        }
 
         Task { [weak self] in
             guard let self else { return }
@@ -219,6 +304,11 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
                     plannedMin: preset.plannedMin,
                     taskId: self.model.selectedTaskId
                 )
+            case .scratch:
+                result = await self.dispatcher.appendScratchpad(text: self.model.text)
+            case .search:
+                self.model.isSaving = false
+                return
             }
 
             switch result {
@@ -235,7 +325,7 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
                     self.dismiss()
                     return
                 }
-                self.model.feedback = "Saved"
+                self.model.feedback = self.model.mode == .scratch ? "Scratch saved" : "Saved"
                 self.model.feedbackIsError = false
                 let work = DispatchWorkItem { [weak self] in
                     self?.dismiss()

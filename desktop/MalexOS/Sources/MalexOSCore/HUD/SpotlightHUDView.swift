@@ -6,6 +6,8 @@ enum SpotlightHUDMode: String, CaseIterable, Identifiable {
     case task
     case link
     case focus
+    case search
+    case scratch
 
     var id: String { rawValue }
 
@@ -15,6 +17,8 @@ enum SpotlightHUDMode: String, CaseIterable, Identifiable {
         case .task: return "Task"
         case .link: return "Link"
         case .focus: return "Focus"
+        case .search: return "Search"
+        case .scratch: return "Scratch"
         }
     }
 }
@@ -69,6 +73,9 @@ final class SpotlightHUDModel: ObservableObject {
     @Published var isSaving: Bool = false
     @Published var contextTitle: String?
     @Published var contextURL: String?
+    @Published var searchResults: [DesktopSearchResult] = []
+    @Published var selectedSearchIndex: Int = 0
+    @Published var isSearching: Bool = false
 
     var uncheckedHabitChips: [DesktopStatus.HabitItem] {
         HUDTitleFormatter.spotlightHabitChips(habits, localHour: localHour, limit: 3)
@@ -92,6 +99,20 @@ final class SpotlightHUDModel: ObservableObject {
         isSaving = false
         contextTitle = title
         contextURL = url
+        searchResults = []
+        selectedSearchIndex = 0
+        isSearching = false
+    }
+
+    var selectedSearchResult: DesktopSearchResult? {
+        guard searchResults.indices.contains(selectedSearchIndex) else { return searchResults.first }
+        return searchResults[selectedSearchIndex]
+    }
+
+    func moveSearchSelection(_ delta: Int) {
+        guard !searchResults.isEmpty else { return }
+        let next = selectedSearchIndex + delta
+        selectedSearchIndex = min(searchResults.count - 1, max(0, next))
     }
 
     func bindMit(_ mit: DesktopStatus.OpenMitItem) {
@@ -118,6 +139,9 @@ struct SpotlightHUDView: View {
     var onCancel: () -> Void
     var onModeChange: (SpotlightHUDMode) -> Void
     var onToggleHabit: (String, Bool) -> Void
+    var onSearchQueryChange: () -> Void
+    var onMoveSearchSelection: (Int) -> Void
+    var onOpenSearchResult: (DesktopSearchResult) -> Void
 
     @FocusState private var focusedField: Field?
 
@@ -179,6 +203,21 @@ struct SpotlightHUDView: View {
                         editor(placeholder: "https://", text: $model.linkURL, field: .linkURL)
                         editor(placeholder: "Notes (optional)", text: $model.linkNotes, field: .linkNotes)
                     }
+                case .search:
+                    VStack(alignment: .leading, spacing: 8) {
+                        editor(
+                            placeholder: "Search MalexOS",
+                            text: $model.text,
+                            field: .primary
+                        )
+                        searchResultsList
+                    }
+                case .scratch:
+                    editor(
+                        placeholder: "Scratch a thought",
+                        text: $model.text,
+                        field: .primary
+                    )
                 case .focus:
                     VStack(alignment: .leading, spacing: 8) {
                         editor(
@@ -221,7 +260,7 @@ struct SpotlightHUDView: View {
                 }
             }
 
-            if !model.uncheckedHabitChips.isEmpty {
+            if model.mode != .search, !model.uncheckedHabitChips.isEmpty {
                 HStack(spacing: 6) {
                     ForEach(model.uncheckedHabitChips) { habit in
                         Button {
@@ -270,7 +309,22 @@ struct SpotlightHUDView: View {
         .onChange(of: model.mode) { _, newMode in
             focusedField = preferredField(for: newMode)
         }
+        .onChange(of: model.text) { _, _ in
+            if model.mode == .search {
+                onSearchQueryChange()
+            }
+        }
         .onExitCommand(perform: onCancel)
+        .onKeyPress(.upArrow) {
+            guard model.mode == .search else { return .ignored }
+            onMoveSearchSelection(-1)
+            return .handled
+        }
+        .onKeyPress(.downArrow) {
+            guard model.mode == .search else { return .ignored }
+            onMoveSearchSelection(1)
+            return .handled
+        }
     }
 
     private var hintText: String {
@@ -279,6 +333,8 @@ struct SpotlightHUDView: View {
         case .task: return "Return saves · Esc closes"
         case .link: return "Return saves link · Esc closes"
         case .focus: return "Return starts focus · Esc closes"
+        case .search: return "↑↓ selects · Return opens · Esc closes"
+        case .scratch: return "Return appends scratchpad · Esc closes"
         }
     }
 
@@ -286,7 +342,60 @@ struct SpotlightHUDView: View {
         switch mode {
         case .link: return .linkTitle
         case .focus: return .focusSubject
-        case .note, .task: return .primary
+        case .note, .task, .search, .scratch: return .primary
+        }
+    }
+
+    @ViewBuilder
+    private var searchResultsList: some View {
+        if model.isSearching && model.searchResults.isEmpty {
+            Text("Searching…")
+                .font(.system(size: 12))
+                .foregroundStyle(muted)
+        } else if model.searchResults.isEmpty, !model.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            Text("No matches")
+                .font(.system(size: 12))
+                .foregroundStyle(muted)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(model.searchResults.enumerated()), id: \.element.id) { index, result in
+                    Button {
+                        onOpenSearchResult(result)
+                    } label: {
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(result.kindBadge)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(muted)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .overlay(
+                                    Capsule().stroke(hairline, lineWidth: 1)
+                                )
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(result.title)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(onSurface)
+                                    .lineLimit(1)
+                                if let subtitle = result.subtitle, !subtitle.isEmpty {
+                                    Text(subtitle)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(muted)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(index == model.selectedSearchIndex ? card : Color.clear)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(index == model.selectedSearchIndex ? outline : Color.clear, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
         }
     }
 
@@ -298,7 +407,7 @@ struct SpotlightHUDView: View {
             Text(mode.title)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(selected ? onSurface : muted)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 6)
                 .background(selected ? card : Color.clear)
                 .overlay(

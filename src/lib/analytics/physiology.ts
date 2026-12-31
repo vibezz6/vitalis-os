@@ -21,6 +21,8 @@ const ILLNESS_PROVISIONAL_BASELINE_DAYS = 7;
 const ILLNESS_READY_BASELINE_DAYS = 14;
 const WEAR_WINDOW_DAYS = 14;
 const WEAR_LOW_THRESHOLD = 12;
+const SLEEP_NEED_PROVISIONAL_NIGHTS = 7;
+const SLEEP_NEED_READY_NIGHTS = 14;
 const MINUTES_PER_DAY = 1440;
 const MS_PER_DAY = 86_400_000;
 
@@ -1005,6 +1007,144 @@ export function computeTotalSleepNeedMin(
     (toNum(metric.sleep_need_strain_min) ?? 0) +
     (toNum(metric.sleep_need_nap_min) ?? 0)
   );
+}
+
+export interface SleepNeedParts {
+  dayDate: string;
+  baselineMin: number;
+  debtMin: number;
+  strainMin: number;
+  napMin: number; // signed (typically <= 0)
+  totalNeedMin: number;
+  actualSleepMin: number | null;
+  metNeedPct: number | null; // 100 * actual / totalNeedMin when both > 0
+}
+
+export interface SleepNeedWindowMeans {
+  sampleNights: number;
+  baselineMin: number | null;
+  debtMin: number | null; // mean nightly running debt (NEVER cumulative sum!)
+  strainMin: number | null;
+  napMin: number | null;
+  totalNeedMin: number | null;
+  avgMetNeedPct: number | null;
+  state: InsightReadiness; // locked <7, provisional 7..13, ready >=14
+}
+
+export interface SleepNeedDecompositionSummary {
+  latest: SleepNeedParts | null;
+  window7d: SleepNeedWindowMeans;
+  window30d: SleepNeedWindowMeans;
+}
+
+function emptySleepNeedWindow(): SleepNeedWindowMeans {
+  return {
+    sampleNights: 0,
+    baselineMin: null,
+    debtMin: null,
+    strainMin: null,
+    napMin: null,
+    totalNeedMin: null,
+    avgMetNeedPct: null,
+    state: 'locked',
+  };
+}
+
+function uniqueMetricsByDay(
+  metrics: WhoopDailyMetric[],
+  todayDate: string,
+): WhoopDailyMetric[] {
+  const byDay = new Map<string, WhoopDailyMetric>();
+  for (const metric of metrics) {
+    if (!metric.day_date || metric.day_date > todayDate) continue;
+    byDay.set(metric.day_date, metric);
+  }
+  return Array.from(byDay.values());
+}
+
+function sleepNeedWindowMeans(
+  parts: SleepNeedParts[],
+  startDate: string,
+  endDate: string,
+): SleepNeedWindowMeans {
+  const nights = parts.filter((part) => part.dayDate >= startDate && part.dayDate <= endDate);
+  const sampleNights = nights.length;
+  if (sampleNights === 0) return emptySleepNeedWindow();
+
+  const metNeedValues = nights
+    .map((part) => part.metNeedPct)
+    .filter((value): value is number => value != null);
+
+  return {
+    sampleNights,
+    baselineMin: mean(nights.map((part) => part.baselineMin)),
+    debtMin: mean(nights.map((part) => part.debtMin)),
+    strainMin: mean(nights.map((part) => part.strainMin)),
+    napMin: mean(nights.map((part) => part.napMin)),
+    totalNeedMin: mean(nights.map((part) => part.totalNeedMin)),
+    avgMetNeedPct: mean(metNeedValues),
+    state: readinessFromCount(
+      sampleNights,
+      SLEEP_NEED_PROVISIONAL_NIGHTS,
+      SLEEP_NEED_READY_NIGHTS,
+    ),
+  };
+}
+
+/** Per-night WHOOP sleep-need terms. Returns null when baseline is missing. */
+export function extractSleepNeedParts(
+  metric: WhoopDailyMetric | null | undefined,
+): SleepNeedParts | null {
+  if (!metric) return null;
+  const baselineMin = toNum(metric.sleep_need_baseline_min);
+  if (baselineMin == null) return null;
+
+  const debtMin = toNum(metric.sleep_debt_min) ?? 0;
+  const strainMin = toNum(metric.sleep_need_strain_min) ?? 0;
+  const napMin = toNum(metric.sleep_need_nap_min) ?? 0;
+  const totalNeedMin = baselineMin + debtMin + strainMin + napMin;
+  const actualSleepMin = toNum(metric.sleep_duration_min);
+  const metNeedPct =
+    actualSleepMin != null && actualSleepMin > 0 && totalNeedMin > 0
+      ? (100 * actualSleepMin) / totalNeedMin
+      : null;
+
+  return {
+    dayDate: metric.day_date,
+    baselineMin,
+    debtMin,
+    strainMin,
+    napMin,
+    totalNeedMin,
+    actualSleepMin,
+    metNeedPct,
+  };
+}
+
+/**
+ * Latest night plus 7d/30d means of signed sleep-need parts.
+ * Debt is the nightly running value, never a cumulative sum across nights.
+ * GROK-01: locked <7, provisional 7–13, ready ≥14.
+ */
+export function computeSleepNeedDecomposition(
+  metrics: WhoopDailyMetric[],
+  todayDate: string,
+): SleepNeedDecompositionSummary {
+  const unique = uniqueMetricsByDay(metrics, todayDate);
+  const parts = unique
+    .map((metric) => extractSleepNeedParts(metric))
+    .filter((part): part is SleepNeedParts => part != null)
+    .sort((a, b) => a.dayDate.localeCompare(b.dayDate));
+
+  const latest = parts.length > 0 ? (parts[parts.length - 1] ?? null) : null;
+  const start7 = shiftDayDate(todayDate, -6);
+  const start30 = shiftDayDate(todayDate, -29);
+
+  return {
+    latest,
+    window7d: sleepNeedWindowMeans(parts, start7, todayDate),
+    window30d: sleepNeedWindowMeans(parts, start30, todayDate),
+  };
 }
 
 /**

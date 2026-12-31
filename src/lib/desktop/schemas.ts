@@ -226,6 +226,44 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
       deviceId: UuidString.optional(),
     })
     .strict(),
+  z
+    .object({
+      action: z.literal('save_ritual'),
+      phase: z.enum(['morning', 'evening']),
+      eveningWins: z.string().trim().max(1000).nullable().optional(),
+      eveningOpenLoops: z.string().trim().max(1000).nullable().optional(),
+      tomorrowMitDrafts: z.array(z.string().trim().max(160)).max(3).optional(),
+      promoteYesterdayDrafts: z.boolean().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('save_day_checkin'),
+      dayRating: z.number().int().min(1).max(5).nullable().optional(),
+      energyLevel: z.number().int().min(1).max(5).nullable().optional(),
+      mood: z.string().trim().max(60).nullable().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('append_scratchpad'),
+      text: z.string().trim().min(1).max(2000),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('log_untracked_focus'),
+      id: OptionalUuid,
+      durationMin: z.number().int().min(5).max(720),
+      subject: z.string().trim().min(1).max(80).optional().default('Mac deep work'),
+      notes: z.string().trim().max(500).nullable().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('trim_mits_to_slot_1'),
+    })
+    .strict(),
 ]).superRefine((value, ctx) => {
   if (value.action !== 'toggle_habit') return;
   if (value.habitId || value.habit_id) return;
@@ -235,6 +273,13 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
     path: ['habitId'],
   });
 });
+
+/** daily_entries columns written by save_day_checkin. */
+export const SAVE_DAY_CHECKIN_COLUMNS = {
+  dayRating: 'day_rating',
+  energyLevel: 'energy_level',
+  mood: 'mood',
+} as const;
 
 export const DesktopPairSchema = z
   .object({

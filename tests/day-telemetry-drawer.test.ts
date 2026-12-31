@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { buildDayTelemetryModel } from '@/components/charts/DayTelemetryDrawer';
-import { computeHrPctOfMax, computeTotalSleepNeedMin } from '@/lib/analytics/physiology';
+import {
+  computeHrPctOfMax,
+  computeTotalSleepNeedMin,
+  extractSleepNeedParts,
+} from '@/lib/analytics/physiology';
 import type { DaySummary } from '@/types/os';
 import {
   FIXTURE_TODAY,
@@ -35,6 +39,7 @@ describe('buildDayTelemetryModel WHOOP night', () => {
   it('returns calm nulls for the expanded WHOOP night when the day is missing', () => {
     const model = buildDayTelemetryModel(makeOsPayload(), '2026-12-18');
     expect(model.whoop.sleepNeedMin).toBeNull();
+    expect(model.sleepNeedParts).toBeNull();
     expect(model.whoop.sleepDebtMin).toBeNull();
     expect(model.whoop.spo2).toBeNull();
     expect(model.whoop.skinTemp).toBeNull();
@@ -88,6 +93,48 @@ describe('buildDayTelemetryModel WHOOP night', () => {
     expect(model.whoop.maxHr).toBe(168);
     expect(model.whoop.maxHrPct).toBe(computeHrPctOfMax(168, 190));
     expect(model.whoop.maxHrPct).toBe(88);
+  });
+
+  it('exposes signed sleepNeedParts and metNeedPct, and null when baseline is missing', () => {
+    const metric = makeWhoopDay({
+      day_date: FIXTURE_TODAY,
+      sleep_need_baseline_min: 460,
+      sleep_debt_min: 24,
+      sleep_need_strain_min: 18,
+      sleep_need_nap_min: -18,
+      sleep_duration_min: 450,
+    });
+    const model = buildDayTelemetryModel(
+      makeOsPayload({ allHistoryMetrics: [metric] }),
+      FIXTURE_TODAY,
+    );
+
+    expect(model.sleepNeedParts).toEqual(extractSleepNeedParts(metric));
+    expect(model.sleepNeedParts).toEqual({
+      dayDate: FIXTURE_TODAY,
+      baselineMin: 460,
+      debtMin: 24,
+      strainMin: 18,
+      napMin: -18,
+      totalNeedMin: 484,
+      actualSleepMin: 450,
+      metNeedPct: (100 * 450) / 484,
+    });
+    expect(model.sleepNeedParts?.metNeedPct).toBeCloseTo((100 * 450) / 484, 8);
+
+    const missingBaseline = makeWhoopDay({
+      day_date: FIXTURE_TODAY,
+      sleep_need_baseline_min: null,
+      sleep_debt_min: 24,
+      sleep_need_strain_min: 18,
+      sleep_need_nap_min: -18,
+      sleep_duration_min: 450,
+    });
+    const missingModel = buildDayTelemetryModel(
+      makeOsPayload({ allHistoryMetrics: [missingBaseline] }),
+      FIXTURE_TODAY,
+    );
+    expect(missingModel.sleepNeedParts).toBeNull();
   });
 
   it('keeps Z0 separate and drops workouts recorded below 90%', () => {

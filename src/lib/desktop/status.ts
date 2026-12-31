@@ -165,6 +165,19 @@ function habitTimeOfDay(value: string | null | undefined): HabitTimeOfDay {
   return 'anytime';
 }
 
+function normalizeMitDrafts(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const drafts: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const title = item.trim();
+    if (!title) continue;
+    drafts.push(title);
+    if (drafts.length >= 3) break;
+  }
+  return drafts;
+}
+
 /** Project a local clock minute onto tonight, rolling 00:00–05:59 onto the next calendar day. */
 function projectUpcomingClockAt(
   minutes: number,
@@ -255,6 +268,7 @@ export async function buildDesktopStatusPayload(
     blocksRes,
     todayMetricRes,
     studySessionsRes,
+    dailyEntriesRes,
   ] = await Promise.all([
     supabase
       .from('whoop_connections')
@@ -315,9 +329,17 @@ export async function buildDesktopStatusPayload(
       .maybeSingle(),
     supabase
       .from('study_sessions')
-      .select('duration_min')
+      .select('duration_min, kind')
       .eq('user_id', userId)
       .eq('day_date', todayDate),
+    supabase
+      .from('daily_entries')
+      .select(
+        'day_date, ritual_morning_done_at, ritual_evening_done_at, evening_wins, evening_open_loops, tomorrow_mit_drafts, day_rating, energy_level',
+      )
+      .eq('user_id', userId)
+      .in('day_date', [yesterdayDate, todayDate])
+      .is('deleted_at', null),
   ]);
 
   const queryError =
@@ -330,7 +352,8 @@ export async function buildDesktopStatusPayload(
     devicesRes.error ||
     blocksRes.error ||
     todayMetricRes.error ||
-    studySessionsRes.error;
+    studySessionsRes.error ||
+    dailyEntriesRes.error;
   if (queryError) {
     throw new Error(queryError.message);
   }
@@ -412,6 +435,30 @@ export async function buildDesktopStatusPayload(
   const rollups = rollupDesktopDays(blocks, metrics, timezone);
   const todayMac: DesktopDayRollup | null =
     rollups.find((day) => day.dayDate === todayDate) ?? null;
+  const yesterdayRollup = rollups.find((day) => day.dayDate === yesterdayDate) ?? null;
+  const yesterdayMac: DesktopStatusApiPayload['yesterdayMac'] =
+    yesterdayRollup && yesterdayRollup.blockCount > 0
+      ? {
+          dayDate: yesterdayDate,
+          deepWorkMin: yesterdayRollup.deepWorkMin,
+          lateNightScreenMin: yesterdayRollup.lateNightScreenMin,
+          activeMin: yesterdayRollup.activeMin,
+        }
+      : null;
+
+  const dailyEntries = dailyEntriesRes.data ?? [];
+  const todayEntry = dailyEntries.find((entry) => entry.day_date === todayDate) ?? null;
+  const yesterdayEntry = dailyEntries.find((entry) => entry.day_date === yesterdayDate) ?? null;
+  const rituals: NonNullable<DesktopStatusApiPayload['rituals']> = {
+    morningDoneAt: todayEntry?.ritual_morning_done_at ?? null,
+    eveningDoneAt: todayEntry?.ritual_evening_done_at ?? null,
+    eveningWins: todayEntry?.evening_wins ?? null,
+    eveningOpenLoops: todayEntry?.evening_open_loops ?? null,
+    tomorrowMitDrafts: normalizeMitDrafts(todayEntry?.tomorrow_mit_drafts),
+    dayRating: todayEntry?.day_rating ?? null,
+    energyLevel: todayEntry?.energy_level ?? null,
+    yesterdayTomorrowMitDrafts: normalizeMitDrafts(yesterdayEntry?.tomorrow_mit_drafts),
+  };
 
   const localHour = getHourInTimeZone(now, timezone);
   const isLateNight = localHour >= 22 || localHour < 5;
@@ -450,6 +497,7 @@ export async function buildDesktopStatusPayload(
       : toNum(primary?.strain);
   const strainBudget = computeStrainBudget(metrics, currentVitals, todayDate);
   const loggedMinToday = (studySessionsRes.data ?? []).reduce((sum, row) => {
+    if ((row.kind ?? 'study') !== 'deep_work') return sum;
     const duration = toNum(row.duration_min);
     return duration != null && duration > 0 ? sum + duration : sum;
   }, 0);
@@ -568,6 +616,8 @@ export async function buildDesktopStatusPayload(
       firstMorningSyncNeeded,
     },
     recentRecoveries: buildRecentRecoveries(metrics, todayDate),
+    rituals,
+    yesterdayMac,
   };
 }
 

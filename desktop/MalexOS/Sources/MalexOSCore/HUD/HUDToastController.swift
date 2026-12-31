@@ -24,6 +24,8 @@ public enum HUDToastCopy {
             return "Saved OCR snap to Vault"
         case .journal:
             return "Saved OCR snap to Journal"
+        case .task:
+            return "Saved OCR snap to Tasks"
         }
     }
 

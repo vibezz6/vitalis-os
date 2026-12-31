@@ -10,18 +10,33 @@ public final class ScreenOCRService: ScreenOCRControlling {
     private let permissions: PermissionChecking
     private let onSaved: (OCRDestination, String) -> Void
     private let onToast: (String) -> Void
+    private let onStatusUpdated: ((DesktopStatus) -> Void)?
+    private let destinationPicker: OCRDestinationPickerController
+    private let regionSelector: ScreenRegionSelector
     private var inFlight = false
 
     public init(
         api: DesktopAPIClienting,
         permissions: PermissionChecking,
         onSaved: @escaping (OCRDestination, String) -> Void = { _, _ in },
-        onToast: @escaping (String) -> Void = { _ in }
+        onToast: @escaping (String) -> Void = { _ in },
+        onStatusUpdated: ((DesktopStatus) -> Void)? = nil
     ) {
         self.api = api
         self.permissions = permissions
         self.onSaved = onSaved
         self.onToast = onToast
+        self.onStatusUpdated = onStatusUpdated
+        self.destinationPicker = OCRDestinationPickerController()
+        self.regionSelector = ScreenRegionSelector()
+    }
+
+    nonisolated public static func cappedSourceApp(_ sourceApp: String) -> String {
+        String(sourceApp.prefix(64))
+    }
+
+    nonisolated public static func roundedPixelDimension(points: CGFloat, scale: CGFloat) -> Int {
+        max(1, Int((points * scale).rounded()))
     }
 
     public func captureAndOCR(destination: OCRDestination) {
@@ -29,15 +44,35 @@ public final class ScreenOCRService: ScreenOCRControlling {
     }
 
     public func captureAndOCR(destination: OCRDestination, targetAppPID: pid_t?) {
+        startCapture(forcedDestination: destination, region: false, targetAppPID: targetAppPID)
+    }
+
+    public func captureUsingDefaultDestination(targetAppPID: pid_t?) {
+        startCapture(forcedDestination: nil, region: false, targetAppPID: targetAppPID)
+    }
+
+    public func captureRegionOCR(targetAppPID: pid_t?) {
+        startCapture(forcedDestination: nil, region: true, targetAppPID: targetAppPID)
+    }
+
+    private func startCapture(forcedDestination: OCRDestination?, region: Bool, targetAppPID: pid_t?) {
         guard !inFlight else { return }
         inFlight = true
         Task { @MainActor in
             defer { self.inFlight = false }
-            await self.performCapture(destination: destination, targetAppPID: targetAppPID)
+            await self.performCapture(
+                forcedDestination: forcedDestination,
+                region: region,
+                targetAppPID: targetAppPID
+            )
         }
     }
 
-    private func performCapture(destination: OCRDestination, targetAppPID: pid_t?) async {
+    private func performCapture(
+        forcedDestination: OCRDestination?,
+        region: Bool,
+        targetAppPID: pid_t?
+    ) async {
         if !CGPreflightScreenCaptureAccess() {
             permissions.openOnboarding()
             NotificationCenterClient.shared.post(
@@ -48,21 +83,16 @@ public final class ScreenOCRService: ScreenOCRControlling {
         }
 
         let resolved = resolveCaptureTarget(targetAppPID: targetAppPID)
-        let sourceApp = resolved.sourceApp
+        let sourceApp = Self.cappedSourceApp(resolved.sourceApp)
 
-        var image = await captureWindowImage(targetAppPID: resolved.pid)
-        guard let captured = image else {
-            NotificationCenterClient.shared.post(
-                title: "MalexOS",
-                body: "Could not capture the frontmost window."
-            )
+        guard let rawText = await captureAndRecognize(
+            region: region,
+            targetAppPID: resolved.pid
+        ) else {
             return
         }
 
-        let recognized = await recognizeText(in: captured)
-        image = nil
-
-        guard let rawText = recognized, let sanitized = OCRTextSanitizer.sanitize(rawText) else {
+        guard let sanitized = OCRTextSanitizer.sanitize(rawText) else {
             NotificationCenterClient.shared.post(
                 title: "MalexOS",
                 body: "No readable text found on screen."
@@ -70,54 +100,166 @@ public final class ScreenOCRService: ScreenOCRControlling {
             return
         }
 
+        let destination: OCRDestination
+        if let forcedDestination {
+            destination = forcedDestination
+        } else if let preset = AppConfig.shared.ocrDefaultDestination.resolvedDestination {
+            destination = preset
+        } else if let picked = await destinationPicker.pick(preview: previewLines(from: sanitized)) {
+            destination = picked
+        } else {
+            return
+        }
+
         do {
-            let savedText: String
-            switch destination {
-            case .vault:
-                guard let notes = OCRTextSanitizer.vaultNotes(from: sanitized) else { return }
-                let title = OCRTextSanitizer.title(from: sanitized, sourceApp: sourceApp)
-                let response = try await api.postQuickAction(
-                    QuickActionRequest(
-                        action: "vault_ocr",
-                        title: title,
-                        notes: notes,
-                        source_app: sourceApp
-                    )
-                )
-                if !response.ok {
-                    throw DesktopAPIError.badRequest(response.error ?? "Vault OCR save failed.")
-                }
-                savedText = notes
-                NotificationCenterClient.shared.post(
-                    title: "MalexOS",
-                    body: "Saved OCR snap from \(sourceApp) to Vault"
-                )
-                onToast(HUDToastCopy.ocrSaved(destination: .vault))
-            case .journal:
-                guard let bullet = OCRTextSanitizer.journalBullet(from: sanitized) else { return }
-                let response = try await api.postQuickAction(
-                    QuickActionRequest(
-                        action: "journal_ocr",
-                        text: bullet,
-                        source_app: sourceApp
-                    )
-                )
-                if !response.ok {
-                    throw DesktopAPIError.badRequest(response.error ?? "Journal OCR save failed.")
-                }
-                savedText = bullet
-                NotificationCenterClient.shared.post(
-                    title: "MalexOS",
-                    body: "Saved OCR snap from \(sourceApp) to Journal"
-                )
-                onToast(HUDToastCopy.ocrSaved(destination: .journal))
-            }
+            let savedText = try await saveOCR(sanitized: sanitized, sourceApp: sourceApp, destination: destination)
             onSaved(destination, savedText)
         } catch {
             NotificationCenterClient.shared.post(
                 title: "MalexOS",
                 body: error.localizedDescription
             )
+        }
+    }
+
+    private func saveOCR(sanitized: String, sourceApp: String, destination: OCRDestination) async throws -> String {
+        switch destination {
+        case .vault:
+            guard let notes = OCRTextSanitizer.vaultNotes(from: sanitized) else {
+                throw DesktopAPIError.badRequest("No readable text found on screen.")
+            }
+            let title = OCRTextSanitizer.title(from: sanitized, sourceApp: sourceApp)
+            let response = try await api.postQuickAction(
+                QuickActionRequest(
+                    action: "vault_ocr",
+                    title: title,
+                    notes: notes,
+                    source_app: Self.cappedSourceApp(sourceApp)
+                )
+            )
+            if let status = response.status {
+                onStatusUpdated?(status)
+            }
+            if !response.ok {
+                throw DesktopAPIError.badRequest(response.error ?? "Vault OCR save failed.")
+            }
+            NotificationCenterClient.shared.post(
+                title: "MalexOS",
+                body: "Saved OCR snap from \(sourceApp) to Vault"
+            )
+            onToast(HUDToastCopy.ocrSaved(destination: .vault))
+            return notes
+        case .journal:
+            guard let bullet = OCRTextSanitizer.journalBullet(from: sanitized) else {
+                throw DesktopAPIError.badRequest("No readable text found on screen.")
+            }
+            let response = try await api.postQuickAction(
+                QuickActionRequest(
+                    action: "journal_ocr",
+                    text: bullet,
+                    source_app: Self.cappedSourceApp(sourceApp)
+                )
+            )
+            if let status = response.status {
+                onStatusUpdated?(status)
+            }
+            if !response.ok {
+                throw DesktopAPIError.badRequest(response.error ?? "Journal OCR save failed.")
+            }
+            NotificationCenterClient.shared.post(
+                title: "MalexOS",
+                body: "Saved OCR snap from \(sourceApp) to Journal"
+            )
+            onToast(HUDToastCopy.ocrSaved(destination: .journal))
+            return bullet
+        case .task:
+            let title = OCRTextSanitizer.title(from: sanitized, sourceApp: sourceApp)
+            let response = try await api.postQuickAction(
+                QuickActionRequest(
+                    action: "capture_task",
+                    title: title
+                )
+            )
+            if let status = response.status {
+                onStatusUpdated?(status)
+            }
+            if !response.ok {
+                throw DesktopAPIError.badRequest(response.error ?? "Task OCR save failed.")
+            }
+            NotificationCenterClient.shared.post(
+                title: "MalexOS",
+                body: "Saved OCR snap from \(sourceApp) to Tasks"
+            )
+            onToast(HUDToastCopy.ocrSaved(destination: .task))
+            return title
+        }
+    }
+
+    private func previewLines(from sanitized: String) -> String {
+        sanitized
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .prefix(2)
+            .joined(separator: "\n")
+    }
+
+    /// Captures pixels and runs Vision OCR. The `CGImage` is local to this helper and is released
+    /// as soon as recognition finishes, before the destination picker or network save.
+    private func captureAndRecognize(region: Bool, targetAppPID: pid_t?) async -> String? {
+        let image: CGImage?
+        if region {
+            guard let selection = await regionSelector.selectRegion() else { return nil }
+            image = await captureRegionImage(selection)
+        } else {
+            image = await captureWindowImage(targetAppPID: targetAppPID)
+        }
+
+        guard let captured = image else {
+            NotificationCenterClient.shared.post(
+                title: "MalexOS",
+                body: region ? "Could not capture the selected region." : "Could not capture the frontmost window."
+            )
+            return nil
+        }
+
+        return await recognizeCapturedImage(captured)
+    }
+
+    /// Runs Vision, then drops the `CGImage` before returning so picker/save never retain pixels.
+    private func recognizeCapturedImage(_ captured: CGImage) async -> String? {
+        let recognized = await recognizeText(in: captured)
+        guard let recognized else {
+            NotificationCenterClient.shared.post(
+                title: "MalexOS",
+                body: "No readable text found on screen."
+            )
+            return nil
+        }
+        return recognized
+    }
+
+    /// Captures a dragged region from the selected display. Never substitutes another display.
+    private func captureRegionImage(_ selection: ScreenRegionSelection) async -> CGImage? {
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            guard let display = content.displays.first(where: { $0.displayID == selection.displayID }) else {
+                return nil
+            }
+
+            let malexWindows = content.windows.filter { isMalexOSWindow($0) }
+            let filter = SCContentFilter(display: display, excludingWindows: malexWindows)
+            let configuration = SCStreamConfiguration()
+            let sourceRect = selection.sourceRect
+            configuration.sourceRect = sourceRect
+            let scale = NSScreen.screens.first(where: {
+                ScreenRegionSelector.displayID(for: $0) == selection.displayID
+            })?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+            configuration.width = Self.roundedPixelDimension(points: sourceRect.width, scale: scale)
+            configuration.height = Self.roundedPixelDimension(points: sourceRect.height, scale: scale)
+            configuration.showsCursor = false
+            configuration.captureResolution = .best
+            return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+        } catch {
+            return nil
         }
     }
 

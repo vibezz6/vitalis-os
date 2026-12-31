@@ -303,6 +303,16 @@ public struct PreferencesView: View {
                 .toggleStyle(.switch)
                 .disabled(!config.hotkeysEnabled)
 
+                Toggle("⌘⇧R · Region OCR", isOn: Binding(
+                    get: { config.hotKeyRegionOCR },
+                    set: { newValue in
+                        config.hotKeyRegionOCR = newValue
+                        refreshHotKeyWarnings()
+                    }
+                ))
+                .toggleStyle(.switch)
+                .disabled(!config.hotkeysEnabled)
+
                 Toggle("⌘⇧B · +1 Bottle", isOn: Binding(
                     get: { config.hotkeyBottleEnabled },
                     set: { newValue in
@@ -332,6 +342,19 @@ public struct PreferencesView: View {
                         }
                     }
                 }
+            }
+
+            section("OCR Destination") {
+                Picker("OCR Default Destination", selection: $config.ocrDefaultDestination) {
+                    ForEach(OCRDestinationChoice.allCases, id: \.self) { choice in
+                        Text(choice.title).tag(choice)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                Text("Ask every time shows Vault, Journal, or Task after on-device OCR. Pixels never leave this Mac.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(ObsidianTokens.mutedText)
             }
         }
     }

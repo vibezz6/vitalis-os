@@ -25,9 +25,13 @@ import {
 import {
   computeBedtimeGuidance,
   computeHrvTrendBand,
+  computeSleepNeedDecomposition,
   computeStrainAcwr,
   type HrvTrendBandLabel,
   type HrvTrendBandSummary,
+  type SleepNeedDecompositionSummary,
+  type SleepNeedParts,
+  type SleepNeedWindowMeans,
   type StrainAcwrBand,
   type StrainAcwrSummary,
 } from '@/lib/analytics/physiology';
@@ -1363,6 +1367,111 @@ function isNight(m: WhoopDailyMetric | null): m is WhoopDailyMetric {
   return m != null && ((num(m.sleep_duration_min) ?? 0) > 0 || sleepStages(m).asleep > 0);
 }
 
+function signedNeedMinutes(value: number): string {
+  const rounded = Math.round(value);
+  if (rounded === 0) return '0m';
+  return `${rounded > 0 ? '+' : '−'}${formatMinutes(Math.abs(rounded))}`;
+}
+
+function sleepNeedLatestCopy(parts: SleepNeedParts): string {
+  const nap = Math.round(parts.napMin) !== 0 ? ` + Nap ${signedNeedMinutes(parts.napMin)}` : '';
+  const met = parts.metNeedPct != null ? ` · Met ${Math.round(parts.metNeedPct)}%` : '';
+  return `Need breakdown · Base ${formatMinutes(parts.baselineMin)} + Debt ${signedNeedMinutes(parts.debtMin)} + Strain ${signedNeedMinutes(parts.strainMin)}${nap} = ${formatMinutes(parts.totalNeedMin)}${met}`;
+}
+
+function sleepNeedWindowCopy(window: SleepNeedWindowMeans, label: '7d' | '30d'): string {
+  const debt = window.debtMin != null ? `${signedNeedMinutes(window.debtMin)} nightly` : '—';
+  const nap =
+    window.napMin != null && Math.round(window.napMin) !== 0
+      ? ` · Nap ${signedNeedMinutes(window.napMin)}`
+      : '';
+  const met = window.avgMetNeedPct != null ? `${Math.round(window.avgMetNeedPct)}%` : '—';
+  const early = window.state === 'provisional' ? ' · early' : '';
+  return `${label} avg · Base ${window.baselineMin != null ? formatMinutes(window.baselineMin) : '—'} · Debt ${debt} · Strain ${
+    window.strainMin != null ? signedNeedMinutes(window.strainMin) : '—'
+  }${nap} · Met ${met}${early}`;
+}
+
+function pickSleepNeedWindow(
+  summary: SleepNeedDecompositionSummary,
+): { label: '7d' | '30d'; window: SleepNeedWindowMeans } | null {
+  if (summary.window30d.state === 'ready') {
+    return { label: '30d', window: summary.window30d };
+  }
+  if (summary.window7d.state !== 'locked') {
+    return { label: '7d', window: summary.window7d };
+  }
+  if (summary.window30d.state !== 'locked') {
+    return { label: '30d', window: summary.window30d };
+  }
+  return null;
+}
+
+function SleepNeedStrip({ summary }: { summary: SleepNeedDecompositionSummary }) {
+  const latest = summary.latest;
+  const windowPick = pickSleepNeedWindow(summary);
+  if (latest == null && windowPick == null) return null;
+
+  const segments =
+    latest == null
+      ? []
+      : (
+          [
+            { key: 'baseline', label: 'Base', minutes: Math.max(0, latest.baselineMin), className: 'bg-sleep-indigo' },
+            { key: 'strain', label: 'Strain', minutes: Math.max(0, latest.strainMin), className: 'bg-sleep-indigo/65' },
+            { key: 'debt', label: 'Debt', minutes: Math.max(0, latest.debtMin), className: 'bg-sleep-indigo/40' },
+          ] as const
+        ).filter((segment) => segment.minutes > 0);
+
+  return (
+    <div className="flex flex-col gap-2">
+      {latest != null ? (
+        <>
+          <p className={`${METRIC_SM} text-sleep-indigo`}>{sleepNeedLatestCopy(latest)}</p>
+          {segments.length > 0 ? (
+            <>
+              <div
+                role="img"
+                aria-label={`Sleep need parts: ${segments
+                  .map((segment) => `${segment.label} ${formatMinutes(segment.minutes)}`)
+                  .join(', ')}`}
+                className="flex h-2 w-full gap-0.5 overflow-hidden rounded-lg bg-surface"
+              >
+                {segments.map((segment) => (
+                  <span
+                    key={segment.key}
+                    className={`h-full ${segment.className}`}
+                    style={{ flexGrow: segment.minutes, flexBasis: 0 }}
+                  />
+                ))}
+              </div>
+              <ul className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] leading-4 text-on-surface-muted tabular-nums">
+                {segments.map((segment) => (
+                  <li key={segment.key} className="inline-flex items-center gap-1.5">
+                    <Swatch className={segment.className} />
+                    {segment.label}{' '}
+                    {segment.key === 'baseline'
+                      ? formatMinutes(segment.minutes)
+                      : signedNeedMinutes(segment.minutes)}
+                  </li>
+                ))}
+                {Math.round(latest.napMin) !== 0 ? (
+                  <li className="text-sleep-indigo">Nap {signedNeedMinutes(latest.napMin)}</li>
+                ) : null}
+              </ul>
+            </>
+          ) : null}
+        </>
+      ) : null}
+      {windowPick != null ? (
+        <p className={`${METRIC_SM} text-on-surface-muted`}>
+          {sleepNeedWindowCopy(windowPick.window, windowPick.label)}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function SleepCard({
   days,
   selection,
@@ -1388,6 +1497,10 @@ function SleepCard({
   const bedtime = useMemo(
     () => computeBedtimeGuidance(metrics, primary, todayDate),
     [metrics, primary, todayDate],
+  );
+  const sleepNeed = useMemo(
+    () => computeSleepNeedDecomposition(metrics, todayDate),
+    [metrics, todayDate],
   );
   const bedtimeClock =
     bedtime.state !== 'locked' && bedtime.bedMin != null && bedtime.windDownMin != null
@@ -1470,6 +1583,8 @@ function SleepCard({
           ) : null}
         </div>
       ) : null}
+
+      <SleepNeedStrip summary={sleepNeed} />
 
       {nights.length >= 1 && nights.length <= 3 ? (
         <SleepBreakdown nights={nights} selection={selection} timezone={timezone} />

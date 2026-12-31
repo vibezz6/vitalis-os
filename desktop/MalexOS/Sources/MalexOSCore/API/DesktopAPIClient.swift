@@ -124,6 +124,19 @@ public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
         )
     }
 
+    public func search(query: String, limit: Int) async throws -> DesktopSearchResponse {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clamped = min(20, max(1, limit))
+        return try await send(
+            method: "GET",
+            path: "/api/desktop/search",
+            queryItems: [
+                URLQueryItem(name: "q", value: trimmed),
+                URLQueryItem(name: "limit", value: String(clamped))
+            ]
+        )
+    }
+
     private func send<Response: Decodable>(
         method: String,
         path: String,

@@ -181,6 +181,90 @@ public final class QuickActionDispatcher {
         ))
     }
 
+    public func saveMorningRitual(promoteYesterdayDrafts: Bool) async -> Result<DesktopStatus?, Error> {
+        await post(QuickActionRequest(
+            action: "save_ritual",
+            phase: "morning",
+            promoteYesterdayDrafts: promoteYesterdayDrafts
+        ))
+    }
+
+    public func saveEveningRitual(
+        eveningWins: String?,
+        eveningOpenLoops: String?,
+        tomorrowMitDrafts: [String]?
+    ) async -> Result<DesktopStatus?, Error> {
+        let wins = eveningWins?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let loops = eveningOpenLoops?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let drafts = (tomorrowMitDrafts ?? [])
+            .map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(160)) }
+            .filter { !$0.isEmpty }
+        return await post(QuickActionRequest(
+            action: "save_ritual",
+            phase: "evening",
+            eveningWins: (wins?.isEmpty == false) ? String(wins!.prefix(1000)) : nil,
+            eveningOpenLoops: (loops?.isEmpty == false) ? String(loops!.prefix(1000)) : nil,
+            tomorrowMitDrafts: drafts.isEmpty ? nil : Array(drafts.prefix(3))
+        ))
+    }
+
+    public func saveDayCheckin(
+        dayRating: Int?,
+        energyLevel: Int?,
+        mood: String? = nil
+    ) async -> Result<DesktopStatus?, Error> {
+        let rating = dayRating.map { min(5, max(1, $0)) }
+        let energy = energyLevel.map { min(5, max(1, $0)) }
+        let trimmedMood = mood?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard rating != nil || energy != nil || (trimmedMood?.isEmpty == false) else {
+            return .failure(DesktopAPIError.badRequest("Day rating or energy is required."))
+        }
+        return await post(QuickActionRequest(
+            action: "save_day_checkin",
+            dayRating: rating,
+            energyLevel: energy,
+            mood: (trimmedMood?.isEmpty == false) ? trimmedMood : nil
+        ))
+    }
+
+    public func appendScratchpad(text: String) async -> Result<DesktopStatus?, Error> {
+        let trimmed = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2000))
+        guard !trimmed.isEmpty else {
+            return .failure(DesktopAPIError.badRequest("Scratchpad text is required."))
+        }
+        return await post(QuickActionRequest(action: "append_scratchpad", text: trimmed))
+    }
+
+    nonisolated public static func clampedUntrackedFocusMinutes(_ durationMin: Int) -> Int {
+        min(720, max(5, durationMin))
+    }
+
+    public func logUntrackedFocus(
+        durationMin: Int,
+        subject: String? = nil,
+        notes: String? = nil,
+        id: String? = nil
+    ) async -> Result<DesktopStatus?, Error> {
+        let minutes = Self.clampedUntrackedFocusMinutes(durationMin)
+        let trimmedSubject = subject?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedNotes = notes?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let requestID = {
+            let trimmed = id?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? UUID().uuidString : trimmed
+        }()
+        return await post(QuickActionRequest(
+            action: "log_untracked_focus",
+            id: requestID,
+            subject: (trimmedSubject?.isEmpty == false) ? String(trimmedSubject!.prefix(80)) : nil,
+            notes: (trimmedNotes?.isEmpty == false) ? String(trimmedNotes!.prefix(400)) : nil,
+            durationMin: minutes
+        ))
+    }
+
+    public func trimMitsToSlot1() async -> Result<DesktopStatus?, Error> {
+        await post(QuickActionRequest(action: "trim_mits_to_slot_1"))
+    }
+
     private func post(_ body: QuickActionRequest) async -> Result<DesktopStatus?, Error> {
         do {
             let response = try await api.postQuickAction(body)

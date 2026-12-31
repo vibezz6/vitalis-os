@@ -368,6 +368,80 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         }
     }
 
+    public struct RitualsInfo: Codable, Equatable, Sendable {
+        public let morningDoneAt: String?
+        public let eveningDoneAt: String?
+        public let eveningWins: String?
+        public let eveningOpenLoops: String?
+        public let tomorrowMitDrafts: [String]?
+        public let dayRating: Int?
+        public let energyLevel: Int?
+        public let yesterdayTomorrowMitDrafts: [String]?
+
+        public init(
+            morningDoneAt: String? = nil,
+            eveningDoneAt: String? = nil,
+            eveningWins: String? = nil,
+            eveningOpenLoops: String? = nil,
+            tomorrowMitDrafts: [String]? = nil,
+            dayRating: Int? = nil,
+            energyLevel: Int? = nil,
+            yesterdayTomorrowMitDrafts: [String]? = nil
+        ) {
+            self.morningDoneAt = morningDoneAt
+            self.eveningDoneAt = eveningDoneAt
+            self.eveningWins = eveningWins
+            self.eveningOpenLoops = eveningOpenLoops
+            self.tomorrowMitDrafts = tomorrowMitDrafts
+            self.dayRating = dayRating
+            self.energyLevel = energyLevel
+            self.yesterdayTomorrowMitDrafts = yesterdayTomorrowMitDrafts
+        }
+    }
+
+    public struct YesterdayMacRollup: Codable, Equatable, Sendable {
+        public let dayDate: String
+        public let deepWorkMin: Int
+        public let lateNightScreenMin: Int
+        public let activeMin: Int
+
+        private enum CodingKeys: String, CodingKey {
+            case dayDate, deepWorkMin, lateNightScreenMin, activeMin
+        }
+
+        public init(dayDate: String, deepWorkMin: Int, lateNightScreenMin: Int, activeMin: Int) {
+            self.dayDate = dayDate
+            self.deepWorkMin = deepWorkMin
+            self.lateNightScreenMin = lateNightScreenMin
+            self.activeMin = activeMin
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            dayDate = try container.decode(String.self, forKey: .dayDate)
+            deepWorkMin = try Self.decodeMinute(container, key: .deepWorkMin)
+            lateNightScreenMin = try Self.decodeMinute(container, key: .lateNightScreenMin)
+            activeMin = try Self.decodeMinute(container, key: .activeMin)
+        }
+
+        private static func decodeMinute(
+            _ container: KeyedDecodingContainer<CodingKeys>,
+            key: CodingKeys
+        ) throws -> Int {
+            if let value = try? container.decode(Int.self, forKey: key) {
+                return value
+            }
+            if let value = try? container.decode(Double.self, forKey: key) {
+                return Int(value.rounded())
+            }
+            throw DecodingError.dataCorruptedError(
+                forKey: key,
+                in: container,
+                debugDescription: "Expected a minute count."
+            )
+        }
+    }
+
     public let ok: Bool
     public let serverTime: String
     public let todayDate: String
@@ -384,8 +458,29 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
     public let circadian: CircadianInfo
     public let wakeBriefing: WakeBriefingInfo
     public let recentRecoveries: [RecentRecovery]?
+    public let rituals: RitualsInfo?
+    public let yesterdayMac: YesterdayMacRollup?
 
-    public init(ok: Bool, serverTime: String, todayDate: String, timezone: String, displayName: String, desktop: DesktopInfo, whoop: WhoopInfo, vitals: VitalsInfo, hydration: HydrationInfo, focus: FocusInfo, tasks: TasksInfo, habits: HabitsInfo, todayMac: TodayMacRollup? = nil, circadian: CircadianInfo, wakeBriefing: WakeBriefingInfo, recentRecoveries: [RecentRecovery]? = nil) {
+    public init(
+        ok: Bool,
+        serverTime: String,
+        todayDate: String,
+        timezone: String,
+        displayName: String,
+        desktop: DesktopInfo,
+        whoop: WhoopInfo,
+        vitals: VitalsInfo,
+        hydration: HydrationInfo,
+        focus: FocusInfo,
+        tasks: TasksInfo,
+        habits: HabitsInfo,
+        todayMac: TodayMacRollup? = nil,
+        circadian: CircadianInfo,
+        wakeBriefing: WakeBriefingInfo,
+        recentRecoveries: [RecentRecovery]? = nil,
+        rituals: RitualsInfo? = nil,
+        yesterdayMac: YesterdayMacRollup? = nil
+    ) {
         self.ok = ok
         self.serverTime = serverTime
         self.todayDate = todayDate
@@ -402,6 +497,8 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         self.circadian = circadian
         self.wakeBriefing = wakeBriefing
         self.recentRecoveries = recentRecoveries
+        self.rituals = rituals
+        self.yesterdayMac = yesterdayMac
     }
 }
 
@@ -471,6 +568,15 @@ public struct QuickActionRequest: Codable, Equatable, Sendable {
     public var paused: Bool?
     public var taskId: String?
     public var done: Bool?
+    public var phase: String?
+    public var eveningWins: String?
+    public var eveningOpenLoops: String?
+    public var tomorrowMitDrafts: [String]?
+    public var promoteYesterdayDrafts: Bool?
+    public var dayRating: Int?
+    public var energyLevel: Int?
+    public var mood: String?
+    public var durationMin: Int?
 
     public init(
         action: String,
@@ -491,7 +597,16 @@ public struct QuickActionRequest: Codable, Equatable, Sendable {
         completed: Bool? = nil,
         paused: Bool? = nil,
         taskId: String? = nil,
-        done: Bool? = nil
+        done: Bool? = nil,
+        phase: String? = nil,
+        eveningWins: String? = nil,
+        eveningOpenLoops: String? = nil,
+        tomorrowMitDrafts: [String]? = nil,
+        promoteYesterdayDrafts: Bool? = nil,
+        dayRating: Int? = nil,
+        energyLevel: Int? = nil,
+        mood: String? = nil,
+        durationMin: Int? = nil
     ) {
         self.action = action
         self.id = id
@@ -512,6 +627,15 @@ public struct QuickActionRequest: Codable, Equatable, Sendable {
         self.paused = paused
         self.taskId = taskId
         self.done = done
+        self.phase = phase
+        self.eveningWins = eveningWins
+        self.eveningOpenLoops = eveningOpenLoops
+        self.tomorrowMitDrafts = tomorrowMitDrafts
+        self.promoteYesterdayDrafts = promoteYesterdayDrafts
+        self.dayRating = dayRating
+        self.energyLevel = energyLevel
+        self.mood = mood
+        self.durationMin = durationMin
     }
 }
 
@@ -540,6 +664,55 @@ public struct DayMarkdownResponse: Codable, Equatable, Sendable {
         self.ok = ok
         self.dayDate = dayDate
         self.markdown = markdown
+    }
+}
+
+public struct DesktopSearchResult: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let kind: String
+    public let title: String
+    public let subtitle: String?
+    public let href: String
+    public let badge: String?
+    public let date: String?
+
+    public init(
+        id: String,
+        kind: String,
+        title: String,
+        subtitle: String? = nil,
+        href: String,
+        badge: String? = nil,
+        date: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.subtitle = subtitle
+        self.href = href
+        self.badge = badge
+        self.date = date
+    }
+
+    public var kindBadge: String {
+        let raw = (badge?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? badge!
+            : kind
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Result" }
+        return trimmed.prefix(1).uppercased() + trimmed.dropFirst()
+    }
+}
+
+public struct DesktopSearchResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let query: String
+    public let results: [DesktopSearchResult]
+
+    public init(ok: Bool, query: String, results: [DesktopSearchResult]) {
+        self.ok = ok
+        self.query = query
+        self.results = results
     }
 }
 
@@ -717,6 +890,7 @@ public enum HotKeySlot: String, Codable, CaseIterable, Sendable {
     case ocr
     case bottle
     case focus
+    case regionOCR
 }
 
 public struct HotKeyEnablement: Equatable, Sendable {
@@ -725,21 +899,31 @@ public struct HotKeyEnablement: Equatable, Sendable {
     public var ocr: Bool
     public var bottle: Bool
     public var focus: Bool
+    public var regionOCR: Bool
 
     public static let allEnabled = HotKeyEnablement(
         masterEnabled: true,
         spotlight: true,
         ocr: true,
         bottle: true,
-        focus: true
+        focus: true,
+        regionOCR: true
     )
 
-    public init(masterEnabled: Bool, spotlight: Bool, ocr: Bool, bottle: Bool, focus: Bool) {
+    public init(
+        masterEnabled: Bool,
+        spotlight: Bool,
+        ocr: Bool,
+        bottle: Bool,
+        focus: Bool,
+        regionOCR: Bool = true
+    ) {
         self.masterEnabled = masterEnabled
         self.spotlight = spotlight
         self.ocr = ocr
         self.bottle = bottle
         self.focus = focus
+        self.regionOCR = regionOCR
     }
 
     public func isEnabled(_ slot: HotKeySlot) -> Bool {
@@ -749,7 +933,57 @@ public struct HotKeyEnablement: Equatable, Sendable {
         case .ocr: return ocr
         case .bottle: return bottle
         case .focus: return focus
+        case .regionOCR: return regionOCR
         }
+    }
+}
+
+public enum OCRDestinationChoice: String, Codable, CaseIterable, Sendable {
+    case ask
+    case vault
+    case journal
+    case task
+
+    public var title: String {
+        switch self {
+        case .ask: return "Ask every time"
+        case .vault: return "Vault"
+        case .journal: return "Journal"
+        case .task: return "Task"
+        }
+    }
+
+    public var resolvedDestination: OCRDestination? {
+        switch self {
+        case .ask: return nil
+        case .vault: return .vault
+        case .journal: return .journal
+        case .task: return .task
+        }
+    }
+}
+
+extension HUDTitleFormatter {
+    /// Mac deep-work minutes not yet logged as a Focus session. Never invents a negative harvest.
+    public static func unloggedDeepWorkMinutes(status: DesktopStatus) -> Int {
+        let macDeep = Int((status.todayMac?.deepWorkMin ?? 0).rounded())
+        let logged = status.focus.loggedMinToday ?? 0
+        return max(0, macDeep - logged)
+    }
+
+    public static func recoveryBlockBudgetCopy(zone: RecoveryZone) -> String? {
+        switch zone {
+        case .green: return "Green · 2–3 deep blocks"
+        case .amber: return "Amber · 1–2 steady blocks"
+        case .red: return "Red · light blocks only"
+        case .unknown: return nil
+        }
+    }
+
+    public static func macEveningSummary(todayMac: DesktopStatus.TodayMacRollup) -> String {
+        let deep = formatMacDuration(minutes: todayMac.deepWorkMin)
+        let late = Int(todayMac.lateNightScreenMin.rounded())
+        return "Mac saw \(deep) deep work · \(late)m late-night"
     }
 }
 

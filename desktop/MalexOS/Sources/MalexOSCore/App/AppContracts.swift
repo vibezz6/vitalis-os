@@ -128,6 +128,13 @@ public protocol DesktopAPIClienting: Sendable {
     func postQuickAction(_ body: QuickActionRequest) async throws -> QuickActionResponse
     func postWhoopSync() async throws -> Bool
     func fetchDayMarkdown(dayDate: String) async throws -> DayMarkdownResponse
+    func search(query: String, limit: Int) async throws -> DesktopSearchResponse
+}
+
+public extension DesktopAPIClienting {
+    func search(query: String, limit: Int) async throws -> DesktopSearchResponse {
+        DesktopSearchResponse(ok: true, query: query, results: [])
+    }
 }
 
 @MainActor
@@ -151,17 +158,26 @@ public protocol SpotlightControlling: AnyObject {
 @MainActor
 public protocol ScreenOCRControlling: AnyObject {
     func captureAndOCR(destination: OCRDestination, targetAppPID: pid_t?)
+    func captureUsingDefaultDestination(targetAppPID: pid_t?)
+    func captureRegionOCR(targetAppPID: pid_t?)
 }
 
 public extension ScreenOCRControlling {
     func captureAndOCR(destination: OCRDestination) {
         captureAndOCR(destination: destination, targetAppPID: nil)
     }
+
+    func captureUsingDefaultDestination(targetAppPID: pid_t?) {
+        captureAndOCR(destination: .vault, targetAppPID: targetAppPID)
+    }
+
+    func captureRegionOCR(targetAppPID: pid_t?) {}
 }
 
 public enum OCRDestination: String, Sendable {
     case vault
     case journal
+    case task
 }
 
 @MainActor
@@ -223,6 +239,10 @@ public enum NotificationActionID {
     public static let resumeFocus = "malexos.action.resumeFocus"
     public static let categoryZoneNudge = "malexos.category.zoneNudge"
     public static let categoryLockResume = "malexos.category.lockResume"
+    public static let openToday = "malexos.action.openToday"
+    public static let lockMorningPlan = "malexos.action.lockMorningPlan"
+    public static let keepMit1 = "malexos.action.keepMit1"
+    public static let closeDay = "malexos.action.closeDay"
 }
 
 @MainActor

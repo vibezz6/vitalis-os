@@ -3,6 +3,21 @@ import UserNotifications
 
 public enum NotificationCategoryID {
     public static let hydrationNudge = "malexos.hydration.nudge"
+    public static let morningBriefing = "malexos.morning.briefing"
+    public static let morningBriefingRed = "malexos.morning.briefing.red"
+    public static let windDown = "malexos.winddown"
+}
+
+public struct NotificationCategorySpec: Equatable, Sendable {
+    public let identifier: String
+    public let actionIdentifiers: [String]
+    public let actionTitles: [String]
+
+    public init(identifier: String, actionIdentifiers: [String], actionTitles: [String]) {
+        self.identifier = identifier
+        self.actionIdentifiers = actionIdentifiers
+        self.actionTitles = actionTitles
+    }
 }
 
 public extension NotificationActionID {
@@ -25,49 +40,78 @@ public final class NotificationCenterClient: NSObject, UNUserNotificationCenterD
         Bundle.main.bundleIdentifier != nil
     }
 
+    /// Pure category map used by registration and Wave 20 tests. Safe when unbundled.
+    public static let categorySpecs: [NotificationCategorySpec] = [
+        NotificationCategorySpec(
+            identifier: NotificationActionID.categoryZoneNudge,
+            actionIdentifiers: [NotificationActionID.startFocus],
+            actionTitles: ["Start Focus"]
+        ),
+        NotificationCategorySpec(
+            identifier: NotificationActionID.categoryLockResume,
+            actionIdentifiers: [NotificationActionID.resumeFocus],
+            actionTitles: ["Resume Focus"]
+        ),
+        NotificationCategorySpec(
+            identifier: NotificationCategoryID.hydrationNudge,
+            actionIdentifiers: [NotificationActionID.hydrateBottle, NotificationActionID.hydrateHalf],
+            actionTitles: ["+1 Bottle", "+½ Bottle"]
+        ),
+        NotificationCategorySpec(
+            identifier: NotificationCategoryID.morningBriefing,
+            actionIdentifiers: [NotificationActionID.openToday, NotificationActionID.lockMorningPlan],
+            actionTitles: ["Open Today", "Lock Morning Plan"]
+        ),
+        NotificationCategorySpec(
+            identifier: NotificationCategoryID.morningBriefingRed,
+            actionIdentifiers: [
+                NotificationActionID.openToday,
+                NotificationActionID.lockMorningPlan,
+                NotificationActionID.keepMit1
+            ],
+            actionTitles: ["Open Today", "Lock Morning Plan", "Keep MIT 1"]
+        ),
+        NotificationCategorySpec(
+            identifier: NotificationCategoryID.windDown,
+            actionIdentifiers: [NotificationActionID.closeDay],
+            actionTitles: ["Close the Day"]
+        )
+    ]
+
     public func registerActionCategories() {
         guard isAvailable else { return }
-        let startFocus = UNNotificationAction(
-            identifier: NotificationActionID.startFocus,
-            title: "Start Focus",
-            options: [.foreground]
-        )
-        let resumeFocus = UNNotificationAction(
-            identifier: NotificationActionID.resumeFocus,
-            title: "Resume Focus",
-            options: [.foreground]
-        )
-        let zoneNudge = UNNotificationCategory(
-            identifier: NotificationActionID.categoryZoneNudge,
-            actions: [startFocus],
-            intentIdentifiers: [],
-            options: []
-        )
-        let lockResume = UNNotificationCategory(
-            identifier: NotificationActionID.categoryLockResume,
-            actions: [resumeFocus],
-            intentIdentifiers: [],
-            options: []
-        )
-        let hydrateBottle = UNNotificationAction(
-            identifier: NotificationActionID.hydrateBottle,
-            title: "+1 Bottle",
-            options: []
-        )
-        let hydrateHalf = UNNotificationAction(
-            identifier: NotificationActionID.hydrateHalf,
-            title: "+½ Bottle",
-            options: []
-        )
-        let hydrationNudge = UNNotificationCategory(
-            identifier: NotificationCategoryID.hydrationNudge,
-            actions: [hydrateBottle, hydrateHalf],
-            intentIdentifiers: [],
-            options: []
-        )
+        let categories: Set<UNNotificationCategory> = Set(Self.categorySpecs.map { spec in
+            let actions = zip(spec.actionIdentifiers, spec.actionTitles).map { identifier, title in
+                UNNotificationAction(
+                    identifier: identifier,
+                    title: title,
+                    options: Self.actionOptions(for: identifier)
+                )
+            }
+            return UNNotificationCategory(
+                identifier: spec.identifier,
+                actions: actions,
+                intentIdentifiers: [],
+                options: []
+            )
+        })
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        center.setNotificationCategories([zoneNudge, lockResume, hydrationNudge])
+        center.setNotificationCategories(categories)
+    }
+
+    private static func actionOptions(for identifier: String) -> UNNotificationActionOptions {
+        switch identifier {
+        case NotificationActionID.startFocus,
+             NotificationActionID.resumeFocus,
+             NotificationActionID.openToday,
+             NotificationActionID.lockMorningPlan,
+             NotificationActionID.keepMit1,
+             NotificationActionID.closeDay:
+            return [.foreground]
+        default:
+            return []
+        }
     }
 
     public func authorizationGranted() async -> Bool {
@@ -146,6 +190,10 @@ public final class NotificationCenterClient: NSObject, UNUserNotificationCenterD
             return NotificationActionID.startFocus
         case NotificationCategoryID.hydrationNudge:
             return NotificationActionID.hydrateBottle
+        case NotificationCategoryID.morningBriefing, NotificationCategoryID.morningBriefingRed:
+            return NotificationActionID.openToday
+        case NotificationCategoryID.windDown:
+            return NotificationActionID.closeDay
         default:
             return actionIdentifier
         }

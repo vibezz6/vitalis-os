@@ -13,6 +13,7 @@ MenuBarCompanionTests.run(runner)
 CraftPolishTests.run(runner)
 PerfEngineTests.run(runner)
 Wave19HUDTests.run(runner)
+Wave20CaptureRitualTests.run(runner)
 
 print("\nSummary: \(runner.passed) passed, \(runner.failed) failed")
 if runner.failed > 0 {
