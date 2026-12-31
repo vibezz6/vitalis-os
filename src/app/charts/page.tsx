@@ -5,7 +5,12 @@ import { useMemo, useState, type MouseEvent, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { useOS } from '@/components/OSProvider';
-import { getWorkoutLocalDayDate, isSubstantiveWhoopDay, shiftDayDate } from '@/lib/analytics/insights';
+import {
+  computeHorizonExecution,
+  getWorkoutLocalDayDate,
+  isSubstantiveWhoopDay,
+  shiftDayDate,
+} from '@/lib/analytics/insights';
 import {
   formatBottleCount,
   formatBottlesLabel,
@@ -531,15 +536,25 @@ function ChartsContent({
   const syncedDates = useMemo(() => days.filter((d) => d.metric != null).map((d) => d.date), [days]);
   const navigableDates = useMemo(() => {
     const entryDates = new Set(data.dailyEntries.map((e) => e.day_date));
+    const taskDates = new Set(
+      data.tasks
+        .map((task) => task.completed_day_date)
+        .filter((day): day is string => Boolean(day)),
+    );
+    const habitDates = new Set(data.habitLogs.map((log) => log.day_date));
+    const studyDates = new Set(data.studySessions.map((session) => session.day_date));
     return days
       .filter(
         (d) =>
           d.metric != null ||
           (data.hydration.byDay[d.date] ?? 0) > 0 ||
-          entryDates.has(d.date),
+          entryDates.has(d.date) ||
+          taskDates.has(d.date) ||
+          habitDates.has(d.date) ||
+          studyDates.has(d.date),
       )
       .map((d) => d.date);
-  }, [days, data.dailyEntries, data.hydration.byDay]);
+  }, [days, data.dailyEntries, data.hydration.byDay, data.tasks, data.habitLogs, data.studySessions]);
 
   const [chosenDate, setChosenDate] = useState<string | null>(null);
   const defaultDate =
@@ -1673,6 +1688,21 @@ function WeeklySnapshotCard({ data, insights }: { data: OSPayload; insights: Per
   const avgSleep = average(thisSleep);
   const avgPriorSleep = average(priorSleep);
   const bottles = formatBottleCount(thisHydration.totalMl, data.hydration.bottleSizeMl);
+  const horizonExecution = computeHorizonExecution({
+    goals: data.goals,
+    tasks: data.tasks,
+    studySessions: data.studySessions,
+    startDate: thisStart,
+    endDate: todayDate,
+  });
+  const topHorizons = data.goals
+    .map((goal) => ({
+      title: goal.title,
+      minutes: horizonExecution[goal.id]?.focusMinutes ?? 0,
+    }))
+    .filter((horizon) => horizon.minutes > 0)
+    .sort((a, b) => b.minutes - a.minutes)
+    .slice(0, 3);
 
   return (
     <section aria-labelledby="weekly-snapshot" className={`${PANEL} flex flex-col gap-5 p-5 sm:p-6`}>
@@ -1768,6 +1798,22 @@ function WeeklySnapshotCard({ data, insights }: { data: OSPayload; insights: Per
           }
         />
       </dl>
+
+      <footer className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        {topHorizons.length > 0 ? (
+          <p className="min-w-0 font-body text-[12px] leading-4 text-on-surface-variant">
+            Top horizons ·{' '}
+            {topHorizons
+              .map((horizon) => `${horizon.title} ${formatMinutes(horizon.minutes)}`)
+              .join(' · ')}
+          </p>
+        ) : (
+          <span />
+        )}
+        <Link href="/journal?view=review" className={`${TEXT_LINK} ml-auto`}>
+          Open weekly review →
+        </Link>
+      </footer>
     </section>
   );
 }

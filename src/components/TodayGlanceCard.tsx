@@ -9,9 +9,10 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
+import { computeElapsedMs, formatFocusClock, useLiveNowMs } from '@/components/AmbientTabController';
 import { useOS } from '@/components/OSProvider';
 import { formatMinutes, getTimeOfDayNow } from '@/lib/format';
-import type { ActiveFocusSession, Task, TimeOfDay } from '@/types/os';
+import type { Task, TimeOfDay } from '@/types/os';
 
 const CARD_CLASS = 'rounded-2xl bg-surface/85 border border-outline-subtle p-6 flex flex-col gap-3.5';
 const TITLE_CLASS = 'font-body text-[16px] font-semibold text-on-surface';
@@ -21,6 +22,7 @@ const FOCUS_CLASS =
 const INPUT_CLASS = `min-h-10 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3 py-1.5 font-body text-[14px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline ${FOCUS_CLASS}`;
 const OPEN_LINK_CLASS = `-my-2 inline-flex min-h-10 items-center rounded-full px-2 text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`;
 const PILL_CLASS = `inline-flex min-h-8 max-w-full items-center truncate rounded-full border border-outline-subtle bg-surface-container-low px-2.5 font-body text-[12px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`;
+const QUIET_ACTION_CLASS = `inline-flex min-h-11 items-center rounded-full px-2 font-body text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`;
 
 const TIME_OF_DAY_LABEL: Record<TimeOfDay, string> = {
   morning: 'Morning',
@@ -32,36 +34,13 @@ const TIME_OF_DAY_LABEL: Record<TimeOfDay, string> = {
 const PRIORITY_SLOTS = [1, 2, 3] as const;
 
 function handleImeSafeEnter(e: KeyboardEvent<HTMLInputElement>) {
-  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+  if (e.key !== 'Enter') return;
+  if (e.nativeEvent.isComposing) {
     e.preventDefault();
-    e.currentTarget.form?.requestSubmit();
+    return;
   }
-}
-
-function elapsedFocusMs(session: ActiveFocusSession, now = Date.now()): number {
-  if (session.pausedAt) return Math.max(0, session.accumulatedMs);
-  const started = Date.parse(session.startedAt);
-  const extra = Number.isFinite(started) ? Math.max(0, now - started) : 0;
-  return Math.max(0, session.accumulatedMs + extra);
-}
-
-function formatClock(ms: number): string {
-  const totalSec = Math.max(0, Math.floor(ms / 1000));
-  const minutes = Math.floor(totalSec / 60);
-  const seconds = totalSec % 60;
-  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
-}
-
-function focusClockMs(session: ActiveFocusSession, now: number): number {
-  const elapsed = elapsedFocusMs(session, now);
-  if (
-    (session.mode === 'countdown' || session.mode === 'pomodoro') &&
-    session.plannedMin != null &&
-    session.plannedMin > 0
-  ) {
-    return Math.max(0, session.plannedMin * 60_000 - elapsed);
-  }
-  return elapsed;
+  e.preventDefault();
+  e.currentTarget.form?.requestSubmit();
 }
 
 function isTodayMit(task: Task, todayDate: string): boolean {
@@ -72,27 +51,35 @@ function isTodayMit(task: Task, todayDate: string): boolean {
   );
 }
 
+function occupiesMitSlot(task: Task): boolean {
+  return task.status === 'todo' || task.status === 'done';
+}
+
 export function TodayGlanceCard() {
-  const { data, activeFocus, createTask, toggleTaskComplete, toggleHabit, startFocus, completeFocus } =
-    useOS();
+  const {
+    data,
+    activeFocus,
+    createTask,
+    toggleTaskComplete,
+    toggleHabit,
+    startFocus,
+    completeFocus,
+    discardFocus,
+  } = useOS();
   const mitInputId = useId();
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState('');
   const [undo, setUndo] = useState<{ taskId: string; title: string } | null>(null);
-  const [now, setNow] = useState(() => Date.now());
+  const [focusShort, setFocusShort] = useState(false);
+  const liveFocus = Boolean(activeFocus && !activeFocus.pausedAt);
+  const nowMs = useLiveNowMs(liveFocus);
 
   useEffect(() => {
     if (!undo) return;
     const id = window.setTimeout(() => setUndo(null), 6000);
     return () => window.clearTimeout(id);
   }, [undo]);
-
-  useEffect(() => {
-    if (!activeFocus || activeFocus.pausedAt) return;
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [activeFocus]);
 
   const todayDate = data?.todayDate ?? '';
   const timezone = data?.timezone;
@@ -108,12 +95,13 @@ export function TodayGlanceCard() {
 
   const nextFreeSlot = useMemo(() => {
     const used = new Set(
-      openMits
+      mits
+        .filter(occupiesMitSlot)
         .map((task) => task.priority_slot)
         .filter((slot): slot is 1 | 2 | 3 => slot === 1 || slot === 2 || slot === 3),
     );
     return PRIORITY_SLOTS.find((slot) => !used.has(slot)) ?? null;
-  }, [openMits]);
+  }, [mits]);
 
   const fromYesterdayCount = useMemo(() => {
     if (!data) return 0;
@@ -128,6 +116,11 @@ export function TodayGlanceCard() {
   const activeHabits = useMemo(
     () => (data?.habits ?? []).filter((habit) => !habit.archived),
     [data?.habits],
+  );
+
+  const dailyHabits = useMemo(
+    () => activeHabits.filter((habit) => habit.cadence === 'daily'),
+    [activeHabits],
   );
 
   const completedHabitIds = useMemo(() => {
@@ -149,17 +142,26 @@ export function TodayGlanceCard() {
   if (!data) return null;
 
   const firstOpenMit = openMits[0] ?? null;
-  const doneHabitCount = activeHabits.filter((habit) => completedHabitIds.has(habit.id)).length;
-  const uncheckedHabits = activeHabits
-    .filter((habit) => !completedHabitIds.has(habit.id))
-    .slice(0, 5);
-  const protocolDone = activeHabits.length > 0 && doneHabitCount === activeHabits.length;
-  const showMitInput = openMits.length < 3 && nextFreeSlot != null;
+  const weeklyOnly = dailyHabits.length === 0 && activeHabits.length > 0;
+  const dailyDoneCount = dailyHabits.filter((habit) => completedHabitIds.has(habit.id)).length;
+  const doneTodayCount = activeHabits.filter((habit) => completedHabitIds.has(habit.id)).length;
+  const protocolDone = dailyHabits.length > 0 && dailyDoneCount === dailyHabits.length;
+  const uncheckedDaily = dailyHabits.filter((habit) => !completedHabitIds.has(habit.id));
+  const uncheckedWeekly = activeHabits.filter(
+    (habit) => habit.cadence !== 'daily' && !completedHabitIds.has(habit.id),
+  );
+  const protocolChips = weeklyOnly
+    ? uncheckedWeekly.slice(0, 5)
+    : protocolDone
+      ? uncheckedWeekly.slice(0, 5)
+      : [...uncheckedDaily, ...uncheckedWeekly].slice(0, 5);
+  const showMitInput = mits.length < 3 && nextFreeSlot != null;
   const timeOfDayLabel = TIME_OF_DAY_LABEL[getTimeOfDayNow(timezone)];
 
   function handleToggleMit(task: Task) {
     const nextDone = task.status !== 'done';
     setError(null);
+    setFocusShort(false);
     if (nextDone) {
       setUndo({ taskId: task.id, title: task.title });
       setStatus(`Completed ${task.title}.`);
@@ -180,6 +182,7 @@ export function TodayGlanceCard() {
     const { taskId, title } = undo;
     setUndo(null);
     setError(null);
+    setFocusShort(false);
     setStatus(`Restored ${title}.`);
     void toggleTaskComplete(taskId, false, todayDate).then((result) => {
       if (result.ok) return;
@@ -195,6 +198,7 @@ export function TodayGlanceCard() {
 
     setDraft('');
     setError(null);
+    setFocusShort(false);
     setStatus(`Added ${title}.`);
 
     void createTask({
@@ -212,12 +216,34 @@ export function TodayGlanceCard() {
 
   function handleToggleHabit(habitId: string, name: string) {
     setError(null);
+    setFocusShort(false);
     setStatus(`Completed ${name}.`);
     void toggleHabit(habitId, todayDate, true).then((result) => {
       if (result.ok) return;
       setStatus('');
       setError(result.error || 'Could not update this habit.');
     });
+  }
+
+  function handleCompleteFocus(options?: { minDurationOverride?: number }) {
+    setError(null);
+    setFocusShort(false);
+    void completeFocus(options).then((result) => {
+      if (result.ok) {
+        setStatus(options?.minDurationOverride === 1 ? 'Logged 1m.' : 'Focus logged.');
+        return;
+      }
+      const elapsed = activeFocus ? computeElapsedMs(activeFocus, Date.now()) : 0;
+      setFocusShort(elapsed < 30_000);
+      setError(result.error || 'Could not log this focus session.');
+    });
+  }
+
+  function handleDiscardFocus() {
+    discardFocus();
+    setFocusShort(false);
+    setError(null);
+    setStatus('Focus discarded.');
   }
 
   return (
@@ -238,14 +264,14 @@ export function TodayGlanceCard() {
             {mits.map((task) => {
               const done = task.status === 'done';
               return (
-                <li key={task.id} className="flex min-h-10 items-center gap-1">
+                <li key={task.id} className="flex min-h-11 items-center gap-1">
                   <button
                     type="button"
                     role="checkbox"
                     aria-checked={done}
                     aria-label={done ? `Mark ${task.title} incomplete` : `Complete ${task.title}`}
                     onClick={() => handleToggleMit(task)}
-                    className={`inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-lg ${FOCUS_CLASS}`}
+                    className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg ${FOCUS_CLASS}`}
                   >
                     <span
                       aria-hidden="true"
@@ -334,29 +360,30 @@ export function TodayGlanceCard() {
 
       {activeHabits.length > 0 ? (
         <div className="flex flex-col gap-2 border-t border-outline-subtle pt-3">
-          {protocolDone ? (
+          {weeklyOnly ? (
             <p className={MONO_CLASS}>
-              Protocol {doneHabitCount}/{activeHabits.length} · Done
+              {doneTodayCount}/{activeHabits.length}
             </p>
           ) : (
-            <>
-              <p className={MONO_CLASS}>
-                Protocol {doneHabitCount}/{activeHabits.length}
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {uncheckedHabits.map((habit) => (
-                  <button
-                    key={habit.id}
-                    type="button"
-                    onClick={() => handleToggleHabit(habit.id, habit.name)}
-                    className={PILL_CLASS}
-                  >
-                    + {habit.name}
-                  </button>
-                ))}
-              </div>
-            </>
+            <p className={MONO_CLASS}>
+              Protocol {dailyDoneCount}/{dailyHabits.length}
+              {protocolDone ? ' · Done' : ''}
+            </p>
           )}
+          {protocolChips.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {protocolChips.map((habit) => (
+                <button
+                  key={habit.id}
+                  type="button"
+                  onClick={() => handleToggleHabit(habit.id, habit.name)}
+                  className={PILL_CLASS}
+                >
+                  + {habit.name}
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -365,7 +392,7 @@ export function TodayGlanceCard() {
           <>
             <p className="flex min-w-0 items-baseline gap-2">
               <span className="font-mono text-[13px] text-on-surface tabular-nums">
-                {formatClock(focusClockMs(activeFocus, now))}
+                {formatFocusClock(activeFocus, nowMs)}
               </span>
               <span className="min-w-0 truncate font-body text-[13px] text-on-surface-variant">
                 {activeFocus.subject}
@@ -373,17 +400,8 @@ export function TodayGlanceCard() {
             </p>
             <button
               type="button"
-              onClick={() => {
-                setError(null);
-                void completeFocus().then((result) => {
-                  if (result.ok) {
-                    setStatus('Focus logged.');
-                    return;
-                  }
-                  setError(result.error || 'Could not log this focus session.');
-                });
-              }}
-              className={`inline-flex min-h-8 shrink-0 items-center rounded-full px-2 font-body text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+              onClick={() => handleCompleteFocus()}
+              className={QUIET_ACTION_CLASS}
             >
               End & log
             </button>
@@ -397,6 +415,7 @@ export function TodayGlanceCard() {
               type="button"
               onClick={() => {
                 setError(null);
+                setFocusShort(false);
                 startFocus({
                   subject: firstOpenMit?.title || 'Deep work',
                   mode: 'countdown',
@@ -404,7 +423,6 @@ export function TodayGlanceCard() {
                   kind: 'deep_work',
                   taskId: firstOpenMit?.id ?? null,
                 });
-                setNow(Date.now());
                 setStatus('Focus started.');
               }}
               className={PILL_CLASS}
@@ -416,9 +434,25 @@ export function TodayGlanceCard() {
       </div>
 
       {error ? (
-        <p role="alert" className="font-body text-[12px] text-on-surface-variant">
-          {error}
-        </p>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <p role="alert" className="font-body text-[12px] text-on-surface-variant">
+            {error}
+          </p>
+          {focusShort && activeFocus ? (
+            <>
+              <button type="button" onClick={handleDiscardFocus} className={QUIET_ACTION_CLASS}>
+                Discard
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCompleteFocus({ minDurationOverride: 1 })}
+                className={QUIET_ACTION_CLASS}
+              >
+                Log 1m
+              </button>
+            </>
+          ) : null}
+        </div>
       ) : null}
       <p role="status" className="sr-only">
         {status}

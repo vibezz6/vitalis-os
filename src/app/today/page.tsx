@@ -1,7 +1,8 @@
 'use client';
 
 import Link from 'next/link';
-import { useMemo, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppShell } from '@/components/AppShell';
 import { useOS } from '@/components/OSProvider';
 import { DailyProtocolPanel } from '@/components/today/DailyProtocolPanel';
@@ -9,6 +10,7 @@ import { FocusBar } from '@/components/today/FocusBar';
 import { HorizonsPanel } from '@/components/today/HorizonsPanel';
 import { ScratchpadPanel } from '@/components/today/ScratchpadPanel';
 import { TodayTasksPanel } from '@/components/today/TodayTasksPanel';
+import { VaultPanel } from '@/components/today/VaultPanel';
 import {
   formatDateLong,
   formatMinutes,
@@ -26,6 +28,8 @@ const FOCUS_CLASS =
   'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
 const PRIMARY_PILL_CLASS = `inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-full bg-primary px-4 text-[14px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`;
 const SECONDARY_PILL_CLASS = `inline-flex min-h-11 items-center justify-center gap-2 rounded-full border border-outline-subtle bg-surface-container-low px-4 text-[13px] font-medium text-on-surface transition-colors duration-100 hover:border-outline hover:bg-surface-container-high disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`;
+const VIEW_TOGGLE_WRAP =
+  'inline-flex rounded-full border border-outline-subtle bg-surface-container-low p-0.5';
 
 const TIME_OF_DAY_LABELS: Record<TimeOfDay, string> = {
   morning: 'Morning',
@@ -34,10 +38,33 @@ const TIME_OF_DAY_LABELS: Record<TimeOfDay, string> = {
   night: 'Night',
 };
 
+type TodayView = 'day' | 'vault';
+
 function toNumber(value: number | null | undefined): number | null {
   if (value == null) return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
+}
+
+function isoDowFromDayDate(dayDate: string): number {
+  const ms = Date.parse(`${dayDate}T12:00:00Z`);
+  if (!Number.isFinite(ms)) return 1;
+  const utcDay = new Date(ms).getUTCDay();
+  return utcDay === 0 ? 7 : utcDay;
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return Boolean(target.closest('input, textarea, select, [contenteditable="true"]'));
+}
+
+function viewToggleClass(active: boolean): string {
+  return `inline-flex min-h-11 items-center gap-1.5 rounded-full px-3.5 font-body text-[13px] transition-colors duration-100 ${FOCUS_CLASS} ${
+    active ? 'bg-surface-container-high text-on-surface' : 'text-on-surface-muted hover:text-on-surface'
+  }`;
 }
 
 function SkeletonCard({ tall = false }: { tall?: boolean }) {
@@ -82,16 +109,22 @@ function EveningShutdownStrip({ data }: { data: OSPayload }) {
       task.scheduled_date === todayDate &&
       task.status === 'todo',
   ).length;
-  const activeHabits = data.habits.filter((habit) => !habit.archived);
+  const activeDailyHabits = data.habits.filter(
+    (habit) => !habit.archived && habit.cadence === 'daily',
+  );
   const completedHabitIds = new Set(
     data.habitLogs
       .filter((log) => log.day_date === todayDate && log.completed === true)
       .map((log) => log.habit_id),
   );
-  const uncheckedHabits = activeHabits.filter((habit) => !completedHabitIds.has(habit.id)).length;
+  const uncheckedHabits = activeDailyHabits.filter(
+    (habit) => !completedHabitIds.has(habit.id),
+  ).length;
   const todayFocusMin = data.studySessions
     .filter((session) => session.day_date === todayDate)
     .reduce((acc, session) => acc + session.duration_min, 0);
+  const isoDow = isoDowFromDayDate(todayDate);
+  const showWeeklyReview = isoDow === 7 || isoDow === 1;
 
   return (
     <section className="rounded-2xl border border-outline-subtle bg-surface/85 p-4 sm:p-5">
@@ -114,23 +147,36 @@ function EveningShutdownStrip({ data }: { data: OSPayload }) {
           </dd>
         </div>
       </dl>
-      <Link
-        href={`/journal?date=${todayDate}`}
-        className={`mt-4 inline-flex min-h-11 items-center font-body text-[14px] text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
-      >
-        Open Evening Review →
-      </Link>
+      <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1">
+        <Link
+          href={`/journal?date=${todayDate}`}
+          className={`inline-flex min-h-11 items-center font-body text-[14px] text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+        >
+          Open Evening Review →
+        </Link>
+        {showWeeklyReview ? (
+          <Link
+            href="/journal?view=review"
+            className={`inline-flex min-h-11 items-center font-body text-[14px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+          >
+            Weekly Review →
+          </Link>
+        ) : null}
+      </div>
     </section>
   );
 }
 
-function TodayWorkbench({ data }: { data: OSPayload }) {
-  const { activeFocus } = useOS();
+function TodayWorkbench({ data, view }: { data: OSPayload; view: TodayView }) {
+  const { activeFocus, pauseFocus, resumeFocus } = useOS();
+  const router = useRouter();
   const todayDate = data.todayDate;
   const recovery = toNumber(data.currentVitals.primary?.recovery_score);
   const timeOfDay = TIME_OF_DAY_LABELS[getTimeOfDayNow(data.timezone)];
   const showEvening = getHourInTimeZone(new Date(), data.timezone) >= 17;
   const focusRunning = activeFocus != null;
+  const pendingInboxFocus = useRef(false);
+  const openVaultCount = data.vaultItems.filter((item) => item.status !== 'done').length;
 
   const header = useMemo(
     () => (
@@ -158,30 +204,124 @@ function TodayWorkbench({ data }: { data: OSPayload }) {
     [recovery, timeOfDay, todayDate],
   );
 
+  const replaceView = useCallback(
+    (next: TodayView) => {
+      router.replace(next === 'vault' ? '/today?view=vault' : '/today', { scroll: false });
+    },
+    [router],
+  );
+
+  useEffect(() => {
+    if (!pendingInboxFocus.current || view !== 'day') return;
+    const input = document.getElementById('today-inbox-input');
+    if (input instanceof HTMLInputElement) {
+      input.focus();
+      pendingInboxFocus.current = false;
+    }
+  }, [view]);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isTypingTarget(event.target)) return;
+      if (document.querySelector('dialog[open]')) return;
+      const key = event.key.toLowerCase();
+      if (key !== 'n' && key !== 'f' && key !== 'v') return;
+      event.preventDefault();
+
+      if (key === 'v') {
+        replaceView(view === 'vault' ? 'day' : 'vault');
+        return;
+      }
+
+      if (key === 'n') {
+        pendingInboxFocus.current = true;
+        if (view !== 'day') replaceView('day');
+        else {
+          const input = document.getElementById('today-inbox-input');
+          if (input instanceof HTMLInputElement) {
+            input.focus();
+            pendingInboxFocus.current = false;
+          }
+        }
+        return;
+      }
+
+      const bar = document.getElementById('today-focus-bar');
+      bar?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (activeFocus) {
+        if (activeFocus.pausedAt) resumeFocus();
+        else pauseFocus();
+        return;
+      }
+      const start = bar?.querySelector<HTMLElement>('[data-focus-start]');
+      start?.focus();
+    }
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeFocus, pauseFocus, replaceView, resumeFocus, view]);
+
   return (
     <>
       {header}
-      <div className={`mt-4 ${focusRunning ? 'lg:sticky lg:top-[76px] z-20' : ''}`}>
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+        <div className={VIEW_TOGGLE_WRAP} role="group" aria-label="Today view">
+          <button
+            type="button"
+            aria-pressed={view === 'day'}
+            className={viewToggleClass(view === 'day')}
+            onClick={() => replaceView('day')}
+          >
+            Day
+          </button>
+          <button
+            type="button"
+            aria-pressed={view === 'vault'}
+            className={viewToggleClass(view === 'vault')}
+            onClick={() => replaceView('vault')}
+          >
+            Vault
+            {openVaultCount > 0 ? (
+              <span className="font-mono text-[11px] tabular-nums text-on-surface-muted">
+                {openVaultCount}
+              </span>
+            ) : null}
+          </button>
+        </div>
+      </div>
+      <div
+        id="today-focus-bar"
+        className={`mt-4 ${focusRunning ? 'lg:sticky lg:top-[76px] z-20' : ''}`}
+      >
         <FocusBar />
       </div>
-      <div className={GRID_CLASS}>
-        <div className="flex min-w-0 flex-col gap-6 lg:col-span-7">
-          <TodayTasksPanel />
+      {view === 'vault' ? (
+        <div className="mt-6">
+          <VaultPanel />
         </div>
-        <div className="flex min-w-0 flex-col gap-6 lg:col-span-5">
-          <DailyProtocolPanel />
-          <HorizonsPanel />
-          <ScratchpadPanel />
-          {showEvening ? <EveningShutdownStrip data={data} /> : null}
+      ) : (
+        <div className={GRID_CLASS}>
+          <div className="flex min-w-0 flex-col gap-6 lg:col-span-7">
+            <TodayTasksPanel />
+          </div>
+          <div className="flex min-w-0 flex-col gap-6 lg:col-span-5">
+            <DailyProtocolPanel />
+            <HorizonsPanel />
+            <ScratchpadPanel />
+            {showEvening ? <EveningShutdownStrip data={data} /> : null}
+          </div>
         </div>
-      </div>
+      )}
     </>
   );
 }
 
-export default function TodayPage() {
+function TodayRoute() {
   const { data, loading, error, refresh } = useOS();
+  const searchParams = useSearchParams();
   const [retrying, setRetrying] = useState(false);
+  const view: TodayView = searchParams.get('view') === 'vault' ? 'vault' : 'day';
 
   const retry = async () => {
     setRetrying(true);
@@ -190,7 +330,7 @@ export default function TodayPage() {
   };
 
   return (
-    <AppShell>
+    <>
       {loading && !data ? (
         <TodaySkeleton />
       ) : data ? (
@@ -211,7 +351,7 @@ export default function TodayPage() {
               </button>
             </div>
           ) : null}
-          <TodayWorkbench data={data} />
+          <TodayWorkbench data={data} view={view} />
         </>
       ) : error ? (
         <section className={`${CARD_CLASS} mx-auto mt-10 w-full max-w-md`}>
@@ -231,6 +371,16 @@ export default function TodayPage() {
       ) : (
         <TodaySkeleton />
       )}
+    </>
+  );
+}
+
+export default function TodayPage() {
+  return (
+    <AppShell>
+      <Suspense fallback={<TodaySkeleton />}>
+        <TodayRoute />
+      </Suspense>
     </AppShell>
   );
 }

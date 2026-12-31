@@ -10,10 +10,12 @@ import type {
   ExecutionConsistency,
   FocusKind,
   FocusMode,
+  Goal,
   Habit,
   HabitLog,
   HabitRecoveryImpact,
   HabitRecoveryImpactItem,
+  HorizonExecutionSummary,
   HydrationCorrelation,
   HydrationLog,
   InsightReadiness,
@@ -31,6 +33,11 @@ import type {
   StudyTimeOfDayStat,
   Task,
   TimeOfDay,
+  VaultItem,
+  WeeklyReview,
+  WeeklyReviewHorizonSnapshot,
+  WeeklyReviewMetrics,
+  WeeklyReviewRow,
   WhoopDailyMetric,
   WhoopWorkout,
   WorkoutSession,
@@ -107,6 +114,23 @@ export function normalizeDailyEntry(row: DailyEntryRow): DailyEntry {
 
 const FOCUS_MODES: FocusMode[] = ['stopwatch', 'pomodoro', 'countdown'];
 const FOCUS_KINDS: FocusKind[] = ['study', 'deep_work', 'reading', 'building'];
+const FOCUS_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function parseOptionalUuid(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return trimmed && FOCUS_UUID_RE.test(trimmed) ? trimmed : null;
+}
+
+function parsePlannedMin(raw: unknown): number | null | undefined {
+  if (raw == null) return null;
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(n)) return undefined;
+  const rounded = Math.round(n);
+  if (rounded < 1 || rounded > 720) return undefined;
+  return rounded;
+}
 
 function asObjectRecord(raw: unknown): Record<string, unknown> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -151,12 +175,8 @@ export function parseActiveFocus(raw: unknown): ActiveFocusSession | null {
   if (typeof modeRaw !== 'string' || !FOCUS_MODES.includes(modeRaw as FocusMode)) return null;
 
   const plannedRaw = obj.plannedMin !== undefined ? obj.plannedMin : obj.planned_min;
-  let plannedMin: number | null = null;
-  if (plannedRaw != null) {
-    const n = typeof plannedRaw === 'number' ? plannedRaw : Number(plannedRaw);
-    if (!Number.isFinite(n)) return null;
-    plannedMin = n;
-  }
+  const plannedMin = parsePlannedMin(plannedRaw);
+  if (plannedMin === undefined) return null;
 
   const kindRaw = obj.kind ?? 'study';
   if (typeof kindRaw !== 'string' || !FOCUS_KINDS.includes(kindRaw as FocusKind)) return null;
@@ -171,6 +191,9 @@ export function parseActiveFocus(raw: unknown): ActiveFocusSession | null {
     taskId = taskRaw.trim();
   }
 
+  const goalRaw = obj.goalId !== undefined ? obj.goalId : obj.goal_id;
+  const goalId = goalRaw == null ? null : parseOptionalUuid(goalRaw);
+
   return {
     id,
     startedAt,
@@ -181,6 +204,373 @@ export function parseActiveFocus(raw: unknown): ActiveFocusSession | null {
     kind: kindRaw as FocusKind,
     subject,
     taskId,
+    goalId,
+  };
+}
+
+/** ISO Monday (`isodow = 1`) of the week containing `dayDate`, using UTC-noon date math. */
+export function isoWeekStartMonday(dayDate: string): string {
+  const ms = Date.parse(`${dayDate}T12:00:00Z`);
+  if (!Number.isFinite(ms)) return dayDate;
+  const utcDay = new Date(ms).getUTCDay();
+  const isoDow = utcDay === 0 ? 7 : utcDay;
+  return shiftDayDate(dayDate, 1 - isoDow);
+}
+
+function inInclusiveRange(
+  dayDate: string | null | undefined,
+  startDate?: string,
+  endDate?: string,
+): boolean {
+  if (!dayDate) return false;
+  if (startDate && dayDate < startDate) return false;
+  if (endDate && dayDate > endDate) return false;
+  return true;
+}
+
+function attributeFocusGoalId(
+  session: StudySession,
+  taskGoalById: Map<string, string | null>,
+): string | null {
+  if (session.goal_id) return session.goal_id;
+  if (session.task_id) return taskGoalById.get(session.task_id) ?? null;
+  return null;
+}
+
+export function computeHorizonExecution(params: {
+  goals: Goal[];
+  tasks: Task[];
+  studySessions: StudySession[];
+  startDate?: string;
+  endDate?: string;
+}): Record<string, HorizonExecutionSummary> {
+  const taskGoalById = new Map<string, string | null>();
+  for (const task of params.tasks) {
+    taskGoalById.set(task.id, task.goal_id ?? null);
+  }
+
+  const summaries: Record<string, HorizonExecutionSummary> = {};
+  for (const goal of params.goals) {
+    summaries[goal.id] = {
+      goalId: goal.id,
+      focusMinutes: 0,
+      focusSessions: 0,
+      tasksDone: 0,
+      tasksOpen: 0,
+    };
+  }
+
+  for (const session of params.studySessions) {
+    if (
+      (params.startDate || params.endDate) &&
+      !inInclusiveRange(session.day_date, params.startDate, params.endDate)
+    ) {
+      continue;
+    }
+    const goalId = attributeFocusGoalId(session, taskGoalById);
+    if (!goalId || !summaries[goalId]) continue;
+    summaries[goalId].focusMinutes += session.duration_min;
+    summaries[goalId].focusSessions += 1;
+  }
+
+  for (const task of params.tasks) {
+    if (!task.goal_id || !summaries[task.goal_id]) continue;
+    if (task.status === 'todo') {
+      summaries[task.goal_id].tasksOpen += 1;
+    }
+    if (task.status === 'done' && task.completed_day_date) {
+      if (
+        (params.startDate || params.endDate) &&
+        !inInclusiveRange(task.completed_day_date, params.startDate, params.endDate)
+      ) {
+        continue;
+      }
+      summaries[task.goal_id].tasksDone += 1;
+    }
+  }
+
+  return summaries;
+}
+
+function emptyWeeklyReviewMetrics(weekStart: string): WeeklyReviewMetrics {
+  return {
+    weekStart,
+    weekEnd: shiftDayDate(weekStart, 6),
+    avgRecovery: null,
+    recoveryDays: 0,
+    avgSleepMin: null,
+    sleepDays: 0,
+    avgStrain: null,
+    strainDays: 0,
+    waterGoalDays: 0,
+    waterLoggedDays: 0,
+    totalWaterBottles: 0,
+    workoutsCount: 0,
+    tasksCompleted: 0,
+    mitCompleted: 0,
+    mitPlanned: 0,
+    protocolCompleted: 0,
+    protocolEligible: 0,
+    protocolRate: null,
+    focusMinutes: 0,
+    focusSessions: 0,
+    vaultCompleted: 0,
+    horizons: [],
+  };
+}
+
+function asFiniteNumber(value: unknown, fallback = 0): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function asNullableNumber(value: unknown): number | null {
+  if (value == null || value === '') return null;
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function asDayDate(value: unknown, fallback: string): string {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : fallback;
+}
+
+function normalizeHorizonSnapshots(raw: unknown): WeeklyReviewHorizonSnapshot[] {
+  if (!Array.isArray(raw)) return [];
+  const items: WeeklyReviewHorizonSnapshot[] = [];
+  for (const entry of raw) {
+    const obj = asObjectRecord(entry);
+    if (!obj) continue;
+    const goalId =
+      typeof obj.goalId === 'string'
+        ? obj.goalId
+        : typeof obj.goal_id === 'string'
+          ? obj.goal_id
+          : '';
+    if (!goalId) continue;
+    items.push({
+      goalId,
+      title: typeof obj.title === 'string' ? obj.title : '',
+      focusMinutes: asFiniteNumber(obj.focusMinutes ?? obj.focus_minutes, 0),
+      tasksDone: asFiniteNumber(obj.tasksDone ?? obj.tasks_done, 0),
+      tasksOpen: asFiniteNumber(obj.tasksOpen ?? obj.tasks_open, 0),
+    });
+  }
+  return items.slice(0, 6);
+}
+
+function countDedupedWorkouts(params: {
+  whoopWorkouts: WhoopWorkout[];
+  workoutSessions: Array<WorkoutSession & { sets: WorkoutSet[] }>;
+  startDate: string;
+  endDate: string;
+}): number {
+  const unified: Array<{ dayDate: string; startMs: number }> = [];
+  for (const workout of params.whoopWorkouts) {
+    const dayDate = getWorkoutLocalDayDate(workout);
+    if (!inInclusiveRange(dayDate, params.startDate, params.endDate)) continue;
+    unified.push({ dayDate, startMs: Date.parse(workout.start_time) || 0 });
+  }
+  for (const session of params.workoutSessions) {
+    if (!inInclusiveRange(session.day_date, params.startDate, params.endDate)) continue;
+    const startMs = Date.parse(session.started_at) || 0;
+    const overlapsWhoop = unified.some(
+      (row) => row.dayDate === session.day_date && Math.abs(row.startMs - startMs) <= 90 * 60_000,
+    );
+    if (overlapsWhoop) continue;
+    unified.push({ dayDate: session.day_date, startMs });
+  }
+  return unified.length;
+}
+
+export function compileWeeklyReviewMetrics(params: {
+  weekStart: string;
+  todayDate: string;
+  timezone: string;
+  allMetrics: WhoopDailyMetric[];
+  whoopWorkouts: WhoopWorkout[];
+  workoutSessions: Array<WorkoutSession & { sets: WorkoutSet[] }>;
+  hydrationByDay: Record<string, number>;
+  bottleSizeMl: number;
+  goalMl: number;
+  tasks: Task[];
+  habits: Habit[];
+  habitLogs: HabitLog[];
+  studySessions: StudySession[];
+  goals: Goal[];
+  vaultItems: VaultItem[];
+}): WeeklyReviewMetrics {
+  const weekStart = params.weekStart;
+  const weekEnd = shiftDayDate(weekStart, 6);
+  const protocolEnd = weekEnd < params.todayDate ? weekEnd : params.todayDate;
+
+  const weekMetrics = params.allMetrics.filter(
+    (metric) =>
+      inInclusiveRange(metric.day_date, weekStart, weekEnd) && isSubstantiveWhoopDay(metric),
+  );
+
+  const recoveryVals = weekMetrics
+    .map((metric) => toNum(metric.recovery_score))
+    .filter((value): value is number => value != null);
+  const sleepVals = weekMetrics
+    .map((metric) => toNum(metric.sleep_duration_min))
+    .filter((value): value is number => value != null);
+  const strainVals = weekMetrics
+    .filter((metric) => {
+      const strain = toNum(metric.strain);
+      if (strain == null || strain <= 0) return false;
+      if (metric.cycle_start && !metric.cycle_end) return false;
+      return true;
+    })
+    .map((metric) => toNum(metric.strain))
+    .filter((value): value is number => value != null);
+
+  let waterGoalDays = 0;
+  let waterLoggedDays = 0;
+  let totalWaterMl = 0;
+  for (const day of eachDayInclusive(weekStart, weekEnd)) {
+    const ml = params.hydrationByDay[day] ?? 0;
+    totalWaterMl += ml;
+    if (ml > 0) waterLoggedDays += 1;
+    if (params.goalMl > 0 && ml >= params.goalMl) waterGoalDays += 1;
+  }
+  const bottleSizeMl = params.bottleSizeMl > 0 ? params.bottleSizeMl : 500;
+  const totalWaterBottles = Math.round((totalWaterMl / bottleSizeMl) * 2) / 2;
+
+  const weekTasksDone = params.tasks.filter(
+    (task) =>
+      task.status === 'done' && inInclusiveRange(task.completed_day_date, weekStart, weekEnd),
+  );
+  const mitPlanned = params.tasks.filter(
+    (task) =>
+      task.is_priority === true && inInclusiveRange(task.scheduled_date, weekStart, weekEnd),
+  ).length;
+  const mitCompleted = params.tasks.filter(
+    (task) =>
+      task.is_priority === true &&
+      task.status === 'done' &&
+      inInclusiveRange(task.scheduled_date, weekStart, weekEnd),
+  ).length;
+
+  const protocol =
+    protocolEnd < weekStart
+      ? { completed: 0, eligible: 0, rate: null }
+      : computeHabitAdherenceWindow({
+          habits: params.habits,
+          habitLogs: params.habitLogs,
+          startDate: weekStart,
+          endDate: protocolEnd,
+          timezone: params.timezone,
+        });
+
+  const weekFocus = params.studySessions.filter((session) =>
+    inInclusiveRange(session.day_date, weekStart, weekEnd),
+  );
+
+  const vaultCompleted = params.vaultItems.filter(
+    (item) =>
+      item.status === 'done' && inInclusiveRange(item.completed_day_date, weekStart, weekEnd),
+  ).length;
+
+  const execution = computeHorizonExecution({
+    goals: params.goals,
+    tasks: params.tasks,
+    studySessions: params.studySessions,
+    startDate: weekStart,
+    endDate: weekEnd,
+  });
+
+  const horizons: WeeklyReviewHorizonSnapshot[] = params.goals
+    .filter((goal) => {
+      const summary = execution[goal.id];
+      const worked = Boolean(summary && (summary.focusMinutes > 0 || summary.tasksDone > 0));
+      return goal.status === 'active' || worked;
+    })
+    .map((goal) => {
+      const summary = execution[goal.id];
+      return {
+        goalId: goal.id,
+        title: goal.title,
+        focusMinutes: summary?.focusMinutes ?? 0,
+        tasksDone: summary?.tasksDone ?? 0,
+        tasksOpen: summary?.tasksOpen ?? 0,
+      };
+    })
+    .sort((a, b) => b.focusMinutes - a.focusMinutes || b.tasksDone - a.tasksDone)
+    .slice(0, 6);
+
+  return {
+    weekStart,
+    weekEnd,
+    avgRecovery: mean(recoveryVals, 0),
+    recoveryDays: recoveryVals.length,
+    avgSleepMin: mean(sleepVals, 0),
+    sleepDays: sleepVals.length,
+    avgStrain: mean(strainVals, 1),
+    strainDays: strainVals.length,
+    waterGoalDays,
+    waterLoggedDays,
+    totalWaterBottles,
+    workoutsCount: countDedupedWorkouts({
+      whoopWorkouts: params.whoopWorkouts,
+      workoutSessions: params.workoutSessions,
+      startDate: weekStart,
+      endDate: weekEnd,
+    }),
+    tasksCompleted: weekTasksDone.length,
+    mitCompleted,
+    mitPlanned,
+    protocolCompleted: protocol.completed,
+    protocolEligible: protocol.eligible,
+    protocolRate: protocol.rate,
+    focusMinutes: weekFocus.reduce((acc, session) => acc + session.duration_min, 0),
+    focusSessions: weekFocus.length,
+    vaultCompleted,
+    horizons,
+  };
+}
+
+export function normalizeWeeklyReview(row: WeeklyReviewRow): WeeklyReview {
+  const fallbackStart = isoWeekStartMonday(row.week_start_date);
+  let rawMetrics: unknown = row.metrics;
+  if (typeof rawMetrics === 'string') {
+    try {
+      rawMetrics = JSON.parse(rawMetrics) as unknown;
+    } catch {
+      rawMetrics = null;
+    }
+  }
+  const obj = asObjectRecord(rawMetrics);
+  const defaults = emptyWeeklyReviewMetrics(fallbackStart);
+  const metrics: WeeklyReviewMetrics = obj
+    ? {
+        weekStart: asDayDate(obj.weekStart ?? obj.week_start, defaults.weekStart),
+        weekEnd: asDayDate(obj.weekEnd ?? obj.week_end, defaults.weekEnd),
+        avgRecovery: asNullableNumber(obj.avgRecovery ?? obj.avg_recovery),
+        recoveryDays: asFiniteNumber(obj.recoveryDays ?? obj.recovery_days, 0),
+        avgSleepMin: asNullableNumber(obj.avgSleepMin ?? obj.avg_sleep_min),
+        sleepDays: asFiniteNumber(obj.sleepDays ?? obj.sleep_days, 0),
+        avgStrain: asNullableNumber(obj.avgStrain ?? obj.avg_strain),
+        strainDays: asFiniteNumber(obj.strainDays ?? obj.strain_days, 0),
+        waterGoalDays: asFiniteNumber(obj.waterGoalDays ?? obj.water_goal_days, 0),
+        waterLoggedDays: asFiniteNumber(obj.waterLoggedDays ?? obj.water_logged_days, 0),
+        totalWaterBottles: asFiniteNumber(obj.totalWaterBottles ?? obj.total_water_bottles, 0),
+        workoutsCount: asFiniteNumber(obj.workoutsCount ?? obj.workouts_count, 0),
+        tasksCompleted: asFiniteNumber(obj.tasksCompleted ?? obj.tasks_completed, 0),
+        mitCompleted: asFiniteNumber(obj.mitCompleted ?? obj.mit_completed, 0),
+        mitPlanned: asFiniteNumber(obj.mitPlanned ?? obj.mit_planned, 0),
+        protocolCompleted: asFiniteNumber(obj.protocolCompleted ?? obj.protocol_completed, 0),
+        protocolEligible: asFiniteNumber(obj.protocolEligible ?? obj.protocol_eligible, 0),
+        protocolRate: asNullableNumber(obj.protocolRate ?? obj.protocol_rate),
+        focusMinutes: asFiniteNumber(obj.focusMinutes ?? obj.focus_minutes, 0),
+        focusSessions: asFiniteNumber(obj.focusSessions ?? obj.focus_sessions, 0),
+        vaultCompleted: asFiniteNumber(obj.vaultCompleted ?? obj.vault_completed, 0),
+        horizons: normalizeHorizonSnapshots(obj.horizons),
+      }
+    : defaults;
+
+  return {
+    ...row,
+    metrics,
   };
 }
 

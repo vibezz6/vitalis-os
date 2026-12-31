@@ -23,6 +23,8 @@ export type GoalStatus = 'active' | 'completed' | 'paused';
 export type HabitCadence = 'daily' | 'weekly';
 export type HabitTimeOfDay = 'morning' | 'afternoon' | 'evening' | 'night' | 'anytime';
 export type TaskStatus = 'todo' | 'done' | 'archived';
+export type VaultKind = 'article' | 'video' | 'book' | 'tool' | 'reference';
+export type VaultStatus = 'queued' | 'active' | 'done';
 
 export type OSRange = 14 | 30 | 90;
 
@@ -53,6 +55,53 @@ export type HabitLog = Tables<'habit_logs'>;
 export type Goal = Tables<'goals'>;
 export type GoalMilestone = Tables<'goal_milestones'>;
 export type Scratchpad = Tables<'scratchpad'>;
+export type VaultItem = Tables<'vault_items'>;
+export type WeeklyReviewRow = Tables<'weekly_reviews'>;
+
+export interface WeeklyReviewHorizonSnapshot {
+  goalId: string;
+  title: string;
+  focusMinutes: number;
+  tasksDone: number;
+  tasksOpen: number;
+}
+
+export interface WeeklyReviewMetrics {
+  weekStart: string;
+  weekEnd: string;
+  avgRecovery: number | null;
+  recoveryDays: number;
+  avgSleepMin: number | null;
+  sleepDays: number;
+  avgStrain: number | null;
+  strainDays: number;
+  waterGoalDays: number;
+  waterLoggedDays: number;
+  totalWaterBottles: number;
+  workoutsCount: number;
+  tasksCompleted: number;
+  mitCompleted: number;
+  mitPlanned: number;
+  protocolCompleted: number;
+  protocolEligible: number;
+  protocolRate: number | null;
+  focusMinutes: number;
+  focusSessions: number;
+  vaultCompleted: number;
+  horizons: WeeklyReviewHorizonSnapshot[];
+}
+
+export interface WeeklyReview extends Omit<WeeklyReviewRow, 'metrics'> {
+  metrics: WeeklyReviewMetrics;
+}
+
+export interface HorizonExecutionSummary {
+  goalId: string;
+  focusMinutes: number;
+  focusSessions: number;
+  tasksDone: number;
+  tasksOpen: number;
+}
 
 export interface ActiveFocusSession {
   id: string;
@@ -64,6 +113,7 @@ export interface ActiveFocusSession {
   kind: FocusKind;
   subject: string;
   taskId: string | null;
+  goalId?: string | null;
 }
 
 export interface QuickNoteItem {
@@ -377,6 +427,8 @@ export interface OSPayload {
   goals: Goal[];
   goalMilestones: GoalMilestone[];
   scratchpad: Scratchpad | null;
+  vaultItems: VaultItem[];
+  weeklyReviews: WeeklyReview[];
   activeFocus: ActiveFocusSession | null;
   dayArchive: DaySummary[];
   stats: {

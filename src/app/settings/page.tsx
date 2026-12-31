@@ -15,6 +15,9 @@ import {
   LogOut,
   Plus,
   RefreshCw,
+  Repeat,
+  Target,
+  Timer,
   Trash,
   X,
 } from 'lucide-react';
@@ -24,16 +27,18 @@ import {
   formatHeightFeetInches,
   formatLastSynced,
   formatLiters,
+  formatMinutes,
   getClientTimeZone,
   isValidTimeZone,
 } from '@/lib/format';
 import { isSubstantiveWhoopDay } from '@/lib/analytics/insights';
 import { EQUIPMENT_LABELS, MUSCLE_LABELS } from '@/lib/gym/catalog';
-import type { EquipmentType, MuscleGroup, OSPayload, Profile, WhoopErrorCode } from '@/types/os';
+import type { EquipmentType, Goal, Habit, MuscleGroup, OSPayload, Profile, WhoopErrorCode } from '@/types/os';
 
 const SECTIONS = [
   { id: 'whoop-sync', label: 'WHOOP Sync' },
   { id: 'profile-goals', label: 'Hydration & Profile' },
+  { id: 'life-os', label: 'Life OS' },
   { id: 'exercises-data', label: 'Exercises & Data' },
   { id: 'account', label: 'Account' },
 ] as const;
@@ -187,6 +192,7 @@ function SettingsView() {
           <>
             <WhoopCard data={data} whoopParam={whoopParam} />
             <ProfileCard profile={data.profile} fallbackTimezone={data.timezone} />
+            <LifeOSCard data={data} />
             <ExercisesDataCard data={data} />
             <AccountCard email={data.user.email} />
           </>
@@ -836,6 +842,239 @@ function ProfileCard({ profile, fallbackTimezone }: { profile: Profile; fallback
 }
 
 /* ------------------------------------------------------------------ */
+/* Life OS                                                             */
+/* ------------------------------------------------------------------ */
+
+function horizonStatusLabel(status: Goal['status']): string {
+  if (status === 'paused') return 'Paused';
+  if (status === 'completed') return 'Completed';
+  return status;
+}
+
+function handleRenameImeEnter(
+  event: { key: string; nativeEvent: { isComposing: boolean }; preventDefault: () => void },
+  onSubmit: () => void,
+) {
+  if (event.key !== 'Enter') return;
+  if (event.nativeEvent.isComposing) {
+    event.preventDefault();
+    return;
+  }
+  event.preventDefault();
+  onSubmit();
+}
+
+function LifeOSCard({ data }: { data: OSPayload }) {
+  const { updateHabit, updateGoal } = useOS();
+  const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [renameId, setRenameId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+
+  const openTasks = data.tasks.filter((task) => task.status === 'todo').length;
+  const activeHabits = data.habits.filter((habit) => !habit.archived).length;
+  const activeHorizons = data.goals.filter((goal) => goal.status === 'active').length;
+  const archivedHabits = data.habits.filter((habit) => habit.archived);
+  const inactiveGoals = data.goals.filter((goal) => goal.status !== 'active');
+
+  async function restoreHabit(habit: Habit, name?: string) {
+    setBusyId(habit.id);
+    setFeedback(null);
+    const result = await updateHabit(
+      habit.id,
+      name != null ? { name, archived: false } : { archived: false },
+    );
+    setBusyId(null);
+    if (result.ok) {
+      setRenameId(null);
+      setRenameDraft('');
+      setFeedback({ ok: true, text: `Restored ${result.habit?.name ?? name ?? habit.name}.` });
+      return;
+    }
+    if (result.conflict) {
+      setRenameId(habit.id);
+      setRenameDraft((current) => (renameId === habit.id && current.trim() ? current : `${habit.name} (2)`));
+      setFeedback({
+        ok: false,
+        text: result.error || 'An active habit with that name already exists.',
+      });
+      return;
+    }
+    setFeedback({ ok: false, text: result.error || 'Could not restore this habit.' });
+  }
+
+  async function renameAndRestore(habit: Habit) {
+    const trimmed = renameDraft.trim();
+    if (!trimmed) {
+      setFeedback({ ok: false, text: 'Enter a habit name to restore.' });
+      return;
+    }
+    await restoreHabit(habit, trimmed);
+  }
+
+  async function reopenGoal(goal: Goal) {
+    setBusyId(goal.id);
+    setFeedback(null);
+    const result = await updateGoal(goal.id, { status: 'active' });
+    setBusyId(null);
+    if (result.ok) {
+      setFeedback({ ok: true, text: `Reopened ${goal.title}.` });
+      return;
+    }
+    setFeedback({ ok: false, text: result.error || 'Could not reopen this horizon.' });
+  }
+
+  return (
+    <section id="life-os" aria-labelledby="life-os-title" className={CARD}>
+      <header className="flex flex-col gap-1">
+        <h2 id="life-os-title" className={CARD_TITLE}>
+          Life OS
+        </h2>
+        <p className={CARD_DESC}>Tasks, habits, horizons, and recent focus.</p>
+      </header>
+
+      <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <MetricTile
+          label="Open tasks"
+          value={openTasks}
+          unit={plural(openTasks, 'task', 'tasks')}
+          icon={<ListChecks className="h-[18px] w-[18px]" />}
+        />
+        <MetricTile
+          label="Active habits"
+          value={activeHabits}
+          unit={plural(activeHabits, 'habit', 'habits')}
+          icon={<Repeat className="h-[18px] w-[18px]" />}
+        />
+        <MetricTile
+          label="Active horizons"
+          value={activeHorizons}
+          unit={plural(activeHorizons, 'horizon', 'horizons')}
+          icon={<Target className="h-[18px] w-[18px]" />}
+        />
+        <MetricTile
+          label="7d focus"
+          value={formatMinutes(data.stats.weeklyFocusMinutes)}
+          icon={<Timer className="h-[18px] w-[18px]" />}
+        />
+      </dl>
+
+      <div className="flex flex-col gap-3">
+        <h3 className={BLOCK_TITLE}>Archived habits</h3>
+        {archivedHabits.length === 0 ? (
+          <p className={CARD_DESC}>No archived habits.</p>
+        ) : (
+          <ul className="flex flex-col divide-y divide-outline-subtle rounded-xl border border-outline-subtle bg-surface">
+            {archivedHabits.map((habit) => {
+              const renaming = renameId === habit.id;
+              const busy = busyId === habit.id;
+              return (
+                <li key={habit.id} className="flex flex-col gap-3 px-3.5 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="min-w-0 truncate font-body text-[14px] text-on-surface">{habit.name}</span>
+                    {renaming ? null : (
+                      <button
+                        type="button"
+                        onClick={() => void restoreHabit(habit)}
+                        disabled={busyId != null}
+                        className={BTN_SECONDARY}
+                      >
+                        {busy ? 'Restoring…' : 'Restore'}
+                      </button>
+                    )}
+                  </div>
+                  {renaming ? (
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                      <label htmlFor={`restore-habit-${habit.id}`} className="sr-only">
+                        New name for {habit.name}
+                      </label>
+                      <input
+                        id={`restore-habit-${habit.id}`}
+                        type="text"
+                        autoComplete="off"
+                        maxLength={80}
+                        value={renameDraft}
+                        onChange={(event) => setRenameDraft(event.target.value)}
+                        onKeyDown={(event) =>
+                          handleRenameImeEnter(event, () => {
+                            void renameAndRestore(habit);
+                          })
+                        }
+                        className={INPUT}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void renameAndRestore(habit)}
+                        disabled={busyId != null}
+                        className={BTN_SECONDARY}
+                      >
+                        {busy ? 'Restoring…' : 'Rename & restore'}
+                      </button>
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      <div className="flex flex-col gap-3">
+        <h3 className={BLOCK_TITLE}>Paused &amp; completed horizons</h3>
+        {inactiveGoals.length === 0 ? (
+          <p className={CARD_DESC}>No paused or completed horizons.</p>
+        ) : (
+          <ul className="flex flex-col divide-y divide-outline-subtle rounded-xl border border-outline-subtle bg-surface">
+            {inactiveGoals.map((goal) => {
+              const busy = busyId === goal.id;
+              return (
+                <li key={goal.id} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="truncate font-body text-[14px] text-on-surface">{goal.title}</span>
+                    <span className={MONO}>{horizonStatusLabel(goal.status)}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void reopenGoal(goal)}
+                    disabled={busyId != null}
+                    className={BTN_SECONDARY}
+                  >
+                    {busy ? 'Reopening…' : 'Reopen'}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      <FeedbackLine feedback={feedback} />
+
+      <footer className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-outline-subtle pt-4">
+        <Link
+          href="/today"
+          className={`inline-flex min-h-11 items-center font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS}`}
+        >
+          Open Today →
+        </Link>
+        <Link
+          href="/today?view=vault"
+          className={`inline-flex min-h-11 items-center font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS}`}
+        >
+          Open Vault →
+        </Link>
+        <Link
+          href="/journal?view=review"
+          className={`inline-flex min-h-11 items-center font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS}`}
+        >
+          Weekly Review →
+        </Link>
+      </footer>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /* Exercises & Data                                                    */
 /* ------------------------------------------------------------------ */
 
@@ -877,15 +1116,16 @@ function MetricTile({
   icon,
 }: {
   label: string;
-  value: number;
-  unit: string;
+  value: number | string;
+  unit?: string;
   icon: ReactNode;
 }) {
   return (
     <div className="relative flex flex-col gap-1 rounded-xl border border-outline-subtle bg-surface-container-low/60 p-4 pr-12">
       <dt className={LABEL}>{label}</dt>
       <dd className="font-mono text-[14px] leading-5 text-on-surface tabular-nums">
-        {value} {unit}
+        {value}
+        {unit ? ` ${unit}` : ''}
         <span className="absolute top-1/2 right-4 -translate-y-1/2 text-on-surface-muted" aria-hidden="true">
           {icon}
         </span>

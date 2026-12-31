@@ -9,7 +9,17 @@ import {
   formatBottlesLabel,
   formatLiters,
   getClientTodayDate,
+  getHourInTimeZone,
 } from '@/lib/format';
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function middayExpectedBottles(hour: number, goalBottles: number): number {
+  const fraction = clamp((hour - 8) / 14, 0, 1);
+  return Math.round(fraction * goalBottles * 2) / 2;
+}
 
 interface WaterBottleCardProps {
   dayDate?: string;
@@ -39,6 +49,23 @@ export function WaterBottleCard({ dayDate, variant = 'card' }: WaterBottleCardPr
     overflowBottles >= 0.25 ? `+${formatBottleCount(overflowBottles * bottleSizeMl, bottleSizeMl)}` : null;
 
   const progressText = `${(Math.round(filledExact * 2) / 2).toString()} of ${goalBottles} bottles`;
+
+  const viewingToday = !dayDate || dayDate === data.todayDate;
+  const localHour = getHourInTimeZone(new Date(), data.timezone);
+  const expectedBottles = middayExpectedBottles(localHour, goalBottles);
+  const showPaceCue =
+    viewingToday &&
+    localHour >= 12 &&
+    localHour < 23 &&
+    dayMl < goalMl &&
+    expectedBottles - filledExact >= 0.5;
+  const paceCue = showPaceCue ? (
+    <p className="font-mono text-[12px] text-on-surface-muted tabular-nums">
+      Pace ·{' '}
+      <span className="text-water-cyan">{formatBottleCount(dayMl, bottleSizeMl)}</span> of{' '}
+      {formatBottleCount(expectedBottles * bottleSizeMl, bottleSizeMl)} expected
+    </p>
+  ) : null;
 
   function handleAdd(amountMl: number) {
     setError(null);
@@ -74,13 +101,16 @@ export function WaterBottleCard({ dayDate, variant = 'card' }: WaterBottleCardPr
     return (
       <div className="flex flex-col gap-2.5 rounded-xl border border-outline-subtle bg-surface-container-low/60 p-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-baseline gap-2.5">
-            <span className="font-mono text-[14px] font-medium text-water-cyan tabular-nums">
-              {formatBottlesLabel(dayMl, goalBottles, bottleSizeMl)}
-            </span>
-            <span className="font-mono text-[11px] text-on-surface-muted tabular-nums">
-              {formatLiters(dayMl)} of {formatLiters(goalMl)}
-            </span>
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <div className="flex items-baseline gap-2.5">
+              <span className="font-mono text-[14px] font-medium text-water-cyan tabular-nums">
+                {formatBottlesLabel(dayMl, goalBottles, bottleSizeMl)}
+              </span>
+              <span className="font-mono text-[11px] text-on-surface-muted tabular-nums">
+                {formatLiters(dayMl)} of {formatLiters(goalMl)}
+              </span>
+            </div>
+            {paceCue}
           </div>
           <div className="flex items-center gap-1.5">
             <button
@@ -181,6 +211,7 @@ export function WaterBottleCard({ dayDate, variant = 'card' }: WaterBottleCardPr
         <p className="font-mono text-[12px] text-on-surface-muted tabular-nums">
           {formatLiters(dayMl)} of {formatLiters(goalMl)}
         </p>
+        {paceCue}
       </div>
 
       {/* Visual Bottle Capsules Bar */}

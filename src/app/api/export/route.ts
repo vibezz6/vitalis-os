@@ -35,6 +35,8 @@ export async function GET(request: Request) {
     goals,
     goalMilestones,
     scratchpad,
+    vaultItems,
+    weeklyReviews,
   ] = await Promise.all([
     supabase.from('profiles').select('*').eq('id', user.id).maybeSingle(),
     supabase
@@ -105,6 +107,16 @@ export async function GET(request: Request) {
       .order('sort_order', { ascending: true })
       .order('created_at', { ascending: true }),
     supabase.from('scratchpad').select('*').eq('user_id', user.id).maybeSingle(),
+    supabase
+      .from('vault_items')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('created_at', { ascending: false }),
+    supabase
+      .from('weekly_reviews')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('week_start_date', { ascending: false }),
   ]);
 
   const queryError =
@@ -124,7 +136,9 @@ export async function GET(request: Request) {
     habitLogs.error ||
     goals.error ||
     goalMilestones.error ||
-    scratchpad.error;
+    scratchpad.error ||
+    vaultItems.error ||
+    weeklyReviews.error;
   if (queryError) {
     return NextResponse.json({ error: queryError.message }, { status: 500 });
   }
@@ -289,6 +303,8 @@ export async function GET(request: Request) {
     goals: goals.data ?? [],
     goalMilestones: goalMilestones.data ?? [],
     scratchpad: scratchpad.data ?? null,
+    vaultItems: vaultItems.data ?? [],
+    weeklyReviews: weeklyReviews.data ?? [],
   };
 
   return new NextResponse(JSON.stringify(exportPayload, null, 2), {

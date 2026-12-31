@@ -79,6 +79,33 @@ function normalizePriority(input: {
   return { is_priority: isPriority, priority_slot: slot };
 }
 
+async function loadPriorityScopeTasks(
+  supabase: Awaited<ReturnType<typeof getAuthenticatedOwner>>['supabase'],
+  userId: string,
+  scheduledDate: string | null,
+) {
+  let query = supabase.from('tasks').select('*').eq('user_id', userId);
+
+  if (scheduledDate) {
+    query = query
+      .eq('scheduled_date', scheduledDate)
+      .or(`status.eq.todo,completed_day_date.eq.${scheduledDate}`);
+  } else {
+    query = query.is('scheduled_date', null).eq('status', 'todo');
+  }
+
+  return query
+    .order('sort_order', { ascending: true })
+    .order('created_at', { ascending: false })
+    .limit(400);
+}
+
+function withPrioritizedTask<T extends { id: string }>(rows: T[] | null, prioritized: T): T[] {
+  const list = rows ?? [];
+  if (list.some((row) => row.id === prioritized.id)) return list;
+  return [prioritized, ...list];
+}
+
 export async function GET() {
   const { supabase, user } = await getAuthenticatedOwner();
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -181,6 +208,7 @@ export async function POST(request: Request) {
   });
 
   if (priorityError || !prioritized) {
+    await supabase.from('tasks').delete().eq('id', data.id).eq('user_id', user.id);
     metric('tasks.created', 1, { outcome: 'error' });
     return NextResponse.json(
       { error: priorityError?.message || 'Could not set task priority' },
@@ -188,8 +216,21 @@ export async function POST(request: Request) {
     );
   }
 
+  const { data: refreshedScopeTasks, error: scopeError } = await loadPriorityScopeTasks(
+    supabase,
+    user.id,
+    prioritized.scheduled_date,
+  );
+  if (scopeError) {
+    metric('tasks.created', 1, { outcome: 'error' });
+    return NextResponse.json({ error: scopeError.message }, { status: 500 });
+  }
+
   metric('tasks.created', 1, { outcome: 'success' });
-  return NextResponse.json({ task: prioritized }, { status: 201 });
+  return NextResponse.json(
+    { task: prioritized, tasks: withPrioritizedTask(refreshedScopeTasks, prioritized) },
+    { status: 201 },
+  );
 }
 
 export async function PATCH(request: Request) {
@@ -261,7 +302,16 @@ export async function PATCH(request: Request) {
         { status: statusForDbError(error?.code) },
       );
     }
-    return NextResponse.json({ task: data });
+
+    const { data: refreshedScopeTasks, error: scopeError } = await loadPriorityScopeTasks(
+      supabase,
+      user.id,
+      data.scheduled_date,
+    );
+    if (scopeError) {
+      return NextResponse.json({ error: scopeError.message }, { status: 500 });
+    }
+    return NextResponse.json({ task: data, tasks: withPrioritizedTask(refreshedScopeTasks, data) });
   }
 
   if (payload.action === 'reorder') {

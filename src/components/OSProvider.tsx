@@ -18,6 +18,7 @@ import {
   computeHabitAdherenceWindow,
   computePersonalInsights,
   isSubstantiveWhoopDay,
+  normalizeWeeklyReview,
   parseActiveFocus,
   resolveCurrentVitals,
   shiftDayDate,
@@ -50,6 +51,12 @@ import type {
   StudySession,
   Task,
   TimeOfDay,
+  VaultItem,
+  VaultKind,
+  VaultStatus,
+  WeeklyReview,
+  WeeklyReviewMetrics,
+  WeeklyReviewRow,
   WhoopErrorCode,
 } from '@/types/os';
 
@@ -71,6 +78,7 @@ export interface StudySessionInput {
   notes?: string | null;
   kind?: FocusKind;
   task_id?: string | null;
+  goal_id?: string | null;
   mode?: FocusMode | null;
   planned_min?: number | null;
   started_at?: string;
@@ -144,6 +152,7 @@ export interface StartFocusInput {
   plannedMin?: number | null;
   kind?: FocusKind;
   taskId?: string | null;
+  goalId?: string | null;
 }
 
 export interface CompleteFocusOptions {
@@ -151,6 +160,40 @@ export interface CompleteFocusOptions {
   notes?: string | null;
   subjectOverride?: string;
   minDurationOverride?: number;
+  allowShort?: boolean;
+  goalId?: string | null;
+}
+
+export interface UpdateHabitPatch {
+  name?: string;
+  cadence?: HabitCadence;
+  target_days_per_week?: number;
+  time_of_day?: HabitTimeOfDay | null;
+  archived?: boolean;
+}
+
+export interface CreateVaultItemInput {
+  title: string;
+  url?: string | null;
+  kind?: VaultKind;
+  notes?: string | null;
+  goal_id?: string | null;
+}
+
+export interface UpdateVaultItemPatch {
+  title?: string;
+  url?: string | null;
+  kind?: VaultKind;
+  notes?: string | null;
+  goal_id?: string | null;
+}
+
+export interface SaveWeeklyReviewInput {
+  weekStart: string;
+  metrics: WeeklyReviewMetrics;
+  biggestWin: string | null;
+  friction: string | null;
+  nextFocus: string | null;
 }
 
 interface OSContextValue {
@@ -217,6 +260,10 @@ interface OSContextValue {
     habitId: string,
     archived?: boolean,
   ) => Promise<{ ok: boolean; habit?: Habit; error?: string }>;
+  updateHabit: (
+    habitId: string,
+    patch: UpdateHabitPatch,
+  ) => Promise<{ ok: boolean; habit?: Habit; conflict?: boolean; error?: string }>;
   toggleHabit: (
     habitId: string,
     dayDate?: string,
@@ -242,10 +289,31 @@ interface OSContextValue {
     done: boolean,
     doneDayDate?: string,
   ) => Promise<{ ok: boolean; milestone?: GoalMilestone; error?: string }>;
+  updateGoalMilestone: (
+    milestoneId: string,
+    goalId: string,
+    patch: { title?: string; target_date?: string | null },
+  ) => Promise<{ ok: boolean; milestone?: GoalMilestone; error?: string }>;
   deleteGoalMilestone: (milestoneId: string) => Promise<{ ok: boolean; error?: string }>;
   saveScratchpad: (
     body: string,
   ) => Promise<{ ok: boolean; scratchpad?: Scratchpad; error?: string }>;
+  createVaultItem: (
+    input: CreateVaultItemInput,
+  ) => Promise<{ ok: boolean; item?: VaultItem; error?: string }>;
+  updateVaultItem: (
+    id: string,
+    patch: UpdateVaultItemPatch,
+  ) => Promise<{ ok: boolean; item?: VaultItem; error?: string }>;
+  setVaultItemStatus: (
+    id: string,
+    status: VaultStatus,
+    dayDate?: string,
+  ) => Promise<{ ok: boolean; item?: VaultItem; error?: string }>;
+  deleteVaultItem: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  saveWeeklyReview: (
+    input: SaveWeeklyReviewInput,
+  ) => Promise<{ ok: boolean; review?: WeeklyReview; error?: string }>;
   activeFocus: ActiveFocusSession | null;
   startFocus: (input: StartFocusInput) => void;
   pauseFocus: () => void;
@@ -260,6 +328,7 @@ interface OSContextValue {
 const OSContext = createContext<OSContextValue | null>(null);
 const PUBLIC_ROUTES = ['/login', '/privacy'];
 const ACTIVE_FOCUS_KEY = 'malexos:active-focus:v1';
+const ACTIVE_FOCUS_DISMISSED_KEY = 'malexos:active-focus-dismissed:v1';
 const ACTIVE_FOCUS_EVENT = 'malexos:active-focus';
 
 function createClientId(): string {
@@ -320,9 +389,30 @@ function writeLocalActiveFocus(session: ActiveFocusSession | null) {
   }
 }
 
+function writeDismissedFocusId(id: string | null) {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!id) window.localStorage.removeItem(ACTIVE_FOCUS_DISMISSED_KEY);
+    else window.localStorage.setItem(ACTIVE_FOCUS_DISMISSED_KEY, id);
+  } catch {
+    // Storage can be unavailable in private browsing; in-memory state still works.
+  }
+  try {
+    window.dispatchEvent(new Event(ACTIVE_FOCUS_EVENT));
+  } catch {
+    // Ignore environments where Event dispatch is unavailable.
+  }
+}
+
 function subscribeActiveFocus(onStoreChange: () => void) {
   const onStorage = (event: StorageEvent) => {
-    if (event.key === ACTIVE_FOCUS_KEY || event.key === null) onStoreChange();
+    if (
+      event.key === ACTIVE_FOCUS_KEY ||
+      event.key === ACTIVE_FOCUS_DISMISSED_KEY ||
+      event.key === null
+    ) {
+      onStoreChange();
+    }
   };
   window.addEventListener('storage', onStorage);
   window.addEventListener(ACTIVE_FOCUS_EVENT, onStoreChange);
@@ -341,6 +431,18 @@ function getActiveFocusSnapshot(): string {
 }
 
 function getActiveFocusServerSnapshot(): string {
+  return '';
+}
+
+function getDismissedFocusSnapshot(): string {
+  try {
+    return window.localStorage.getItem(ACTIVE_FOCUS_DISMISSED_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function getDismissedFocusServerSnapshot(): string {
   return '';
 }
 
@@ -376,7 +478,14 @@ function sanitizeFocusSession(session: ActiveFocusSession): ActiveFocusSession {
     plannedMin: sanitizePlannedMin(session.plannedMin),
     subject: session.subject.trim().slice(0, 80),
     taskId: isUuid(session.taskId) ? session.taskId : null,
+    goalId: isUuid(session.goalId) ? session.goalId : null,
   };
+}
+
+function mergeTaskRows(existing: Task[], rows: Task[]): Task[] {
+  const byId = new Map(existing.map((task) => [task.id, task]));
+  for (const row of rows) byId.set(row.id, row);
+  return Array.from(byId.values());
 }
 
 function rebuildDerived(base: OSPayload, liveFocus: ActiveFocusSession | null): OSPayload {
@@ -457,7 +566,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
   const [range, setRangeState] = useState<OSRange>(14);
   const [syncing, setSyncing] = useState(false);
   const [syncMode, setSyncMode] = useState<'incremental' | 'backfill' | null>(null);
-  const [focusDismissed, setFocusDismissed] = useState(false);
+  const [liveDayTick, setLiveDayTick] = useState(0);
   const storedFocusRaw = useSyncExternalStore(
     subscribeActiveFocus,
     getActiveFocusSnapshot,
@@ -466,6 +575,11 @@ export function OSProvider({ children }: { children: ReactNode }) {
   const storedFocus = useMemo(
     () => (storedFocusRaw ? parseActiveFocus(storedFocusRaw) : null),
     [storedFocusRaw],
+  );
+  const storedDismissedId = useSyncExternalStore(
+    subscribeActiveFocus,
+    getDismissedFocusSnapshot,
+    getDismissedFocusServerSnapshot,
   );
 
   // Pending optimistic overlays (preserved across background server refreshes!)
@@ -486,12 +600,17 @@ export function OSProvider({ children }: { children: ReactNode }) {
   const [pendingMilestoneUpserts, setPendingMilestoneUpserts] = useState<GoalMilestone[]>([]);
   const [pendingMilestoneDeletes, setPendingMilestoneDeletes] = useState<Set<string>>(new Set());
   const [pendingScratchpad, setPendingScratchpad] = useState<Scratchpad | null>(null);
+  const [pendingVaultUpserts, setPendingVaultUpserts] = useState<VaultItem[]>([]);
+  const [pendingVaultDeletes, setPendingVaultDeletes] = useState<Set<string>>(new Set());
 
   const fetchSeqRef = useRef(0);
+  const fetchOSRef = useRef<() => Promise<void>>(async () => undefined);
   const hydratedFromServerRef = useRef(false);
   const serverBootstrapSettledRef = useRef(false);
   const autoSyncTriggeredRef = useRef(false);
   const lastFetchedAtRef = useRef(0);
+  const lastMutationAtRef = useRef(0);
+  const staleFetchRetryRef = useRef(false);
   const rangeTouchedRef = useRef(false);
   const waterQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const journalQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
@@ -500,6 +619,8 @@ export function OSProvider({ children }: { children: ReactNode }) {
   const taskQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const habitQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const goalQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
+  const vaultQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
+  const reviewsQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const scratchpadQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const scratchpadSeqRef = useRef(0);
   const focusQueueRef = useRef<Promise<unknown>>(Promise.resolve());
@@ -508,10 +629,11 @@ export function OSProvider({ children }: { children: ReactNode }) {
     () => parseActiveFocus(serverData?.activeFocus ?? null),
     [serverData?.activeFocus],
   );
-  const activeFocus = useMemo(
-    () => storedFocus ?? (focusDismissed ? null : serverFocus),
-    [focusDismissed, serverFocus, storedFocus],
-  );
+  const activeFocus = useMemo(() => {
+    if (storedFocus) return storedFocus;
+    if (serverFocus && serverFocus.id !== storedDismissedId) return serverFocus;
+    return null;
+  }, [serverFocus, storedDismissedId, storedFocus]);
 
   const upsertPendingTasks = useCallback((rows: Task[]) => {
     setPendingTaskUpserts((prev) => {
@@ -531,14 +653,16 @@ export function OSProvider({ children }: { children: ReactNode }) {
     writeLocalActiveFocus(safeSession);
     const run = async () => {
       try {
-        if (safeSession) {
-          await fetch('/api/focus', {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ activeFocus: safeSession }),
-          });
-        } else {
-          await fetch('/api/focus', { method: 'DELETE' });
+        const res = safeSession
+          ? await fetch('/api/focus', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ activeFocus: safeSession }),
+            })
+          : await fetch('/api/focus', { method: 'DELETE' });
+        if (!res.ok) {
+          // Focus persistence is quiet; localStorage remains the live source of truth.
+          return;
         }
       } catch {
         // Focus persistence is quiet; localStorage remains the live source of truth.
@@ -550,9 +674,10 @@ export function OSProvider({ children }: { children: ReactNode }) {
 
   const applyActiveFocus = useCallback(
     (session: ActiveFocusSession | null, persist: boolean) => {
-      setFocusDismissed(session == null);
+      if (session) writeDismissedFocusId(null);
       if (persist) persistFocus(session);
-      else writeLocalActiveFocus(session);
+      else writeLocalActiveFocus(session ? sanitizeFocusSession(session) : null);
+      setServerData((prev) => (prev ? { ...prev, activeFocus: session } : prev));
     },
     [persistFocus],
   );
@@ -560,6 +685,8 @@ export function OSProvider({ children }: { children: ReactNode }) {
   // Compose live optimistic view on top of latest server snapshot
   const data = useMemo<OSPayload | null>(() => {
     if (!serverData) return null;
+    void liveDayTick;
+    const effectiveTodayDate = getClientTodayDate(serverData.timezone);
 
     const existingWaterIds = new Set(serverData.hydration.logs.map((l) => l.id));
     const mergedWaterLogs = [
@@ -642,10 +769,17 @@ export function OSProvider({ children }: { children: ReactNode }) {
     )
       .filter((milestone) => !deletedGoalIds.has(milestone.goal_id))
       .sort((a, b) => a.sort_order - b.sort_order || (a.created_at < b.created_at ? -1 : 1));
+    const mergedVault = mergeById(
+      serverData.vaultItems ?? [],
+      pendingVaultUpserts,
+      pendingVaultDeletes,
+    ).sort((a, b) => a.sort_order - b.sort_order || (a.created_at < b.created_at ? 1 : -1));
 
     return rebuildDerived(
       {
         ...serverData,
+        todayDate: effectiveTodayDate,
+        currentVitals: resolveCurrentVitals(serverData.allHistoryMetrics, effectiveTodayDate),
         hydration: {
           ...serverData.hydration,
           logs: mergedWaterLogs,
@@ -658,6 +792,8 @@ export function OSProvider({ children }: { children: ReactNode }) {
         goals: mergedGoals,
         goalMilestones: mergedMilestones,
         scratchpad: pendingScratchpad ?? serverData.scratchpad ?? null,
+        vaultItems: mergedVault,
+        weeklyReviews: serverData.weeklyReviews ?? [],
       },
       activeFocus,
     );
@@ -678,7 +814,10 @@ export function OSProvider({ children }: { children: ReactNode }) {
     pendingMilestoneUpserts,
     pendingMilestoneDeletes,
     pendingScratchpad,
+    pendingVaultUpserts,
+    pendingVaultDeletes,
     activeFocus,
+    liveDayTick,
   ]);
 
   // 0ms client-side insights recomputation when switching 14D / 30D / 90D
@@ -705,6 +844,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
     if (isPublicRoute) return;
     const seq = ++fetchSeqRef.current;
     const tz = getClientTimeZone();
+    const startedAt = Date.now();
 
     try {
       const res = await fetch(`/api/os?tz=${encodeURIComponent(tz)}`, { cache: 'no-store' });
@@ -723,6 +863,17 @@ export function OSProvider({ children }: { children: ReactNode }) {
       const payload = (await res.json()) as OSPayload;
       if (seq !== fetchSeqRef.current) return;
 
+      if (lastMutationAtRef.current > startedAt) {
+        if (!staleFetchRetryRef.current) {
+          staleFetchRetryRef.current = true;
+          void fetchOSRef.current();
+        } else {
+          staleFetchRetryRef.current = false;
+        }
+        return;
+      }
+      staleFetchRetryRef.current = false;
+
       lastFetchedAtRef.current = Date.now();
       if (!rangeTouchedRef.current) {
         const substantiveCount = payload.allHistoryMetrics.filter(isSubstantiveWhoopDay).length;
@@ -739,6 +890,10 @@ export function OSProvider({ children }: { children: ReactNode }) {
       }
     }
   }, [isPublicRoute, router]);
+
+  useEffect(() => {
+    fetchOSRef.current = fetchOS;
+  }, [fetchOS]);
 
   const hydrateInitialData = useCallback(
     (payload: OSPayload | null) => {
@@ -851,17 +1006,19 @@ export function OSProvider({ children }: { children: ReactNode }) {
     if (isPublicRoute || !serverData?.timezone) return;
     const waitMs = msUntilNextMidnight(serverData.timezone);
     const timer = window.setTimeout(() => {
+      setLiveDayTick((tick) => tick + 1);
       autoSyncTriggeredRef.current = false;
       void fetchOS();
     }, waitMs);
     return () => window.clearTimeout(timer);
-  }, [fetchOS, isPublicRoute, serverData?.timezone, serverData?.todayDate]);
+  }, [fetchOS, isPublicRoute, liveDayTick, serverData?.timezone, serverData?.todayDate]);
 
   // Refresh quietly when returning to tab after >10m or after midnight date rollover
   useEffect(() => {
     if (isPublicRoute) return;
     const onVisible = () => {
       if (document.visibilityState !== 'visible') return;
+      setLiveDayTick((tick) => tick + 1);
       const nowToday = getClientTodayDate(serverData?.timezone);
       const dayChanged = Boolean(serverData && serverData.todayDate !== nowToday);
       const staleView = Date.now() - lastFetchedAtRef.current > 10 * 60_000;
@@ -874,11 +1031,12 @@ export function OSProvider({ children }: { children: ReactNode }) {
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [fetchOS, isPublicRoute, serverData]);
 
-  // If localStorage is empty, copy the server focus session into localStorage once
+  // Adopt a cross-device server session only when it is not dismissed and no local session is live
   useEffect(() => {
-    if (isPublicRoute || focusDismissed || storedFocus || !serverFocus) return;
+    if (isPublicRoute || storedFocus || !serverFocus) return;
+    if (serverFocus.id === storedDismissedId) return;
     writeLocalActiveFocus(sanitizeFocusSession(serverFocus));
-  }, [focusDismissed, isPublicRoute, serverFocus, storedFocus]);
+  }, [isPublicRoute, serverFocus, storedDismissedId, storedFocus]);
 
   const setRange = useCallback((nextRange: OSRange) => {
     rangeTouchedRef.current = true;
@@ -987,6 +1145,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
               : prev,
           );
           setPendingWaterAdds((prev) => prev.filter((l) => l.id !== clientId));
+          lastMutationAtRef.current = Date.now();
           return { ok: true, log: savedLog };
         } catch {
           setPendingWaterAdds((prev) => prev.filter((l) => l.id !== clientId));
@@ -1047,6 +1206,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
             next.delete(targetLog.id);
             return next;
           });
+          lastMutationAtRef.current = Date.now();
           return { ok: true, removed: targetLog };
         } catch {
           setPendingWaterDeletes((prev) => {
@@ -1067,6 +1227,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
   );
 
   const applyEntryUpdate = useCallback((entry: DailyEntry) => {
+    lastMutationAtRef.current = Date.now();
     setServerData((prev) => {
       if (!prev) return prev;
       const filtered = prev.dailyEntries.filter((e) => e.day_date !== entry.day_date);
@@ -1247,6 +1408,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
         task_id: input.task_id ?? null,
         mode: input.mode ?? null,
         planned_min: input.planned_min ?? null,
+        goal_id: input.goal_id ?? null,
       };
 
       setPendingStudyAdds((prev) => [optimisticSession, ...prev]);
@@ -1268,6 +1430,12 @@ export function OSProvider({ children }: { children: ReactNode }) {
                   ? input.task_id
                   : isUuid(input.task_id)
                     ? input.task_id
+                    : null,
+              goal_id:
+                input.goal_id == null
+                  ? input.goal_id
+                  : isUuid(input.goal_id)
+                    ? input.goal_id
                     : null,
             }),
           });
@@ -1292,6 +1460,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
               : prev,
           );
           setPendingStudyAdds((prev) => prev.filter((s) => s.id !== clientId));
+          lastMutationAtRef.current = Date.now();
           return { ok: true, session: saved };
         } catch {
           setPendingStudyAdds((prev) => prev.filter((s) => s.id !== clientId));
@@ -1338,6 +1507,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           next.delete(id);
           return next;
         });
+        lastMutationAtRef.current = Date.now();
         return { ok: true };
       } catch {
         setPendingStudyDeletes((prev) => {
@@ -1435,18 +1605,22 @@ export function OSProvider({ children }: { children: ReactNode }) {
             clearPendingTasks([clientId]);
             return { ok: false, error: 'Session expired.' };
           }
-          const json = (await res.json().catch(() => ({}))) as { task?: Task; error?: string };
+          const json = (await res.json().catch(() => ({}))) as {
+            task?: Task;
+            tasks?: Task[];
+            error?: string;
+          };
           if (!res.ok || !json.task) {
             clearPendingTasks([clientId]);
             return { ok: false, error: json.error || 'Could not create task.' };
           }
           const saved = json.task;
+          const savedRows = json.tasks && json.tasks.length > 0 ? json.tasks : [saved];
           setServerData((prev) =>
-            prev
-              ? { ...prev, tasks: [saved, ...prev.tasks.filter((task) => task.id !== saved.id)] }
-              : prev,
+            prev ? { ...prev, tasks: mergeTaskRows(prev.tasks, savedRows) } : prev,
           );
-          clearPendingTasks([clientId]);
+          clearPendingTasks([clientId, ...savedRows.map((row) => row.id)]);
+          lastMutationAtRef.current = Date.now();
           return { ok: true, task: saved };
         } catch {
           clearPendingTasks([clientId]);
@@ -1509,6 +1683,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
               : prev,
           );
           clearPendingTasks([taskId]);
+          lastMutationAtRef.current = Date.now();
           return { ok: true, task: saved };
         } catch {
           clearPendingTasks([taskId]);
@@ -1577,14 +1752,17 @@ export function OSProvider({ children }: { children: ReactNode }) {
             clearPendingTasks(touchedIds);
             return { ok: false, error: json.error || 'Could not update task priority.' };
           }
-          const savedRows = json.tasks ?? (json.task ? [json.task, ...displacedOptimistic] : []);
-          setServerData((prev) => {
-            if (!prev) return prev;
-            const byId = new Map(prev.tasks.map((task) => [task.id, task]));
-            for (const row of savedRows) byId.set(row.id, row);
-            return { ...prev, tasks: Array.from(byId.values()) };
-          });
-          clearPendingTasks(touchedIds);
+          const savedRows =
+            json.tasks && json.tasks.length > 0
+              ? json.tasks
+              : json.task
+                ? [json.task, ...displacedOptimistic]
+                : [];
+          setServerData((prev) =>
+            prev ? { ...prev, tasks: mergeTaskRows(prev.tasks, savedRows) } : prev,
+          );
+          clearPendingTasks([...touchedIds, ...savedRows.map((row) => row.id)]);
+          lastMutationAtRef.current = Date.now();
           return { ok: true, task: json.task ?? savedRows[0] };
         } catch {
           clearPendingTasks(touchedIds);
@@ -1633,6 +1811,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
               : prev,
           );
           clearPendingTasks([taskId]);
+          lastMutationAtRef.current = Date.now();
           return { ok: true, task: saved };
         } catch {
           clearPendingTasks([taskId]);
@@ -1682,6 +1861,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
             next.delete(taskId);
             return next;
           });
+          lastMutationAtRef.current = Date.now();
           return { ok: true };
         } catch {
           setPendingTaskDeletes((prev) => {
@@ -1718,19 +1898,18 @@ export function OSProvider({ children }: { children: ReactNode }) {
             return { ok: false, error: json.error || 'Could not roll over open tasks.' };
           }
           const saved = json.tasks;
-          setServerData((prev) => {
-            if (!prev) return prev;
-            const byId = new Map(prev.tasks.map((task) => [task.id, task]));
-            for (const row of saved) byId.set(row.id, row);
-            return { ...prev, tasks: Array.from(byId.values()) };
-          });
+          setServerData((prev) =>
+            prev ? { ...prev, tasks: mergeTaskRows(prev.tasks, saved) } : prev,
+          );
+          clearPendingTasks(saved.map((task) => task.id));
+          lastMutationAtRef.current = Date.now();
           return { ok: true, tasks: saved };
         } catch {
           return { ok: false, error: 'Network error rolling over tasks.' };
         }
       });
     },
-    [router, serverData?.timezone],
+    [clearPendingTasks, router, serverData?.timezone],
   );
 
   const createHabit = useCallback(
@@ -1755,7 +1934,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       };
       setPendingHabitUpserts((prev) => [...prev.filter((habit) => habit.id !== clientId), optimistic]);
 
-      return enqueueKeyed(habitQueuesRef.current, clientId, async () => {
+      return enqueueKeyed(habitQueuesRef.current, `habit:${clientId}`, async () => {
         try {
           const res = await fetch('/api/habits', {
             method: 'POST',
@@ -1779,6 +1958,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
               : prev,
           );
           setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== clientId));
+          lastMutationAtRef.current = Date.now();
           return { ok: true, habit: saved };
         } catch {
           setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== clientId));
@@ -1800,7 +1980,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       };
       setPendingHabitUpserts((prev) => [...prev.filter((habit) => habit.id !== habitId), optimistic]);
 
-      return enqueueKeyed(habitQueuesRef.current, habitId, async () => {
+      return enqueueKeyed(habitQueuesRef.current, `habit:${habitId}`, async () => {
         try {
           const res = await fetch('/api/habits', {
             method: 'PATCH',
@@ -1827,10 +2007,73 @@ export function OSProvider({ children }: { children: ReactNode }) {
               : prev,
           );
           setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== habitId));
+          lastMutationAtRef.current = Date.now();
           return { ok: true, habit: saved };
         } catch {
           setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== habitId));
           return { ok: false, error: 'Network error archiving habit.' };
+        }
+      });
+    },
+    [data?.habits, router],
+  );
+
+  const updateHabit = useCallback(
+    async (habitId: string, patch: UpdateHabitPatch) => {
+      const current = data?.habits.find((habit) => habit.id === habitId);
+      if (!current) return { ok: false, error: 'Habit not found.' };
+      const nextCadence = patch.cadence ?? current.cadence;
+      const optimistic: Habit = {
+        ...current,
+        ...patch,
+        name: patch.name != null ? patch.name.trim() : current.name,
+        cadence: nextCadence,
+        target_days_per_week:
+          nextCadence === 'daily'
+            ? 7
+            : Math.min(7, Math.max(1, patch.target_days_per_week ?? current.target_days_per_week)),
+        time_of_day: patch.time_of_day !== undefined ? patch.time_of_day : current.time_of_day,
+        archived: patch.archived ?? current.archived,
+        updated_at: new Date().toISOString(),
+      };
+      setPendingHabitUpserts((prev) => [...prev.filter((habit) => habit.id !== habitId), optimistic]);
+
+      return enqueueKeyed(habitQueuesRef.current, `habit:${habitId}`, async () => {
+        try {
+          const res = await fetch('/api/habits', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: habitId, ...patch }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== habitId));
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as { habit?: Habit; error?: string };
+          if (!res.ok || !json.habit) {
+            setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== habitId));
+            return {
+              ok: false,
+              conflict: res.status === 409,
+              error: json.error || 'Could not update habit.',
+            };
+          }
+          const saved = json.habit;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  habits: prev.habits.map((habit) => (habit.id === saved.id ? saved : habit)),
+                }
+              : prev,
+          );
+          setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== habitId));
+          lastMutationAtRef.current = Date.now();
+          return { ok: true, habit: saved };
+        } catch {
+          setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== habitId));
+          return { ok: false, error: 'Network error updating habit.' };
         }
       });
     },
@@ -1864,7 +2107,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
         optimistic,
       ]);
 
-      return enqueueKeyed(habitQueuesRef.current, key, async () => {
+      return enqueueKeyed(habitQueuesRef.current, `habit:${habitId}`, async () => {
         try {
           const res = await fetch('/api/habits/logs', {
             method: 'POST',
@@ -1901,6 +2144,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
               : prev,
           );
           setPendingHabitLogUpserts((prev) => prev.filter((log) => habitLogKey(log) !== key));
+          lastMutationAtRef.current = Date.now();
           return { ok: true, log: saved };
         } catch {
           setPendingHabitLogUpserts((prev) => prev.filter((log) => habitLogKey(log) !== key));
@@ -1936,7 +2180,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       };
       setPendingGoalUpserts((prev) => [...prev.filter((goal) => goal.id !== clientId), optimistic]);
 
-      return enqueueKeyed(goalQueuesRef.current, clientId, async () => {
+      return enqueueKeyed(goalQueuesRef.current, `goal:${clientId}`, async () => {
         try {
           const res = await fetch('/api/goals', {
             method: 'POST',
@@ -1960,6 +2204,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
               : prev,
           );
           setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== clientId));
+          lastMutationAtRef.current = Date.now();
           return { ok: true, goal: saved };
         } catch {
           setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== clientId));
@@ -1981,7 +2226,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       };
       setPendingGoalUpserts((prev) => [...prev.filter((goal) => goal.id !== goalId), optimistic]);
 
-      return enqueueKeyed(goalQueuesRef.current, goalId, async () => {
+      return enqueueKeyed(goalQueuesRef.current, `goal:${goalId}`, async () => {
         try {
           const res = await fetch('/api/goals', {
             method: 'PATCH',
@@ -2008,6 +2253,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
               : prev,
           );
           setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== goalId));
+          lastMutationAtRef.current = Date.now();
           return { ok: true, goal: saved };
         } catch {
           setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== goalId));
@@ -2034,7 +2280,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       };
       setPendingGoalUpserts((prev) => [...prev.filter((goal) => goal.id !== goalId), optimistic]);
 
-      return enqueueKeyed(goalQueuesRef.current, goalId, async () => {
+      return enqueueKeyed(goalQueuesRef.current, `goal:${goalId}`, async () => {
         try {
           const res = await fetch('/api/goals', {
             method: 'PATCH',
@@ -2061,6 +2307,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
               : prev,
           );
           setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== goalId));
+          lastMutationAtRef.current = Date.now();
           return { ok: true, goal: saved };
         } catch {
           setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== goalId));
@@ -2079,7 +2326,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
         return next;
       });
 
-      return enqueueKeyed(goalQueuesRef.current, goalId, async () => {
+      return enqueueKeyed(goalQueuesRef.current, `goal:${goalId}`, async () => {
         try {
           const res = await fetch(`/api/goals?id=${encodeURIComponent(goalId)}`, {
             method: 'DELETE',
@@ -2118,6 +2365,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
             next.delete(goalId);
             return next;
           });
+          lastMutationAtRef.current = Date.now();
           return { ok: true };
         } catch {
           setPendingGoalDeletes((prev) => {
@@ -2156,7 +2404,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
         optimistic,
       ]);
 
-      return enqueueKeyed(goalQueuesRef.current, clientId, async () => {
+      return enqueueKeyed(goalQueuesRef.current, `goal:${goalId}`, async () => {
         try {
           const res = await fetch('/api/goals', {
             method: 'POST',
@@ -2201,6 +2449,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           setPendingMilestoneUpserts((prev) =>
             prev.filter((milestone) => milestone.id !== clientId),
           );
+          lastMutationAtRef.current = Date.now();
           return { ok: true, milestone: saved };
         } catch {
           setPendingMilestoneUpserts((prev) =>
@@ -2231,7 +2480,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
         optimistic,
       ]);
 
-      return enqueueKeyed(goalQueuesRef.current, milestoneId, async () => {
+      return enqueueKeyed(goalQueuesRef.current, `goal:${current.goal_id}`, async () => {
         try {
           const res = await fetch('/api/goals', {
             method: 'PATCH',
@@ -2274,6 +2523,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           setPendingMilestoneUpserts((prev) =>
             prev.filter((milestone) => milestone.id !== milestoneId),
           );
+          lastMutationAtRef.current = Date.now();
           return { ok: true, milestone: saved };
         } catch {
           setPendingMilestoneUpserts((prev) =>
@@ -2286,15 +2536,91 @@ export function OSProvider({ children }: { children: ReactNode }) {
     [data?.goalMilestones, router, serverData?.timezone],
   );
 
+  const updateGoalMilestone = useCallback(
+    async (
+      milestoneId: string,
+      goalId: string,
+      patch: { title?: string; target_date?: string | null },
+    ) => {
+      const current = data?.goalMilestones.find((milestone) => milestone.id === milestoneId);
+      if (!current) return { ok: false, error: 'Milestone not found.' };
+      const optimistic: GoalMilestone = {
+        ...current,
+        title: patch.title != null ? patch.title.trim() : current.title,
+        target_date: patch.target_date !== undefined ? patch.target_date : current.target_date,
+        updated_at: new Date().toISOString(),
+      };
+      setPendingMilestoneUpserts((prev) => [
+        ...prev.filter((milestone) => milestone.id !== milestoneId),
+        optimistic,
+      ]);
+
+      return enqueueKeyed(goalQueuesRef.current, `goal:${goalId}`, async () => {
+        try {
+          const res = await fetch('/api/goals', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'update_milestone',
+              id: milestoneId,
+              ...patch,
+            }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingMilestoneUpserts((prev) =>
+              prev.filter((milestone) => milestone.id !== milestoneId),
+            );
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as {
+            milestone?: GoalMilestone;
+            error?: string;
+          };
+          if (!res.ok || !json.milestone) {
+            setPendingMilestoneUpserts((prev) =>
+              prev.filter((milestone) => milestone.id !== milestoneId),
+            );
+            return { ok: false, error: json.error || 'Could not update milestone.' };
+          }
+          const saved = json.milestone;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  goalMilestones: prev.goalMilestones.map((milestone) =>
+                    milestone.id === saved.id ? saved : milestone,
+                  ),
+                }
+              : prev,
+          );
+          setPendingMilestoneUpserts((prev) =>
+            prev.filter((milestone) => milestone.id !== milestoneId),
+          );
+          lastMutationAtRef.current = Date.now();
+          return { ok: true, milestone: saved };
+        } catch {
+          setPendingMilestoneUpserts((prev) =>
+            prev.filter((milestone) => milestone.id !== milestoneId),
+          );
+          return { ok: false, error: 'Network error updating milestone.' };
+        }
+      });
+    },
+    [data?.goalMilestones, router],
+  );
+
   const deleteGoalMilestone = useCallback(
     async (milestoneId: string) => {
+      const current = data?.goalMilestones.find((milestone) => milestone.id === milestoneId);
+      const queueKey = current ? `goal:${current.goal_id}` : `milestone:${milestoneId}`;
       setPendingMilestoneDeletes((prev) => {
         const next = new Set(prev);
         next.add(milestoneId);
         return next;
       });
 
-      return enqueueKeyed(goalQueuesRef.current, milestoneId, async () => {
+      return enqueueKeyed(goalQueuesRef.current, queueKey, async () => {
         try {
           const res = await fetch(
             `/api/goals?id=${encodeURIComponent(milestoneId)}&type=milestone`,
@@ -2335,6 +2661,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
             next.delete(milestoneId);
             return next;
           });
+          lastMutationAtRef.current = Date.now();
           return { ok: true };
         } catch {
           setPendingMilestoneDeletes((prev) => {
@@ -2346,7 +2673,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
         }
       });
     },
-    [router],
+    [data?.goalMilestones, router],
   );
 
   const saveScratchpad = useCallback(
@@ -2382,6 +2709,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           const saved = json.scratchpad;
           setServerData((prev) => (prev ? { ...prev, scratchpad: saved } : prev));
           if (scratchpadSeqRef.current === seq) setPendingScratchpad(null);
+          lastMutationAtRef.current = Date.now();
           return { ok: true, scratchpad: saved };
         } catch {
           if (scratchpadSeqRef.current === seq) setPendingScratchpad(null);
@@ -2396,10 +2724,290 @@ export function OSProvider({ children }: { children: ReactNode }) {
     [data?.user?.id, router, serverData?.user.id],
   );
 
+  const createVaultItem = useCallback(
+    async (input: CreateVaultItemInput) => {
+      const title = input.title.trim();
+      if (!title) return { ok: false, error: 'Enter a vault title.' };
+      const clientId = createClientId();
+      const nowIso = new Date().toISOString();
+      const optimistic: VaultItem = {
+        id: clientId,
+        user_id: data?.user?.id || '',
+        title,
+        url: input.url?.trim() || null,
+        kind: input.kind ?? 'article',
+        status: 'queued',
+        notes: input.notes?.trim() || null,
+        goal_id: input.goal_id ?? null,
+        sort_order: 0,
+        started_at: null,
+        completed_at: null,
+        completed_day_date: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      setPendingVaultUpserts((prev) => [...prev.filter((item) => item.id !== clientId), optimistic]);
+
+      return enqueueKeyed(vaultQueuesRef.current, clientId, async () => {
+        try {
+          const res = await fetch('/api/vault', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: clientId, ...input, title }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== clientId));
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as { item?: VaultItem; error?: string };
+          if (!res.ok || !json.item) {
+            setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== clientId));
+            return { ok: false, error: json.error || 'Could not save vault item.' };
+          }
+          const saved = json.item;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  vaultItems: [
+                    saved,
+                    ...(prev.vaultItems ?? []).filter((item) => item.id !== saved.id),
+                  ],
+                }
+              : prev,
+          );
+          setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== clientId));
+          lastMutationAtRef.current = Date.now();
+          return { ok: true, item: saved };
+        } catch {
+          setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== clientId));
+          return { ok: false, error: 'Network error saving vault item.' };
+        }
+      });
+    },
+    [data?.user?.id, router],
+  );
+
+  const updateVaultItem = useCallback(
+    async (id: string, patch: UpdateVaultItemPatch) => {
+      const current = data?.vaultItems.find((item) => item.id === id);
+      if (!current) return { ok: false, error: 'Vault item not found.' };
+      const optimistic: VaultItem = {
+        ...current,
+        ...patch,
+        title: patch.title != null ? patch.title.trim() : current.title,
+        url: patch.url !== undefined ? patch.url?.trim() || null : current.url,
+        notes: patch.notes !== undefined ? patch.notes : current.notes,
+        updated_at: new Date().toISOString(),
+      };
+      setPendingVaultUpserts((prev) => [...prev.filter((item) => item.id !== id), optimistic]);
+
+      return enqueueKeyed(vaultQueuesRef.current, id, async () => {
+        try {
+          const res = await fetch('/api/vault', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'update', id, ...patch }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== id));
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as { item?: VaultItem; error?: string };
+          if (!res.ok || !json.item) {
+            setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== id));
+            return { ok: false, error: json.error || 'Could not update vault item.' };
+          }
+          const saved = json.item;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  vaultItems: (prev.vaultItems ?? []).map((item) =>
+                    item.id === saved.id ? saved : item,
+                  ),
+                }
+              : prev,
+          );
+          setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== id));
+          lastMutationAtRef.current = Date.now();
+          return { ok: true, item: saved };
+        } catch {
+          setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== id));
+          return { ok: false, error: 'Network error updating vault item.' };
+        }
+      });
+    },
+    [data?.vaultItems, router],
+  );
+
+  const setVaultItemStatus = useCallback(
+    async (id: string, status: VaultStatus, dayDate?: string) => {
+      const current = data?.vaultItems.find((item) => item.id === id);
+      if (!current) return { ok: false, error: 'Vault item not found.' };
+      const targetDay = dayDate || getClientTodayDate(serverData?.timezone);
+      const nowIso = new Date().toISOString();
+      const optimistic: VaultItem = {
+        ...current,
+        status,
+        started_at: status === 'queued' ? null : current.started_at || nowIso,
+        completed_at: status === 'done' ? nowIso : null,
+        completed_day_date: status === 'done' ? targetDay : null,
+        updated_at: nowIso,
+      };
+      setPendingVaultUpserts((prev) => [...prev.filter((item) => item.id !== id), optimistic]);
+
+      return enqueueKeyed(vaultQueuesRef.current, id, async () => {
+        try {
+          const res = await fetch('/api/vault', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'status', id, status, day_date: targetDay }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== id));
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as { item?: VaultItem; error?: string };
+          if (!res.ok || !json.item) {
+            setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== id));
+            return { ok: false, error: json.error || 'Could not update vault item.' };
+          }
+          const saved = json.item;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  vaultItems: (prev.vaultItems ?? []).map((item) =>
+                    item.id === saved.id ? saved : item,
+                  ),
+                }
+              : prev,
+          );
+          setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== id));
+          lastMutationAtRef.current = Date.now();
+          return { ok: true, item: saved };
+        } catch {
+          setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== id));
+          return { ok: false, error: 'Network error updating vault item.' };
+        }
+      });
+    },
+    [data?.vaultItems, router, serverData?.timezone],
+  );
+
+  const deleteVaultItem = useCallback(
+    async (id: string) => {
+      setPendingVaultDeletes((prev) => {
+        const next = new Set(prev);
+        next.add(id);
+        return next;
+      });
+
+      return enqueueKeyed(vaultQueuesRef.current, id, async () => {
+        try {
+          const res = await fetch(`/api/vault?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+          if (res.status === 401) {
+            router.push('/login');
+            setPendingVaultDeletes((prev) => {
+              const next = new Set(prev);
+              next.delete(id);
+              return next;
+            });
+            return { ok: false, error: 'Session expired.' };
+          }
+          if (!res.ok) {
+            setPendingVaultDeletes((prev) => {
+              const next = new Set(prev);
+              next.delete(id);
+              return next;
+            });
+            return { ok: false, error: 'Could not delete vault item.' };
+          }
+          setServerData((prev) =>
+            prev
+              ? { ...prev, vaultItems: (prev.vaultItems ?? []).filter((item) => item.id !== id) }
+              : prev,
+          );
+          setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== id));
+          setPendingVaultDeletes((prev) => {
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          });
+          lastMutationAtRef.current = Date.now();
+          return { ok: true };
+        } catch {
+          setPendingVaultDeletes((prev) => {
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          });
+          return { ok: false, error: 'Network error deleting vault item.' };
+        }
+      });
+    },
+    [router],
+  );
+
+  const saveWeeklyReview = useCallback(
+    async (input: SaveWeeklyReviewInput) => {
+      const run = async () => {
+        try {
+          const res = await fetch('/api/reviews', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              week_start_date: input.weekStart,
+              metrics: input.metrics,
+              biggest_win: input.biggestWin,
+              friction: input.friction,
+              next_focus: input.nextFocus,
+            }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as {
+            review?: WeeklyReviewRow;
+            error?: string;
+          };
+          if (!res.ok || !json.review) {
+            return { ok: false, error: json.error || 'Could not save weekly review.' };
+          }
+          const saved = normalizeWeeklyReview(json.review);
+          setServerData((prev) => {
+            if (!prev) return prev;
+            const rest = (prev.weeklyReviews ?? []).filter(
+              (review) => review.week_start_date !== saved.week_start_date && review.id !== saved.id,
+            );
+            return { ...prev, weeklyReviews: [saved, ...rest] };
+          });
+          lastMutationAtRef.current = Date.now();
+          return { ok: true, review: saved };
+        } catch {
+          return { ok: false, error: 'Network error saving weekly review.' };
+        }
+      };
+
+      const next = reviewsQueueRef.current.then(run, run);
+      reviewsQueueRef.current = next;
+      return next;
+    },
+    [router],
+  );
+
   const startFocus = useCallback(
     (input: StartFocusInput) => {
       const subject = input.subject.trim().slice(0, 80);
       if (!subject) return;
+      const linkedGoalId =
+        input.goalId ??
+        (input.taskId ? data?.tasks.find((task) => task.id === input.taskId)?.goal_id ?? null : null);
       const session: ActiveFocusSession = sanitizeFocusSession({
         id: createClientId(),
         startedAt: new Date().toISOString(),
@@ -2410,10 +3018,12 @@ export function OSProvider({ children }: { children: ReactNode }) {
         kind: input.kind ?? 'study',
         subject,
         taskId: input.taskId ?? null,
+        goalId: linkedGoalId,
       });
+      writeDismissedFocusId(null);
       applyActiveFocus(session, true);
     },
-    [applyActiveFocus],
+    [applyActiveFocus, data?.tasks],
   );
 
   const pauseFocus = useCallback(() => {
@@ -2437,36 +3047,54 @@ export function OSProvider({ children }: { children: ReactNode }) {
   }, [activeFocus, applyActiveFocus]);
 
   const discardFocus = useCallback(() => {
+    if (activeFocus?.id) writeDismissedFocusId(activeFocus.id);
     applyActiveFocus(null, true);
-  }, [applyActiveFocus]);
+  }, [activeFocus, applyActiveFocus]);
 
   const completeFocus = useCallback(
     async (options?: CompleteFocusOptions) => {
       if (!activeFocus) return { ok: false, error: 'No active focus session.' };
-      const totalMs = elapsedFocusMs(activeFocus);
-      const rawMin = options?.minDurationOverride ?? Math.round(totalMs / 60_000);
+      const current = activeFocus;
+      const elapsedMs = elapsedFocusMs(current);
+      if (elapsedMs < 30_000 && !options?.minDurationOverride && !options?.allowShort) {
+        return {
+          ok: false,
+          error: 'Focus session is under 30 seconds — keep running, discard, or log 1 min explicitly.',
+        };
+      }
+      const rawMin = options?.minDurationOverride ?? Math.round(elapsedMs / 60_000);
       const durationMin = Math.max(1, Math.min(720, rawMin));
       const timezone = serverData?.timezone;
-      const subject = ((options?.subjectOverride ?? activeFocus.subject).trim() || activeFocus.subject).slice(
+      const subject = ((options?.subjectOverride ?? current.subject).trim() || current.subject).slice(
         0,
         80,
       );
-      discardFocus();
-      return logStudySession({
+      const goalId =
+        options?.goalId ??
+        current.goalId ??
+        (current.taskId
+          ? data?.tasks.find((task) => task.id === current.taskId)?.goal_id ?? null
+          : null);
+      const result = await logStudySession({
         day_date: getClientTodayDate(timezone),
         subject,
         duration_min: durationMin,
         time_of_day: getTimeOfDayNow(timezone),
         focus_rating: options?.focusRating ?? null,
         notes: options?.notes ?? null,
-        kind: activeFocus.kind,
-        mode: activeFocus.mode,
-        planned_min: sanitizePlannedMin(activeFocus.plannedMin),
-        task_id: isUuid(activeFocus.taskId) ? activeFocus.taskId : null,
-        started_at: new Date(Date.now() - totalMs).toISOString(),
+        kind: current.kind,
+        mode: current.mode,
+        planned_min: sanitizePlannedMin(current.plannedMin),
+        task_id: isUuid(current.taskId) ? current.taskId : null,
+        goal_id: isUuid(goalId) ? goalId : null,
+        started_at: new Date(Date.now() - elapsedMs).toISOString(),
       });
+      if (!result.ok) return result;
+      writeDismissedFocusId(current.id);
+      applyActiveFocus(null, true);
+      return result;
     },
-    [activeFocus, discardFocus, logStudySession, serverData?.timezone],
+    [activeFocus, applyActiveFocus, data?.tasks, logStudySession, serverData?.timezone],
   );
 
   const signOut = useCallback(async () => {
@@ -2476,7 +3104,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
     rangeTouchedRef.current = false;
     hydratedFromServerRef.current = false;
     writeLocalActiveFocus(null);
-    setFocusDismissed(false);
+    writeDismissedFocusId(null);
     setServerData(null);
     router.push('/login');
     router.refresh();
@@ -2516,6 +3144,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       rolloverOpenTasks,
       createHabit,
       archiveHabit,
+      updateHabit,
       toggleHabit,
       createGoal,
       incrementGoal,
@@ -2523,8 +3152,14 @@ export function OSProvider({ children }: { children: ReactNode }) {
       deleteGoal,
       createGoalMilestone,
       toggleGoalMilestone,
+      updateGoalMilestone,
       deleteGoalMilestone,
       saveScratchpad,
+      createVaultItem,
+      updateVaultItem,
+      setVaultItemStatus,
+      deleteVaultItem,
+      saveWeeklyReview,
       activeFocus,
       startFocus,
       pauseFocus,
@@ -2564,6 +3199,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       rolloverOpenTasks,
       createHabit,
       archiveHabit,
+      updateHabit,
       toggleHabit,
       createGoal,
       incrementGoal,
@@ -2571,8 +3207,14 @@ export function OSProvider({ children }: { children: ReactNode }) {
       deleteGoal,
       createGoalMilestone,
       toggleGoalMilestone,
+      updateGoalMilestone,
       deleteGoalMilestone,
       saveScratchpad,
+      createVaultItem,
+      updateVaultItem,
+      setVaultItemStatus,
+      deleteVaultItem,
+      saveWeeklyReview,
       activeFocus,
       startFocus,
       pauseFocus,

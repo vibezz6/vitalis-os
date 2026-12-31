@@ -3,7 +3,7 @@
 import { useEffect, useId, useMemo, useState, type KeyboardEvent } from 'react';
 import { useOS } from '@/components/OSProvider';
 import { formatMinutes } from '@/lib/format';
-import type { ActiveFocusSession, FocusKind, FocusMode, Task } from '@/types/os';
+import type { ActiveFocusSession, FocusKind, FocusMode, Goal, Task } from '@/types/os';
 
 const FOCUS_CLASS =
   'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
@@ -99,9 +99,11 @@ export function FocusBar() {
     resumeFocus,
     discardFocus,
     completeFocus,
+    deleteStudySession,
   } = useOS();
   const subjectId = useId();
   const mitSelectId = useId();
+  const goalSelectId = useId();
   const noteId = useId();
 
   const [presetId, setPresetId] = useState(DEFAULT_PRESET_ID);
@@ -109,6 +111,7 @@ export function FocusBar() {
   const [subject, setSubject] = useState('');
   const [subjectTouched, setSubjectTouched] = useState(false);
   const [taskId, setTaskId] = useState<string>('');
+  const [goalId, setGoalId] = useState<string>('');
   const [blocksOpen, setBlocksOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [finishOpen, setFinishOpen] = useState(false);
@@ -117,12 +120,22 @@ export function FocusBar() {
   const [saving, setSaving] = useState(false);
   const [finishError, setFinishError] = useState<string | null>(null);
   const [discardConfirm, setDiscardConfirm] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const todayDate = data?.todayDate ?? '';
   const todayMits = useMemo(
     () => (data ? openTodayMits(data.tasks, data.todayDate) : []),
     [data],
   );
+  const activeGoals = useMemo(
+    () => (data?.goals ?? []).filter((goal) => goal.status === 'active'),
+    [data?.goals],
+  );
+  const goalsById = useMemo(() => {
+    const map = new Map<string, Goal>();
+    for (const goal of data?.goals ?? []) map.set(goal.id, goal);
+    return map;
+  }, [data?.goals]);
   const selectedMit = todayMits.find((task) => task.id === taskId) ?? null;
   const defaultSubject = selectedMit?.title || 'Deep work';
   const subjectValue = subjectTouched ? subject : defaultSubject;
@@ -159,12 +172,16 @@ export function FocusBar() {
   if (!data) return null;
 
   const preset = PRESETS.find((item) => item.id === presetId) ?? PRESETS[2];
+  const linkedGoal = activeFocus?.goalId ? goalsById.get(activeFocus.goalId) : undefined;
 
   function handleMitChange(nextId: string) {
     setTaskId(nextId);
     const mit = todayMits.find((task) => task.id === nextId);
     if (mit && !subjectTouched) {
       setSubject(mit.title);
+    }
+    if (mit?.goal_id) {
+      setGoalId(mit.goal_id);
     }
   }
 
@@ -177,6 +194,7 @@ export function FocusBar() {
       plannedMin: preset.plannedMin,
       kind,
       taskId: taskId || null,
+      goalId: goalId || null,
     });
   }
 
@@ -187,12 +205,13 @@ export function FocusBar() {
     }
   }
 
-  async function handleSaveSession() {
+  async function handleSaveSession(allowShort = false) {
     setSaving(true);
     setFinishError(null);
     const result = await completeFocus({
       focusRating: rating,
       notes: note.trim() || null,
+      allowShort,
     });
     setSaving(false);
     if (!result.ok) {
@@ -213,8 +232,16 @@ export function FocusBar() {
     discardFocus();
   }
 
+  async function handleDeleteSession(id: string) {
+    setDeleteError(null);
+    const result = await deleteStudySession(id);
+    if (!result.ok) setDeleteError(result.error || 'Could not remove this block.');
+  }
+
   if (activeFocus) {
     const paused = Boolean(activeFocus.pausedAt);
+    const elapsed = elapsedFocusMs(activeFocus, now);
+    const tooShort = elapsed < 30_000;
     return (
       <section
         aria-label="Active focus session"
@@ -235,6 +262,11 @@ export function FocusBar() {
               ) : (
                 <span>Stopwatch</span>
               )}
+              {linkedGoal ? (
+                <span className="rounded-full border border-outline-subtle px-2 py-0.5 font-body text-[11px] text-on-surface-muted">
+                  {linkedGoal.title}
+                </span>
+              ) : null}
               {paused ? (
                 <span className="rounded-full border border-outline-subtle px-2 py-0.5 font-mono text-[11px] text-on-surface">
                   Paused
@@ -308,27 +340,57 @@ export function FocusBar() {
               placeholder="One line about this block"
               className={`${INPUT_CLASS} mt-1.5`}
             />
+            {tooShort ? (
+              <p className="mt-2 font-body text-[13px] text-on-surface-variant">
+                This block is under 30 seconds. Keep running, discard, or log 1 min anyway.
+              </p>
+            ) : null}
             {finishError ? (
               <p role="alert" className="mt-2 font-body text-[13px] text-on-surface-variant">
                 {finishError}
               </p>
             ) : null}
             <div className="mt-3 flex flex-wrap gap-2">
-              <button
-                type="button"
-                className={PRIMARY_PILL_CLASS}
-                disabled={saving}
-                onClick={() => void handleSaveSession()}
-              >
-                {saving ? 'Saving…' : 'Save session'}
-              </button>
-              <button
-                type="button"
-                className={QUIET_PILL_CLASS}
-                onClick={() => setFinishOpen(false)}
-              >
-                Cancel
-              </button>
+              {tooShort ? (
+                <>
+                  <button
+                    type="button"
+                    className={SECONDARY_PILL_CLASS}
+                    disabled={saving}
+                    onClick={() => void handleSaveSession(true)}
+                  >
+                    {saving ? 'Saving…' : 'Log 1 min anyway'}
+                  </button>
+                  <button
+                    type="button"
+                    className={QUIET_PILL_CLASS}
+                    onClick={() => setFinishOpen(false)}
+                  >
+                    Keep running
+                  </button>
+                  <button type="button" className={QUIET_PILL_CLASS} onClick={handleDiscard}>
+                    Discard
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className={PRIMARY_PILL_CLASS}
+                    disabled={saving}
+                    onClick={() => void handleSaveSession()}
+                  >
+                    {saving ? 'Saving…' : 'Save session'}
+                  </button>
+                  <button
+                    type="button"
+                    className={QUIET_PILL_CLASS}
+                    onClick={() => setFinishOpen(false)}
+                  >
+                    Cancel
+                  </button>
+                </>
+              )}
             </div>
           </div>
         ) : null}
@@ -374,7 +436,13 @@ export function FocusBar() {
         ))}
       </div>
 
-      <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,220px)_auto] sm:items-end">
+      <div
+        className={`mt-4 grid grid-cols-1 gap-3 sm:items-end ${
+          activeGoals.length > 0
+            ? 'sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,180px)_minmax(0,180px)_auto]'
+            : 'sm:grid-cols-[minmax(0,1fr)_minmax(0,220px)_auto]'
+        }`}
+      >
         <div>
           <label htmlFor={subjectId} className="font-body text-[12px] text-on-surface-muted">
             Subject
@@ -410,10 +478,41 @@ export function FocusBar() {
             ))}
           </select>
         </div>
-        <button type="button" className={PRIMARY_PILL_CLASS} onClick={handleStart}>
+        {activeGoals.length > 0 ? (
+          <div>
+            <label htmlFor={goalSelectId} className="font-body text-[12px] text-on-surface-muted">
+              Horizon
+            </label>
+            <select
+              id={goalSelectId}
+              value={goalId}
+              onChange={(event) => setGoalId(event.target.value)}
+              className={`${INPUT_CLASS} mt-1.5`}
+            >
+              <option value="">None</option>
+              {activeGoals.map((goal) => (
+                <option key={goal.id} value={goal.id}>
+                  {goal.title}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
+        <button
+          type="button"
+          data-focus-start=""
+          className={PRIMARY_PILL_CLASS}
+          onClick={handleStart}
+        >
           Start focus
         </button>
       </div>
+
+      {deleteError ? (
+        <p role="alert" className="mt-3 font-body text-[13px] text-on-surface-variant">
+          {deleteError}
+        </p>
+      ) : null}
 
       {todaySessions.length > 0 ? (
         <div className="mt-4">
@@ -431,11 +530,21 @@ export function FocusBar() {
               {todaySessions.map((session) => (
                 <li
                   key={session.id}
-                  className="flex items-baseline justify-between gap-3 font-body text-[13px] text-on-surface-variant"
+                  className="flex items-center justify-between gap-3 font-body text-[13px] text-on-surface-variant"
                 >
                   <span className="min-w-0 truncate">{session.subject}</span>
-                  <span className="shrink-0 font-mono text-[12px] tabular-nums text-on-surface-muted">
-                    {formatMinutes(session.duration_min)}
+                  <span className="flex shrink-0 items-center gap-1">
+                    <span className="font-mono text-[12px] tabular-nums text-on-surface-muted">
+                      {formatMinutes(session.duration_min)}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${session.subject}`}
+                      className={QUIET_PILL_CLASS}
+                      onClick={() => void handleDeleteSession(session.id)}
+                    >
+                      ×
+                    </button>
                   </span>
                 </li>
               ))}
@@ -445,9 +554,17 @@ export function FocusBar() {
               {todaySessions.slice(0, 6).map((session) => (
                 <span
                   key={session.id}
-                  className="inline-flex max-w-full items-center truncate rounded-full border border-outline-subtle bg-surface-container-low px-2 py-0.5 font-mono text-[11px] tabular-nums text-on-surface-muted"
+                  className="inline-flex max-w-full items-center gap-1 truncate rounded-full border border-outline-subtle bg-surface-container-low px-2 py-0.5 font-mono text-[11px] tabular-nums text-on-surface-muted"
                 >
                   {session.subject} · {formatMinutes(session.duration_min)}
+                  <button
+                    type="button"
+                    aria-label={`Remove ${session.subject}`}
+                    className={`inline-flex min-h-11 min-w-11 items-center justify-center text-on-surface-muted hover:text-on-surface ${FOCUS_CLASS}`}
+                    onClick={() => void handleDeleteSession(session.id)}
+                  >
+                    ×
+                  </button>
                 </span>
               ))}
             </div>

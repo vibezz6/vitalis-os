@@ -2,7 +2,7 @@
 
 import { useMemo, useState, type KeyboardEvent } from 'react';
 import { useOS } from '@/components/OSProvider';
-import { shiftDayDate } from '@/lib/analytics/insights';
+import { isoWeekStartMonday, shiftDayDate } from '@/lib/analytics/insights';
 import type { Habit, HabitCadence } from '@/types/os';
 
 const FOCUS_CLASS =
@@ -59,18 +59,42 @@ function habitStreak(
   return streak;
 }
 
+function weeklyDoneCount(
+  habitId: string,
+  todayDate: string,
+  completed: Map<string, boolean>,
+): number {
+  const weekStart = isoWeekStartMonday(todayDate);
+  let cursor = weekStart;
+  let done = 0;
+  while (cursor <= todayDate) {
+    if (completed.get(`${habitId}:${cursor}`) === true) done += 1;
+    cursor = shiftDayDate(cursor, 1);
+    if (done > 14) break;
+  }
+  return done;
+}
+
 export function DailyProtocolPanel() {
-  const { data, createHabit, archiveHabit, toggleHabit } = useOS();
+  const { data, createHabit, archiveHabit, toggleHabit, updateHabit } = useOS();
   const [addOpen, setAddOpen] = useState(false);
   const [name, setName] = useState('');
   const [cadence, setCadence] = useState<HabitCadence>('daily');
   const [weeklyTarget, setWeeklyTarget] = useState(3);
   const [error, setError] = useState<string | null>(null);
   const [archiveId, setArchiveId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [restoreConflictId, setRestoreConflictId] = useState<string | null>(null);
+  const [restoreName, setRestoreName] = useState('');
 
   const todayDate = data?.todayDate ?? '';
   const activeHabits = useMemo(
     () => (data?.habits ?? []).filter((habit) => !habit.archived),
+    [data?.habits],
+  );
+  const archivedHabits = useMemo(
+    () => (data?.habits ?? []).filter((habit) => habit.archived),
     [data?.habits],
   );
   const completedMap = useMemo(() => {
@@ -79,6 +103,13 @@ export function DailyProtocolPanel() {
       map.set(`${log.habit_id}:${log.day_date}`, log.completed === true);
     }
     return map;
+  }, [data?.habitLogs]);
+  const loggedKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const log of data?.habitLogs ?? []) {
+      keys.add(`${log.habit_id}:${log.day_date}`);
+    }
+    return keys;
   }, [data?.habitLogs]);
   const days = useMemo(() => (todayDate ? lastFourteenDays(todayDate) : []), [todayDate]);
   const doneTodayCount = activeHabits.filter(
@@ -111,9 +142,9 @@ export function DailyProtocolPanel() {
     }
   }
 
-  async function handleToggle(habit: Habit) {
+  async function handleToggle(habit: Habit, nextCompleted?: boolean) {
     setError(null);
-    const result = await toggleHabit(habit.id, todayDate);
+    const result = await toggleHabit(habit.id, todayDate, nextCompleted);
     if (!result.ok) setError(result.error || 'Could not update habit.');
   }
 
@@ -126,6 +157,69 @@ export function DailyProtocolPanel() {
     const result = await archiveHabit(habit.id, true);
     setArchiveId(null);
     if (!result.ok) setError(result.error || 'Could not archive habit.');
+  }
+
+  async function saveRename(habit: Habit) {
+    const next = editName.trim();
+    if (!next || next === habit.name) {
+      setEditingId(null);
+      return;
+    }
+    setError(null);
+    const result = await updateHabit(habit.id, { name: next });
+    if (!result.ok) {
+      setError(
+        result.conflict
+          ? result.error || 'An active habit with that name already exists.'
+          : result.error || 'Could not rename habit.',
+      );
+      return;
+    }
+    setEditingId(null);
+  }
+
+  function onRenameKey(event: KeyboardEvent<HTMLInputElement>, habit: Habit) {
+    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void saveRename(habit);
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setEditingId(null);
+    }
+  }
+
+  async function restoreHabit(habit: Habit, nextName?: string) {
+    setError(null);
+    const result = await updateHabit(habit.id, {
+      archived: false,
+      ...(nextName ? { name: nextName } : {}),
+    });
+    if (!result.ok) {
+      if (result.conflict) {
+        setRestoreConflictId(habit.id);
+        setRestoreName(habit.name);
+        setError(result.error || 'An active habit with that name already exists.');
+        return;
+      }
+      setError(result.error || 'Could not restore habit.');
+      return;
+    }
+    setRestoreConflictId(null);
+    setRestoreName('');
+  }
+
+  function onRestoreRenameKey(event: KeyboardEvent<HTMLInputElement>, habit: Habit) {
+    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      const next = restoreName.trim();
+      if (!next) return;
+      void restoreHabit(habit, next);
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setRestoreConflictId(null);
+    }
   }
 
   const showForm = addOpen || activeHabits.length === 0;
@@ -174,23 +268,62 @@ export function DailyProtocolPanel() {
       ) : (
         <ul className="mt-3 flex flex-col">
           {activeHabits.map((habit) => {
-            const checked = completedMap.get(`${habit.id}:${todayDate}`) === true;
+            const key = `${habit.id}:${todayDate}`;
+            const checked = completedMap.get(key) === true;
+            const logged = loggedKeys.has(key);
+            const skipped = logged && !checked;
+            const completedIn14 = days.filter(
+              (day) => completedMap.get(`${habit.id}:${day}`) === true,
+            ).length;
             const streak = habitStreak(habit.id, todayDate, completedMap);
+            const weekDone = weeklyDoneCount(habit.id, todayDate, completedMap);
+            const progressLabel =
+              habit.cadence === 'weekly'
+                ? `${weekDone}/${habit.target_days_per_week} wk`
+                : streak > 0
+                  ? `${streak}d`
+                  : '—';
             return (
-              <li key={habit.id} className="flex items-center gap-1 py-0.5">
+              <li key={habit.id} className="flex flex-wrap items-center gap-1 py-0.5">
                 <button
                   type="button"
                   role="checkbox"
                   aria-checked={checked}
                   aria-label={checked ? `Uncheck ${habit.name}` : `Complete ${habit.name}`}
                   className={CHECK_CLASS}
-                  onClick={() => void handleToggle(habit)}
+                  onClick={() => void handleToggle(habit, skipped ? true : undefined)}
                 >
                   <CheckMark checked={checked} />
                 </button>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate font-body text-[14px] text-on-surface">{habit.name}</p>
-                  <div className="mt-1 flex items-center gap-[3px]" aria-hidden="true">
+                  {editingId === habit.id ? (
+                    <input
+                      value={editName}
+                      onChange={(event) => setEditName(event.target.value)}
+                      onKeyDown={(event) => onRenameKey(event, habit)}
+                      aria-label={`Rename ${habit.name}`}
+                      maxLength={80}
+                      autoFocus
+                      className={INPUT_CLASS}
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      className={`block max-w-full truncate text-left font-body text-[14px] text-on-surface ${FOCUS_CLASS}`}
+                      onClick={() => {
+                        setEditingId(habit.id);
+                        setEditName(habit.name);
+                      }}
+                    >
+                      {habit.name}
+                    </button>
+                  )}
+                  <div
+                    className="mt-1 flex items-center gap-[3px]"
+                    role="img"
+                    aria-label={`${completedIn14} of 14 days completed`}
+                    title={`${completedIn14} of 14 days completed`}
+                  >
                     {days.map((day) => {
                       const done = completedMap.get(`${habit.id}:${day}`) === true;
                       const isToday = day === todayDate;
@@ -204,10 +337,32 @@ export function DailyProtocolPanel() {
                       );
                     })}
                   </div>
+                  {skipped ? (
+                    <p className="mt-0.5 font-body text-[12px] text-on-surface-muted">Skipped</p>
+                  ) : null}
                 </div>
                 <span className="shrink-0 font-mono text-[12px] tabular-nums text-on-surface-muted">
-                  {streak > 0 ? `${streak}d` : '—'}
+                  {progressLabel}
                 </span>
+                {habit.cadence === 'daily' && !logged ? (
+                  <button
+                    type="button"
+                    className={QUIET_PILL_CLASS}
+                    onClick={() => void handleToggle(habit, false)}
+                  >
+                    Skip
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className={QUIET_PILL_CLASS}
+                  onClick={() => {
+                    setEditingId(habit.id);
+                    setEditName(habit.name);
+                  }}
+                >
+                  Rename
+                </button>
                 <button
                   type="button"
                   className={QUIET_PILL_CLASS}
@@ -292,6 +447,47 @@ export function DailyProtocolPanel() {
             Add
           </button>
         </div>
+      ) : null}
+
+      {archivedHabits.length > 0 ? (
+        <details className="mt-4 rounded-xl border border-outline-subtle bg-surface-container-low px-3 py-1">
+          <summary
+            className={`flex min-h-11 cursor-pointer items-center font-body text-[13px] text-on-surface-muted ${FOCUS_CLASS}`}
+          >
+            Archived ({archivedHabits.length})
+          </summary>
+          <ul className="flex flex-col pb-2">
+            {archivedHabits.map((habit) => (
+              <li key={habit.id} className="flex flex-wrap items-center gap-2 py-1">
+                <span className="min-w-0 flex-1 truncate font-body text-[13px] text-on-surface-variant">
+                  {habit.name}
+                </span>
+                {restoreConflictId === habit.id ? (
+                  <input
+                    value={restoreName}
+                    onChange={(event) => setRestoreName(event.target.value)}
+                    onKeyDown={(event) => onRestoreRenameKey(event, habit)}
+                    aria-label={`Rename ${habit.name} to restore`}
+                    maxLength={80}
+                    className={`${INPUT_CLASS} max-w-[180px]`}
+                  />
+                ) : null}
+                <button
+                  type="button"
+                  className={QUIET_PILL_CLASS}
+                  onClick={() =>
+                    void restoreHabit(
+                      habit,
+                      restoreConflictId === habit.id ? restoreName.trim() : undefined,
+                    )
+                  }
+                >
+                  Restore
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
       ) : null}
     </section>
   );

@@ -13,6 +13,7 @@ const ActiveFocusSchema = z.object({
   kind: z.enum(['study', 'deep_work', 'reading', 'building']),
   subject: z.string().trim().min(1).max(80),
   taskId: z.string().uuid().nullable(),
+  goalId: z.string().uuid().nullable().optional().default(null),
 });
 
 const PutFocusSchema = z.object({

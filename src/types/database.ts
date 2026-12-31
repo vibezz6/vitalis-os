@@ -500,6 +500,7 @@ export type Database = {
           day_date: string
           duration_min: number
           focus_rating: number | null
+          goal_id: string | null
           id: string
           kind: string
           mode: string | null
@@ -518,6 +519,7 @@ export type Database = {
           day_date: string
           duration_min: number
           focus_rating?: number | null
+          goal_id?: string | null
           id?: string
           kind?: string
           mode?: string | null
@@ -535,6 +537,7 @@ export type Database = {
           day_date?: string
           duration_min?: number
           focus_rating?: number | null
+          goal_id?: string | null
           id?: string
           kind?: string
           mode?: string | null
@@ -548,6 +551,13 @@ export type Database = {
           user_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "study_sessions_goal_same_user"
+            columns: ["goal_id", "user_id"]
+            isOneToOne: false
+            referencedRelation: "goals"
+            referencedColumns: ["id", "user_id"]
+          },
           {
             foreignKeyName: "study_sessions_task_same_user"
             columns: ["task_id", "user_id"]
@@ -628,6 +638,106 @@ export type Database = {
             referencedColumns: ["id", "user_id"]
           },
         ]
+      }
+      vault_items: {
+        Row: {
+          completed_at: string | null
+          completed_day_date: string | null
+          created_at: string
+          goal_id: string | null
+          id: string
+          kind: string
+          notes: string | null
+          sort_order: number
+          started_at: string | null
+          status: string
+          title: string
+          updated_at: string
+          url: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          completed_at?: string | null
+          completed_day_date?: string | null
+          created_at?: string
+          goal_id?: string | null
+          id?: string
+          kind?: string
+          notes?: string | null
+          sort_order?: number
+          started_at?: string | null
+          status?: string
+          title: string
+          updated_at?: string
+          url?: string | null
+          user_id: string
+        }
+        Update: {
+          completed_at?: string | null
+          completed_day_date?: string | null
+          created_at?: string
+          goal_id?: string | null
+          id?: string
+          kind?: string
+          notes?: string | null
+          sort_order?: number
+          started_at?: string | null
+          status?: string
+          title?: string
+          updated_at?: string
+          url?: string | null
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "vault_items_goal_same_user"
+            columns: ["goal_id", "user_id"]
+            isOneToOne: false
+            referencedRelation: "goals"
+            referencedColumns: ["id", "user_id"]
+          },
+        ]
+      }
+      weekly_reviews: {
+        Row: {
+          biggest_win: string | null
+          completed_at: string | null
+          created_at: string
+          friction: string | null
+          id: string
+          metrics: NonNullable<Json>
+          next_focus: string | null
+          updated_at: string
+          user_id: string
+          week_start_date: string
+        }
+        ComputedFields: never
+        Insert: {
+          biggest_win?: string | null
+          completed_at?: string | null
+          created_at?: string
+          friction?: string | null
+          id?: string
+          metrics?: NonNullable<Json>
+          next_focus?: string | null
+          updated_at?: string
+          user_id: string
+          week_start_date: string
+        }
+        Update: {
+          biggest_win?: string | null
+          completed_at?: string | null
+          created_at?: string
+          friction?: string | null
+          id?: string
+          metrics?: NonNullable<Json>
+          next_focus?: string | null
+          updated_at?: string
+          user_id?: string
+          week_start_date?: string
+        }
+        Relationships: []
       }
       whoop_connections: {
         Row: {
@@ -1305,6 +1415,31 @@ export type Database = {
           isSetofReturn: false
         }
       }
+      set_vault_item_status: {
+        Args: { p_day_date: string; p_id: string; p_status: string }
+        Returns: {
+          completed_at: string | null
+          completed_day_date: string | null
+          created_at: string
+          goal_id: string | null
+          id: string
+          kind: string
+          notes: string | null
+          sort_order: number
+          started_at: string | null
+          status: string
+          title: string
+          updated_at: string
+          url: string | null
+          user_id: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "vault_items"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
       toggle_habit_log: {
         Args: {
           p_completed: boolean
@@ -1351,6 +1486,33 @@ export type Database = {
         SetofOptions: {
           from: "*"
           to: "daily_entries"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      upsert_weekly_review: {
+        Args: {
+          p_biggest_win: string
+          p_friction: string
+          p_metrics: Json
+          p_next_focus: string
+          p_week_start_date: string
+        }
+        Returns: {
+          biggest_win: string | null
+          completed_at: string | null
+          created_at: string
+          friction: string | null
+          id: string
+          metrics: NonNullable<Json>
+          next_focus: string | null
+          updated_at: string
+          user_id: string
+          week_start_date: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "weekly_reviews"
           isOneToOne: true
           isSetofReturn: false
         }

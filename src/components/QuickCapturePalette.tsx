@@ -6,6 +6,7 @@ import {
   useId,
   useRef,
   useState,
+  type ClipboardEvent,
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
@@ -13,7 +14,7 @@ import { Plus, Undo2, X } from 'lucide-react';
 import { formatFocusClock, useLiveNowMs } from '@/components/AmbientTabController';
 import { useOS } from '@/components/OSProvider';
 import { formatBottlesLabel, formatDateShort, getClientTodayDate } from '@/lib/format';
-import type { Task } from '@/types/os';
+import type { Goal, Task, VaultKind } from '@/types/os';
 
 const FOCUS_CLASS =
   'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
@@ -25,16 +26,26 @@ const NAV_LINKS = [
   { href: '/journal', label: 'Journal' },
   { href: '/charts', label: 'Charts' },
   { href: '/settings', label: 'Settings' },
+  { href: '/today?view=vault', label: 'Vault' },
+  { href: '/journal?view=review', label: 'Review' },
 ] as const;
 
-type CaptureMode = 'note' | 'task';
+const VAULT_KINDS: Array<{ id: VaultKind; label: string }> = [
+  { id: 'article', label: 'Article' },
+  { id: 'video', label: 'Video' },
+  { id: 'book', label: 'Book' },
+  { id: 'tool', label: 'Tool' },
+  { id: 'reference', label: 'Reference' },
+];
+
+type CaptureMode = 'note' | 'task' | 'link';
 
 function nextFreeMitSlot(tasks: Task[], todayDate: string): 1 | 2 | 3 | null {
   const used = new Set(
     tasks
       .filter(
         (task) =>
-          task.status === 'todo' && task.is_priority && task.scheduled_date === todayDate,
+          task.status !== 'archived' && task.is_priority && task.scheduled_date === todayDate,
       )
       .map((task) => task.priority_slot),
   );
@@ -42,6 +53,55 @@ function nextFreeMitSlot(tasks: Task[], todayDate: string): 1 | 2 | 3 | null {
     if (!used.has(slot)) return slot;
   }
   return null;
+}
+
+function parsePureHttpUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!/^https?:\/\//i.test(trimmed) || /\s/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
+
+function hostnameTitle(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+function HorizonSelect({
+  goals,
+  value,
+  onChange,
+}: {
+  goals: Goal[];
+  value: string;
+  onChange: (next: string) => void;
+}) {
+  if (goals.length === 0) return null;
+  return (
+    <label className="inline-flex min-h-8 items-center">
+      <span className="sr-only">Horizon</span>
+      <select
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className={`${PILL_CLASS} max-w-[12rem] appearance-none bg-surface pr-3`}
+      >
+        <option value="">Horizon</option>
+        {goals.map((goal) => (
+          <option key={goal.id} value={goal.id}>
+            {goal.title}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
 }
 
 export function QuickCapturePalette({
@@ -56,6 +116,7 @@ export function QuickCapturePalette({
     activeFocus,
     appendQuickBullet,
     createTask,
+    createVaultItem,
     logWater,
     undoWater,
     startFocus,
@@ -65,17 +126,29 @@ export function QuickCapturePalette({
   } = useOS();
   const titleId = useId();
   const noteInputId = useId();
+  const linkTitleId = useId();
+  const linkUrlId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const noteInputRef = useRef<HTMLInputElement>(null);
+  const linkTitleRef = useRef<HTMLInputElement>(null);
 
   const [mode, setMode] = useState<CaptureMode>('note');
   const [note, setNote] = useState('');
   const [noteError, setNoteError] = useState<string | null>(null);
   const [noteSaved, setNoteSaved] = useState(false);
   const [addAsTop3, setAddAsTop3] = useState(true);
+  const [taskGoalId, setTaskGoalId] = useState('');
   const [taskSavedAs, setTaskSavedAs] = useState<'top3' | 'inbox' | null>(null);
   const [taskError, setTaskError] = useState<string | null>(null);
+  const [linkTitle, setLinkTitle] = useState('');
+  const [linkTitleEdited, setLinkTitleEdited] = useState(false);
+  const [linkUrl, setLinkUrl] = useState('');
+  const [linkKind, setLinkKind] = useState<VaultKind>('article');
+  const [linkGoalId, setLinkGoalId] = useState('');
+  const [linkSaved, setLinkSaved] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
   const [waterError, setWaterError] = useState<string | null>(null);
+  const [focusError, setFocusError] = useState<string | null>(null);
 
   const todayDate = data ? getClientTodayDate(data.timezone) : null;
   const bottleSizeMl = data?.hydration.bottleSizeMl || 500;
@@ -86,14 +159,24 @@ export function QuickCapturePalette({
     todayDate && data ? data.hydration.logs.filter((log) => log.day_date === todayDate) : [];
   const freeMitSlot = todayDate && data ? nextFreeMitSlot(data.tasks, todayDate) : null;
   const showTop3Chip = mode === 'task' && freeMitSlot != null;
+  const activeGoals = data?.goals.filter((goal) => goal.status === 'active') ?? [];
   const liveFocusClock = Boolean(open && activeFocus && !activeFocus.pausedAt);
   const nowMs = useLiveNowMs(liveFocusClock);
 
   function resetCaptureUi() {
     setMode('note');
     setAddAsTop3(true);
+    setTaskGoalId('');
     setTaskSavedAs(null);
     setTaskError(null);
+    setLinkTitle('');
+    setLinkTitleEdited(false);
+    setLinkUrl('');
+    setLinkKind('article');
+    setLinkGoalId('');
+    setLinkSaved(false);
+    setLinkError(null);
+    setFocusError(null);
   }
 
   function close() {
@@ -112,12 +195,13 @@ export function QuickCapturePalette({
     if (open) {
       if (!dialog.open) dialog.showModal();
       const frame = window.requestAnimationFrame(() => {
-        noteInputRef.current?.focus();
+        if (mode === 'link') linkTitleRef.current?.focus();
+        else noteInputRef.current?.focus();
       });
       return () => window.cancelAnimationFrame(frame);
     }
     if (dialog.open) dialog.close();
-  }, [open]);
+  }, [open, mode]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -156,6 +240,29 @@ export function QuickCapturePalette({
     }
   }, []);
 
+  function captureUrl(url: string) {
+    setMode('link');
+    setLinkUrl(url);
+    setLinkTitle((current) => (linkTitleEdited && current.trim() ? current : hostnameTitle(url)));
+    setNote('');
+    setNoteError(null);
+    setNoteSaved(false);
+    setTaskError(null);
+    setTaskSavedAs(null);
+    setLinkError(null);
+    setLinkSaved(false);
+    window.requestAnimationFrame(() => linkTitleRef.current?.focus());
+  }
+
+  function handleCapturePaste(event: ClipboardEvent<HTMLInputElement>) {
+    if (mode === 'link') return;
+    const pasted = event.clipboardData.getData('text');
+    const url = parsePureHttpUrl(pasted);
+    if (!url) return;
+    event.preventDefault();
+    captureUrl(url);
+  }
+
   function saveNote() {
     if (!data || !todayDate) return;
     const text = note.trim();
@@ -180,6 +287,7 @@ export function QuickCapturePalette({
 
     const slot = showTop3Chip && addAsTop3 ? freeMitSlot : null;
     const asTop3 = Boolean(slot);
+    const goalId = taskGoalId || null;
 
     setNote('');
     setTaskError(null);
@@ -190,6 +298,7 @@ export function QuickCapturePalette({
       scheduled_date: asTop3 ? todayDate : null,
       is_priority: asTop3,
       priority_slot: asTop3 ? slot : null,
+      goal_id: goalId,
     }).then((result) => {
       if (result.ok) return;
       setNote((current) => (current === '' ? text : current));
@@ -198,9 +307,43 @@ export function QuickCapturePalette({
     });
   }
 
+  function saveLink() {
+    if (!data) return;
+    const title = linkTitle.trim();
+    if (!title) return;
+    const url = linkUrl.trim();
+    if (url && !parsePureHttpUrl(url)) {
+      setLinkError('URL must start with http:// or https://');
+      return;
+    }
+
+    const kind = linkKind;
+    const goalId = linkGoalId || null;
+
+    setLinkTitle('');
+    setLinkTitleEdited(false);
+    setLinkUrl('');
+    setLinkError(null);
+    setLinkSaved(true);
+
+    void createVaultItem({
+      title,
+      url: url || null,
+      kind,
+      goal_id: goalId,
+    }).then((result) => {
+      if (result.ok) return;
+      setLinkTitle((current) => (current === '' ? title : current));
+      setLinkUrl((current) => (current === '' ? url : current));
+      setLinkSaved(false);
+      setLinkError(result.error || 'Could not save this link. Try again.');
+    });
+  }
+
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (mode === 'task') saveTask();
+    else if (mode === 'link') saveLink();
     else saveNote();
   }
 
@@ -212,6 +355,7 @@ export function QuickCapturePalette({
     }
     event.preventDefault();
     if (mode === 'task') saveTask();
+    else if (mode === 'link') saveLink();
     else saveNote();
   }
 
@@ -236,6 +380,7 @@ export function QuickCapturePalette({
   }
 
   function handleStartFocus(kind: '25' | '50' | 'stopwatch') {
+    setFocusError(null);
     if (kind === '25') {
       startFocus({ subject: 'Deep work', mode: 'pomodoro', plannedMin: 25, kind: 'deep_work' });
       return;
@@ -247,8 +392,19 @@ export function QuickCapturePalette({
     startFocus({ subject: 'Deep work', mode: 'stopwatch', plannedMin: null, kind: 'deep_work' });
   }
 
+  function handleCompleteFocus() {
+    setFocusError(null);
+    void completeFocus().then((result) => {
+      if (!result.ok) {
+        setFocusError(result.error || 'Could not log this focus session.');
+      }
+    });
+  }
+
   const clockStr = activeFocus ? formatFocusClock(activeFocus, nowMs) : '';
   const focusPaused = Boolean(activeFocus?.pausedAt);
+  const canSave =
+    mode === 'link' ? Boolean(data && linkTitle.trim()) : Boolean(data && note.trim());
 
   return (
     <dialog
@@ -294,6 +450,7 @@ export function QuickCapturePalette({
             [
               { id: 'note', label: 'Note' },
               { id: 'task', label: 'Task' },
+              { id: 'link', label: 'Link' },
             ] as const
           ).map((tab) => {
             const selected = mode === tab.id;
@@ -307,9 +464,14 @@ export function QuickCapturePalette({
                   setMode(tab.id);
                   setNoteError(null);
                   setTaskError(null);
+                  setLinkError(null);
                   setNoteSaved(false);
                   setTaskSavedAs(null);
-                  window.requestAnimationFrame(() => noteInputRef.current?.focus());
+                  setLinkSaved(false);
+                  window.requestAnimationFrame(() => {
+                    if (tab.id === 'link') linkTitleRef.current?.focus();
+                    else noteInputRef.current?.focus();
+                  });
                 }}
                 className={`inline-flex min-h-8 items-center justify-center rounded-full px-3 font-body text-[12px] font-medium transition-colors duration-100 ${FOCUS_CLASS} ${
                   selected
@@ -325,52 +487,146 @@ export function QuickCapturePalette({
 
         <div className="flex flex-col gap-3 px-4 py-3.5">
           <section className="flex flex-col gap-2">
-            <form onSubmit={handleSubmit} className="flex items-center gap-2">
-              <label className="sr-only" htmlFor={noteInputId}>
-                {mode === 'task' ? 'Task' : 'Quick note'}
-              </label>
-              <input
-                ref={noteInputRef}
-                id={noteInputId}
-                type="text"
-                maxLength={mode === 'task' ? 200 : 600}
-                autoComplete="off"
-                autoFocus
-                placeholder={
-                  mode === 'task' ? 'Add a task…' : 'Drop a quick note… use #tags to organize'
-                }
-                value={note}
-                onChange={(event) => {
-                  setNote(event.target.value);
-                  if (noteError) setNoteError(null);
-                  if (noteSaved) setNoteSaved(false);
-                  if (taskError) setTaskError(null);
-                  if (taskSavedAs) setTaskSavedAs(null);
-                }}
-                onKeyDown={handleInputKeyDown}
-                className={`min-h-11 w-full min-w-0 flex-1 rounded-lg border border-outline-subtle bg-surface-container-low px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline disabled:opacity-60 sm:text-[14px] ${FOCUS_CLASS}`}
-              />
-              <button
-                type="submit"
-                disabled={!data || !note.trim()}
-                className={`inline-flex min-h-11 shrink-0 items-center justify-center rounded-full bg-primary px-4 text-[13px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`}
-              >
-                Save
-              </button>
-            </form>
-            {showTop3Chip ? (
-              <button
-                type="button"
-                aria-pressed={addAsTop3}
-                onClick={() => setAddAsTop3((current) => !current)}
-                className={`inline-flex min-h-8 w-fit items-center justify-center rounded-full border px-3 font-body text-[12px] transition-colors duration-100 ${FOCUS_CLASS} ${
-                  addAsTop3
-                    ? 'border-outline bg-surface-container text-on-surface'
-                    : 'border-outline-subtle bg-surface text-on-surface-variant hover:border-outline hover:text-on-surface'
-                }`}
-              >
-                Top 3
-              </button>
+            {mode === 'link' ? (
+              <form onSubmit={handleSubmit} className="flex flex-col gap-2">
+                <div className="flex items-center gap-2">
+                  <label className="sr-only" htmlFor={linkTitleId}>
+                    Link title
+                  </label>
+                  <input
+                    ref={linkTitleRef}
+                    id={linkTitleId}
+                    type="text"
+                    maxLength={200}
+                    autoComplete="off"
+                    placeholder="Title"
+                    value={linkTitle}
+                    onChange={(event) => {
+                      setLinkTitle(event.target.value);
+                      setLinkTitleEdited(true);
+                      if (linkError) setLinkError(null);
+                      if (linkSaved) setLinkSaved(false);
+                    }}
+                    onKeyDown={handleInputKeyDown}
+                    className={`min-h-11 w-full min-w-0 flex-1 rounded-lg border border-outline-subtle bg-surface-container-low px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline disabled:opacity-60 sm:text-[14px] ${FOCUS_CLASS}`}
+                  />
+                  <button
+                    type="submit"
+                    disabled={!canSave}
+                    className={`inline-flex min-h-11 shrink-0 items-center justify-center rounded-full bg-primary px-4 text-[13px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`}
+                  >
+                    Save
+                  </button>
+                </div>
+                <label className="sr-only" htmlFor={linkUrlId}>
+                  URL
+                </label>
+                <input
+                  id={linkUrlId}
+                  type="url"
+                  maxLength={2000}
+                  autoComplete="off"
+                  placeholder="https://..."
+                  value={linkUrl}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    setLinkUrl(next);
+                    if (!linkTitleEdited) {
+                      const parsed = parsePureHttpUrl(next);
+                      if (parsed) setLinkTitle(hostnameTitle(parsed));
+                    }
+                    if (linkError) setLinkError(null);
+                    if (linkSaved) setLinkSaved(false);
+                  }}
+                  onPaste={(event) => {
+                    const pasted = event.clipboardData.getData('text');
+                    const url = parsePureHttpUrl(pasted);
+                    if (!url) return;
+                    event.preventDefault();
+                    setLinkUrl(url);
+                    if (!linkTitleEdited) setLinkTitle(hostnameTitle(url));
+                    if (linkError) setLinkError(null);
+                    if (linkSaved) setLinkSaved(false);
+                  }}
+                  onKeyDown={handleInputKeyDown}
+                  className={`min-h-11 w-full rounded-lg border border-outline-subtle bg-surface-container-low px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline disabled:opacity-60 sm:text-[14px] ${FOCUS_CLASS}`}
+                />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {VAULT_KINDS.map((kind) => {
+                    const selected = linkKind === kind.id;
+                    return (
+                      <button
+                        key={kind.id}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => setLinkKind(kind.id)}
+                        className={`inline-flex min-h-8 items-center justify-center rounded-full border px-3 font-body text-[12px] transition-colors duration-100 ${FOCUS_CLASS} ${
+                          selected
+                            ? 'border-outline bg-surface-container text-on-surface'
+                            : 'border-outline-subtle bg-surface text-on-surface-variant hover:border-outline hover:text-on-surface'
+                        }`}
+                      >
+                        {kind.label}
+                      </button>
+                    );
+                  })}
+                  <HorizonSelect goals={activeGoals} value={linkGoalId} onChange={setLinkGoalId} />
+                </div>
+              </form>
+            ) : (
+              <form onSubmit={handleSubmit} className="flex items-center gap-2">
+                <label className="sr-only" htmlFor={noteInputId}>
+                  {mode === 'task' ? 'Task' : 'Quick note'}
+                </label>
+                <input
+                  ref={noteInputRef}
+                  id={noteInputId}
+                  type="text"
+                  maxLength={mode === 'task' ? 200 : 600}
+                  autoComplete="off"
+                  autoFocus
+                  placeholder={
+                    mode === 'task' ? 'Add a task…' : 'Drop a quick note… use #tags to organize'
+                  }
+                  value={note}
+                  onChange={(event) => {
+                    setNote(event.target.value);
+                    if (noteError) setNoteError(null);
+                    if (noteSaved) setNoteSaved(false);
+                    if (taskError) setTaskError(null);
+                    if (taskSavedAs) setTaskSavedAs(null);
+                  }}
+                  onPaste={handleCapturePaste}
+                  onKeyDown={handleInputKeyDown}
+                  className={`min-h-11 w-full min-w-0 flex-1 rounded-lg border border-outline-subtle bg-surface-container-low px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline disabled:opacity-60 sm:text-[14px] ${FOCUS_CLASS}`}
+                />
+                <button
+                  type="submit"
+                  disabled={!canSave}
+                  className={`inline-flex min-h-11 shrink-0 items-center justify-center rounded-full bg-primary px-4 text-[13px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`}
+                >
+                  Save
+                </button>
+              </form>
+            )}
+            {mode === 'task' && (showTop3Chip || activeGoals.length > 0) ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {showTop3Chip ? (
+                  <button
+                    type="button"
+                    aria-pressed={addAsTop3}
+                    onClick={() => setAddAsTop3((current) => !current)}
+                    className={`inline-flex min-h-8 w-fit items-center justify-center rounded-full border px-3 font-body text-[12px] transition-colors duration-100 ${FOCUS_CLASS} ${
+                      addAsTop3
+                        ? 'border-outline bg-surface-container text-on-surface'
+                        : 'border-outline-subtle bg-surface text-on-surface-variant hover:border-outline hover:text-on-surface'
+                    }`}
+                  >
+                    Top 3
+                  </button>
+                ) : null}
+                <HorizonSelect goals={activeGoals} value={taskGoalId} onChange={setTaskGoalId} />
+              </div>
             ) : null}
             {mode === 'note' && noteSaved && todayDate ? (
               <p className="font-body text-[12px] text-on-surface-variant">
@@ -396,6 +652,18 @@ export function QuickCapturePalette({
                 </Link>
               </p>
             ) : null}
+            {mode === 'link' && linkSaved ? (
+              <p className="font-body text-[12px] text-on-surface-variant">
+                Saved to Vault ·{' '}
+                <Link
+                  href="/today?view=vault"
+                  onClick={close}
+                  className={`text-on-surface underline-offset-2 hover:underline ${FOCUS_CLASS}`}
+                >
+                  Open Vault →
+                </Link>
+              </p>
+            ) : null}
             {noteError ? (
               <p role="alert" className="font-body text-[12px] text-on-surface-variant">
                 {noteError}
@@ -404,6 +672,11 @@ export function QuickCapturePalette({
             {taskError ? (
               <p role="alert" className="font-body text-[12px] text-on-surface-variant">
                 {taskError}
+              </p>
+            ) : null}
+            {linkError ? (
+              <p role="alert" className="font-body text-[12px] text-on-surface-variant">
+                {linkError}
               </p>
             ) : null}
           </section>
@@ -448,49 +721,52 @@ export function QuickCapturePalette({
             </section>
           ) : null}
 
-          <section className="flex flex-wrap items-center gap-1.5">
-            {activeFocus ? (
-              <>
-                <span className="font-mono text-[13px] tabular-nums text-on-surface">{clockStr}</span>
-                <span className="min-w-0 truncate font-body text-[12px] text-on-surface-variant">
-                  {activeFocus.subject}
-                </span>
-                {focusPaused ? (
-                  <span className="font-body text-[12px] text-on-surface-muted">Paused</span>
-                ) : null}
-                <button
-                  type="button"
-                  onClick={focusPaused ? resumeFocus : pauseFocus}
-                  className={PILL_CLASS}
-                >
-                  {focusPaused ? 'Resume' : 'Pause'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void completeFocus()}
-                  className={PILL_CLASS}
-                >
-                  End & log
-                </button>
-              </>
-            ) : (
-              <>
-                <span className="font-body text-[12px] text-on-surface-muted">Focus</span>
-                <button type="button" onClick={() => handleStartFocus('25')} className={PILL_CLASS}>
-                  25m
-                </button>
-                <button type="button" onClick={() => handleStartFocus('50')} className={PILL_CLASS}>
-                  50m
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleStartFocus('stopwatch')}
-                  className={PILL_CLASS}
-                >
-                  Stopwatch
-                </button>
-              </>
-            )}
+          <section className="flex flex-col gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {activeFocus ? (
+                <>
+                  <span className="font-mono text-[13px] tabular-nums text-on-surface">{clockStr}</span>
+                  <span className="min-w-0 truncate font-body text-[12px] text-on-surface-variant">
+                    {activeFocus.subject}
+                  </span>
+                  {focusPaused ? (
+                    <span className="font-body text-[12px] text-on-surface-muted">Paused</span>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={focusPaused ? resumeFocus : pauseFocus}
+                    className={PILL_CLASS}
+                  >
+                    {focusPaused ? 'Resume' : 'Pause'}
+                  </button>
+                  <button type="button" onClick={handleCompleteFocus} className={PILL_CLASS}>
+                    End & log
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span className="font-body text-[12px] text-on-surface-muted">Focus</span>
+                  <button type="button" onClick={() => handleStartFocus('25')} className={PILL_CLASS}>
+                    25m
+                  </button>
+                  <button type="button" onClick={() => handleStartFocus('50')} className={PILL_CLASS}>
+                    50m
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleStartFocus('stopwatch')}
+                    className={PILL_CLASS}
+                  >
+                    Stopwatch
+                  </button>
+                </>
+              )}
+            </div>
+            {focusError ? (
+              <p role="alert" className="font-body text-[12px] text-on-surface-variant">
+                {focusError}
+              </p>
+            ) : null}
           </section>
 
           <section className="flex flex-wrap items-center gap-1.5">

@@ -18,6 +18,7 @@ const CreateStudySchema = z.object({
   notes: z.string().trim().max(1000).nullable().optional(),
   kind: FocusKindSchema.optional().default('study'),
   task_id: z.string().uuid().nullable().optional(),
+  goal_id: z.string().uuid().nullable().optional(),
   mode: FocusModeSchema.nullable().optional(),
   planned_min: z.number().int().min(1).max(720).nullable().optional(),
 });
@@ -26,6 +27,7 @@ const PatchStudySchema = CreateStudySchema.omit({ id: true }).partial().extend({
   id: z.string().uuid(),
   kind: FocusKindSchema.optional(),
   task_id: z.string().uuid().nullable().optional(),
+  goal_id: z.string().uuid().nullable().optional(),
   mode: FocusModeSchema.nullable().optional(),
   planned_min: z.number().int().min(1).max(720).nullable().optional(),
 });
@@ -89,6 +91,7 @@ export async function POST(request: Request) {
       notes: parsed.data.notes ?? null,
       kind: parsed.data.kind ?? 'study',
       task_id: parsed.data.task_id ?? null,
+      goal_id: parsed.data.goal_id ?? null,
       mode: parsed.data.mode ?? null,
       planned_min: parsed.data.planned_min ?? null,
     })

@@ -10,6 +10,7 @@ import {
   computeHabitAdherenceWindow,
   getWorkoutLocalDayDate,
   normalizeDailyEntry,
+  normalizeWeeklyReview,
   parseActiveFocus,
   resolveCurrentVitals,
   shiftDayDate,
@@ -98,6 +99,9 @@ export async function loadOSPayloadForUser(
     goalsRes,
     goalMilestonesRes,
     scratchpadRes,
+    archivedHabitsRes,
+    vaultRes,
+    reviewsRes,
   ] = await Promise.all([
     supabase
       .from('whoop_connections')
@@ -165,7 +169,7 @@ export async function loadOSPayloadForUser(
       .select('*')
       .eq('user_id', user.id)
       .or(
-        `status.eq.todo,completed_day_date.gte.${ninetyFiveDaysAgo},and(status.eq.archived,updated_at.gte.${ninetyFiveDaysAgo}T00:00:00Z)`,
+        `status.eq.todo,completed_day_date.gte.${ninetyFiveDaysAgo},goal_id.not.is.null,and(status.eq.archived,updated_at.gte.${ninetyFiveDaysAgo}T00:00:00Z)`,
       )
       .order('sort_order', { ascending: true })
       .order('created_at', { ascending: false })
@@ -174,6 +178,7 @@ export async function loadOSPayloadForUser(
       .from('habits')
       .select('*')
       .eq('user_id', user.id)
+      .eq('archived', false)
       .order('sort_order', { ascending: true })
       .order('created_at', { ascending: true })
       .limit(80),
@@ -183,7 +188,7 @@ export async function loadOSPayloadForUser(
       .eq('user_id', user.id)
       .gte('day_date', ninetyFiveDaysAgo)
       .order('day_date', { ascending: false })
-      .limit(2500),
+      .limit(4000),
     supabase
       .from('goals')
       .select('*')
@@ -199,6 +204,27 @@ export async function loadOSPayloadForUser(
       .order('created_at', { ascending: true })
       .limit(200),
     supabase.from('scratchpad').select('*').eq('user_id', user.id).maybeSingle(),
+    supabase
+      .from('habits')
+      .select('*')
+      .eq('user_id', user.id)
+      .eq('archived', true)
+      .order('sort_order', { ascending: true })
+      .order('created_at', { ascending: true })
+      .limit(80),
+    supabase
+      .from('vault_items')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('sort_order', { ascending: true })
+      .order('created_at', { ascending: false })
+      .limit(200),
+    supabase
+      .from('weekly_reviews')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('week_start_date', { ascending: false })
+      .limit(104),
   ]);
 
   const queryError =
@@ -217,7 +243,10 @@ export async function loadOSPayloadForUser(
     habitLogsRes.error ||
     goalsRes.error ||
     goalMilestonesRes.error ||
-    scratchpadRes.error;
+    scratchpadRes.error ||
+    archivedHabitsRes.error ||
+    vaultRes.error ||
+    reviewsRes.error;
   if (queryError) {
     throw new Error(queryError.message || 'Database query failed');
   }
@@ -303,11 +332,15 @@ export async function loadOSPayloadForUser(
   const studySessions = studyRes.data ?? [];
   const personalRecords = prsRes.data ?? [];
   const tasks = tasksRes.data ?? [];
-  const habits = habitsRes.data ?? [];
+  const habits = [...(habitsRes.data ?? []), ...(archivedHabitsRes.data ?? [])].sort(
+    (a, b) => a.sort_order - b.sort_order || (a.created_at < b.created_at ? -1 : 1),
+  );
   const habitLogs = habitLogsRes.data ?? [];
   const goals = goalsRes.data ?? [];
   const goalMilestones = goalMilestonesRes.data ?? [];
   const scratchpad = scratchpadRes.data ?? null;
+  const vaultItems = vaultRes.data ?? [];
+  const weeklyReviews = (reviewsRes.data ?? []).map(normalizeWeeklyReview);
   const activeFocus = parseActiveFocus(profile.active_focus);
 
   const dayArchive = buildDayArchive({
@@ -418,6 +451,8 @@ export async function loadOSPayloadForUser(
     goals,
     goalMilestones,
     scratchpad,
+    vaultItems,
+    weeklyReviews,
     activeFocus,
     dayArchive,
     stats: {

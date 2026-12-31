@@ -17,9 +17,11 @@ import {
 } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, Search } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
+import { WeeklyReviewPanel, ritualWeekStart } from '@/components/journal/WeeklyReviewPanel';
 import { useOS } from '@/components/OSProvider';
 import { StudyQuickLogger } from '@/components/StudyQuickLogger';
 import { WaterBottleCard } from '@/components/WaterBottleCard';
+import { shiftDayDate } from '@/lib/analytics/insights';
 import {
   extractInlineTags,
   formatBottleAmount,
@@ -478,11 +480,74 @@ export default function JournalPage() {
   );
 }
 
+function weekHasData(data: OSPayload, weekStart: string): boolean {
+  const weekEnd = shiftDayDate(weekStart, 6);
+  return data.dayArchive.some((day) => {
+    if (day.dayDate < weekStart || day.dayDate > weekEnd) return false;
+    const entry = day.entry;
+    const hasEntry = Boolean(
+      entry &&
+        (entry.quick_notes.length > 0 ||
+          entry.journal_markdown.trim() !== '' ||
+          entry.day_rating != null ||
+          Boolean(entry.mood)),
+    );
+    return Boolean(
+      day.whoop ||
+        day.whoopWorkouts.length > 0 ||
+        day.workoutSessions.length > 0 ||
+        day.hydrationMl > 0 ||
+        day.studySessions.length > 0 ||
+        day.tasksCompletedCount > 0 ||
+        day.habitLoggedCount > 0 ||
+        hasEntry,
+    );
+  });
+}
+
+function shouldDefaultToReview(data: OSPayload): boolean {
+  const weekStart = ritualWeekStart(data.todayDate);
+  if (!weekStart) return false;
+  const saved = (data.weeklyReviews ?? []).some((review) => review.week_start_date === weekStart);
+  if (saved) return false;
+  return weekHasData(data, weekStart);
+}
+
+function JournalViewSwitch({
+  view,
+  onChange,
+}: {
+  view: 'days' | 'review';
+  onChange: (next: 'days' | 'review') => void;
+}) {
+  return (
+    <div role="group" aria-label="Journal view" className={viewToggleWrapClass}>
+      <button
+        type="button"
+        aria-pressed={view === 'days'}
+        onClick={() => onChange('days')}
+        className={viewToggleButtonClass(view === 'days')}
+      >
+        Days
+      </button>
+      <button
+        type="button"
+        aria-pressed={view === 'review'}
+        onClick={() => onChange('review')}
+        className={viewToggleButtonClass(view === 'review')}
+      >
+        Review
+      </button>
+    </div>
+  );
+}
+
 function JournalRoute() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const { data, loading, error, refresh } = useOS();
   const requested = searchParams.get('date');
+  const requestedView = searchParams.get('view');
   const [override, setOverride] = useState<{ from: string | null; date: string } | null>(null);
   if (override && override.from !== requested) setOverride(null);
 
@@ -511,13 +576,40 @@ function JournalRoute() {
     router.replace(`/journal?date=${next}`, { scroll: false });
   }
 
+  const view: 'days' | 'review' =
+    requestedView === 'review'
+      ? 'review'
+      : requestedView === 'days' || requested
+        ? 'days'
+        : shouldDefaultToReview(data)
+          ? 'review'
+          : 'days';
+
+  function setView(next: 'days' | 'review') {
+    if (next === view) return;
+    if (next === 'review') {
+      router.replace('/journal?view=review', { scroll: false });
+      return;
+    }
+    router.replace('/journal?view=days', { scroll: false });
+  }
+
   return (
-    <JournalArchive
-      key={data.user.id}
-      data={data}
-      selectedDate={selectedDate}
-      onSelectDate={selectDate}
-    />
+    <div className="flex flex-col gap-3">
+      <div className="flex justify-end pt-2">
+        <JournalViewSwitch view={view} onChange={setView} />
+      </div>
+      {view === 'review' ? (
+        <WeeklyReviewPanel />
+      ) : (
+        <JournalArchive
+          key={data.user.id}
+          data={data}
+          selectedDate={selectedDate}
+          onSelectDate={selectDate}
+        />
+      )}
+    </div>
   );
 }
 
