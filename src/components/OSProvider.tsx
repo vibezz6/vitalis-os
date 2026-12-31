@@ -24,9 +24,13 @@ import {
   shiftDayDate,
 } from '@/lib/analytics/insights';
 import {
+  formatDateInTimeZone,
   getClientTimeZone,
   getClientTodayDate,
+  getHourInTimeZone,
+  getTimeOfDayFromHour,
   getTimeOfDayNow,
+  isValidTimeZone,
   msUntilNextMidnight,
 } from '@/lib/format';
 import type {
@@ -65,6 +69,7 @@ export interface SyncResult {
   code?: WhoopErrorCode;
   syncedDays?: number;
   syncedWorkouts?: number;
+  truncated?: boolean;
   error?: string;
 }
 
@@ -604,11 +609,18 @@ export function OSProvider({ children }: { children: ReactNode }) {
   const [pendingVaultDeletes, setPendingVaultDeletes] = useState<Set<string>>(new Set());
 
   const fetchSeqRef = useRef(0);
-  const fetchOSRef = useRef<() => Promise<void>>(async () => undefined);
+  const fetchOSRef = useRef<(force?: boolean) => Promise<void>>(async () => undefined);
   const hydratedFromServerRef = useRef(false);
   const serverBootstrapSettledRef = useRef(false);
-  const autoSyncTriggeredRef = useRef(false);
+  const lastAutoSyncAttemptMsRef = useRef<number>(0);
   const lastFetchedAtRef = useRef(0);
+  const hiddenAtMsRef = useRef(0);
+  const syncingRef = useRef(false);
+  const serverDataRef = useRef<OSPayload | null>(null);
+  const dataRef = useRef<OSPayload | null>(null);
+  const rolloverOpenTasksRef = useRef<
+    (todayDate?: string) => Promise<{ ok: boolean; tasks?: Task[]; error?: string }>
+  >(async () => ({ ok: false }));
   const lastMutationAtRef = useRef(0);
   const staleFetchRetryRef = useRef(false);
   const rangeTouchedRef = useRef(false);
@@ -820,6 +832,18 @@ export function OSProvider({ children }: { children: ReactNode }) {
     liveDayTick,
   ]);
 
+  useEffect(() => {
+    serverDataRef.current = serverData;
+  }, [serverData]);
+
+  useEffect(() => {
+    dataRef.current = data;
+  }, [data]);
+
+  useEffect(() => {
+    syncingRef.current = syncing;
+  }, [syncing]);
+
   // 0ms client-side insights recomputation when switching 14D / 30D / 90D
   const insights = useMemo<PersonalInsights | null>(() => {
     if (!data) return null;
@@ -840,7 +864,8 @@ export function OSProvider({ children }: { children: ReactNode }) {
     });
   }, [data, range]);
 
-  const fetchOS = useCallback(async () => {
+  const fetchOS = useCallback(async (force = false) => {
+    void force;
     if (isPublicRoute) return;
     const seq = ++fetchSeqRef.current;
     const tz = getClientTimeZone();
@@ -936,6 +961,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           code?: WhoopErrorCode;
           syncedDays?: number;
           syncedWorkouts?: number;
+          truncated?: boolean;
           error?: string;
         };
         if (!res.ok || !json.ok) {
@@ -944,6 +970,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           return {
             ok: false,
             code: json.code,
+            truncated: json.truncated,
             error: json.error || 'WHOOP sync could not complete.',
           };
         }
@@ -952,6 +979,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           ok: true,
           syncedDays: json.syncedDays ?? 0,
           syncedWorkouts: json.syncedWorkouts ?? 0,
+          truncated: json.truncated,
         };
       } catch (err) {
         return {
@@ -984,22 +1012,57 @@ export function OSProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [fetchOS, isPublicRoute]);
 
+  // Persist the browser timezone so SSR first paint can match it on the next load
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const clientTz = getClientTimeZone();
+    if (!isValidTimeZone(clientTz)) return;
+    document.cookie = `malexos_tz=${encodeURIComponent(clientTz)}; Path=/; Max-Age=31536000; SameSite=Lax`;
+  }, [serverData?.timezone]);
+
   // Non-blocking background WHOOP auto-sync whenever server reports stale
   useEffect(() => {
-    if (isPublicRoute || !serverData?.whoop.isStale || autoSyncTriggeredRef.current || syncing) {
+    if (
+      isPublicRoute ||
+      !serverData?.whoop.connected ||
+      !serverData.whoop.isStale ||
+      syncing ||
+      typeof document === 'undefined' ||
+      document.visibilityState !== 'visible'
+    ) {
       return;
     }
-    const timer = window.setTimeout(() => {
-      if (autoSyncTriggeredRef.current) return;
-      autoSyncTriggeredRef.current = true;
-      void syncWhoop('incremental').then((res) => {
-        if (!res.ok && res.code !== 'sync_in_progress') {
-          autoSyncTriggeredRef.current = false;
+    const cooldownMs = 5 * 60_000;
+    const elapsed = Date.now() - lastAutoSyncAttemptMsRef.current;
+    if (elapsed < cooldownMs) {
+      const retry = window.setTimeout(() => {
+        if (
+          document.visibilityState !== 'visible' ||
+          syncingRef.current ||
+          Date.now() - lastAutoSyncAttemptMsRef.current < cooldownMs
+        ) {
+          return;
         }
-      });
-    }, 250);
+        lastAutoSyncAttemptMsRef.current = Date.now();
+        void syncWhoop('incremental');
+      }, cooldownMs - elapsed);
+      return () => window.clearTimeout(retry);
+    }
+    const timer = window.setTimeout(() => {
+      if (document.visibilityState !== 'visible' || syncingRef.current) return;
+      if (Date.now() - lastAutoSyncAttemptMsRef.current < cooldownMs) return;
+      lastAutoSyncAttemptMsRef.current = Date.now();
+      void syncWhoop('incremental');
+    }, 900);
     return () => window.clearTimeout(timer);
-  }, [isPublicRoute, serverData?.whoop.isStale, syncing, syncWhoop]);
+  }, [
+    isPublicRoute,
+    liveDayTick,
+    serverData?.whoop.connected,
+    serverData?.whoop.isStale,
+    syncing,
+    syncWhoop,
+  ]);
 
   // Automatic local-midnight rollover so an open tab never writes to yesterday
   useEffect(() => {
@@ -1007,24 +1070,58 @@ export function OSProvider({ children }: { children: ReactNode }) {
     const waitMs = msUntilNextMidnight(serverData.timezone);
     const timer = window.setTimeout(() => {
       setLiveDayTick((tick) => tick + 1);
-      autoSyncTriggeredRef.current = false;
-      void fetchOS();
+      lastAutoSyncAttemptMsRef.current = 0;
+      void fetchOS(true);
+      const nextToday = getClientTodayDate(
+        dataRef.current?.timezone ?? serverDataRef.current?.timezone,
+      );
+      const tasks = dataRef.current?.tasks ?? serverDataRef.current?.tasks ?? [];
+      const hasOverdueOpenTasks = tasks.some(
+        (task) =>
+          task.status === 'todo' &&
+          task.scheduled_date != null &&
+          task.scheduled_date < nextToday,
+      );
+      if (hasOverdueOpenTasks) {
+        void rolloverOpenTasksRef.current(nextToday);
+      }
     }, waitMs);
     return () => window.clearTimeout(timer);
   }, [fetchOS, isPublicRoute, liveDayTick, serverData?.timezone, serverData?.todayDate]);
+
+  // Calm 30-minute freshness poll while the always-open tab stays visible
+  useEffect(() => {
+    if (isPublicRoute) return;
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && !syncingRef.current) {
+        void fetchOS(true);
+      }
+    }, 30 * 60_000);
+    return () => window.clearInterval(intervalId);
+  }, [fetchOS, isPublicRoute]);
 
   // Refresh quietly when returning to tab after >10m or after midnight date rollover
   useEffect(() => {
     if (isPublicRoute) return;
     const onVisible = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAtMsRef.current = Date.now();
+        return;
+      }
       if (document.visibilityState !== 'visible') return;
       setLiveDayTick((tick) => tick + 1);
+      const hiddenForMs =
+        hiddenAtMsRef.current > 0 ? Date.now() - hiddenAtMsRef.current : 0;
+      hiddenAtMsRef.current = 0;
+      if (hiddenForMs > 10 * 60_000) {
+        lastAutoSyncAttemptMsRef.current = 0;
+      }
       const nowToday = getClientTodayDate(serverData?.timezone);
       const dayChanged = Boolean(serverData && serverData.todayDate !== nowToday);
       const staleView = Date.now() - lastFetchedAtRef.current > 10 * 60_000;
       if (dayChanged || staleView) {
-        autoSyncTriggeredRef.current = false;
-        void fetchOS();
+        lastAutoSyncAttemptMsRef.current = 0;
+        void fetchOS(true);
       }
     };
     document.addEventListener('visibilitychange', onVisible);
@@ -1071,6 +1168,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
                 connected: false,
                 lastSyncedAt: null,
                 lastSyncAttemptAt: null,
+                lastWebhookAt: null,
                 whoopUserId: null,
                 isStale: false,
                 lastSyncError: null,
@@ -1912,6 +2010,10 @@ export function OSProvider({ children }: { children: ReactNode }) {
     [clearPendingTasks, router, serverData?.timezone],
   );
 
+  useEffect(() => {
+    rolloverOpenTasksRef.current = rolloverOpenTasks;
+  }, [rolloverOpenTasks]);
+
   const createHabit = useCallback(
     async (input: CreateHabitInput) => {
       const name = input.name.trim();
@@ -2219,9 +2321,10 @@ export function OSProvider({ children }: { children: ReactNode }) {
     async (goalId: string, delta: number) => {
       const current = data?.goals.find((goal) => goal.id === goalId);
       if (!current) return { ok: false, error: 'Goal not found.' };
+      const nextValue = Math.max(0, Number(current.current_value) + delta);
       const optimistic: Goal = {
         ...current,
-        current_value: Number(current.current_value) + delta,
+        current_value: nextValue,
         updated_at: new Date().toISOString(),
       };
       setPendingGoalUpserts((prev) => [...prev.filter((goal) => goal.id !== goalId), optimistic]);
@@ -3065,6 +3168,15 @@ export function OSProvider({ children }: { children: ReactNode }) {
       const rawMin = options?.minDurationOverride ?? Math.round(elapsedMs / 60_000);
       const durationMin = Math.max(1, Math.min(720, rawMin));
       const timezone = serverData?.timezone;
+      const tz = isValidTimeZone(timezone) ? timezone : getClientTimeZone();
+      const startedMs = Date.parse(current.startedAt);
+      const startedValid = Number.isFinite(startedMs);
+      const sessionDayDate = startedValid
+        ? formatDateInTimeZone(new Date(current.startedAt), tz)
+        : data?.todayDate ?? getClientTodayDate(tz);
+      const sessionTimeOfDay = startedValid
+        ? getTimeOfDayFromHour(getHourInTimeZone(current.startedAt, tz))
+        : getTimeOfDayNow(tz);
       const subject = ((options?.subjectOverride ?? current.subject).trim() || current.subject).slice(
         0,
         80,
@@ -3076,10 +3188,10 @@ export function OSProvider({ children }: { children: ReactNode }) {
           ? data?.tasks.find((task) => task.id === current.taskId)?.goal_id ?? null
           : null);
       const result = await logStudySession({
-        day_date: getClientTodayDate(timezone),
+        day_date: sessionDayDate,
         subject,
         duration_min: durationMin,
-        time_of_day: getTimeOfDayNow(timezone),
+        time_of_day: sessionTimeOfDay,
         focus_rating: options?.focusRating ?? null,
         notes: options?.notes ?? null,
         kind: current.kind,
@@ -3094,13 +3206,13 @@ export function OSProvider({ children }: { children: ReactNode }) {
       applyActiveFocus(null, true);
       return result;
     },
-    [activeFocus, applyActiveFocus, data?.tasks, logStudySession, serverData?.timezone],
+    [activeFocus, applyActiveFocus, data?.tasks, data?.todayDate, logStudySession, serverData?.timezone],
   );
 
   const signOut = useCallback(async () => {
     const supabase = createClient();
     await supabase.auth.signOut().catch(() => null);
-    autoSyncTriggeredRef.current = false;
+    lastAutoSyncAttemptMsRef.current = 0;
     rangeTouchedRef.current = false;
     hydratedFromServerRef.current = false;
     writeLocalActiveFocus(null);

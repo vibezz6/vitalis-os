@@ -1525,6 +1525,10 @@ function TrainingLog({
     }
 
     const elapsedMin = (Date.now() - Date.parse(session.startedAt)) / 60_000;
+    const startedMs = Date.parse(session.startedAt);
+    const sessionDayDate = Number.isFinite(startedMs)
+      ? formatDateInTimeZone(new Date(session.startedAt), data.timezone)
+      : data.todayDate;
     setBusy('finish');
     setError(null);
     try {
@@ -1536,7 +1540,7 @@ function TrainingLog({
             id: session.sessionId,
             title: title.slice(0, 120),
             focus: deriveFocus(session),
-            day_date: data.todayDate,
+            day_date: sessionDayDate,
             started_at: session.startedAt,
             duration_min: clampInt(elapsedMin, 1, 360, 1),
             recovery_at_start: session.recoveryAtStart,
@@ -1566,7 +1570,7 @@ function TrainingLog({
           );
 
       const next: SessionSummary = {
-        dayDate: saved?.day_date ?? data.todayDate,
+        dayDate: saved?.day_date ?? sessionDayDate,
         title: saved?.title ?? title,
         setsCompleted: savedSets.length || sets.length,
         totalReps: sets.reduce((acc, s) => acc + (s.unit === 'sec' ? 0 : s.reps), 0),

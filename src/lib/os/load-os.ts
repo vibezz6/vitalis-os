@@ -106,7 +106,7 @@ export async function loadOSPayloadForUser(
     supabase
       .from('whoop_connections')
       .select(
-        'whoop_user_id, last_synced_at, last_sync_attempt_at, last_sync_error, last_sync_error_code, sync_locked_until',
+        'whoop_user_id, last_synced_at, last_sync_attempt_at, last_sync_error, last_sync_error_code, sync_locked_until, last_webhook_at',
       )
       .eq('user_id', user.id)
       .maybeSingle(),
@@ -421,6 +421,7 @@ export async function loadOSPayloadForUser(
       connected: Boolean(conn),
       lastSyncedAt: conn?.last_synced_at ?? null,
       lastSyncAttemptAt: conn?.last_sync_attempt_at ?? null,
+      lastWebhookAt: conn?.last_webhook_at ?? null,
       whoopUserId: conn?.whoop_user_id ?? null,
       isStale,
       lastSyncError: conn?.last_sync_error ?? null,

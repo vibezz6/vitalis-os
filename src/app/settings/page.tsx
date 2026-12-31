@@ -233,6 +233,7 @@ const SYNC_ERROR_MESSAGES: Record<WhoopErrorCode, string> = {
   upstream_unavailable: 'WHOOP could not be reached. Check your connection and retry in a moment.',
   save_failed: 'MalexOS could not save the latest WHOOP data. Retry the sync.',
   sync_in_progress: 'A WHOOP sync is already running. Give it a moment to finish.',
+  truncated: 'WHOOP returned more records than one sync window. Run Backfill 90 Days to catch up.',
   unknown: 'The last WHOOP sync did not finish. Retry the sync.',
 };
 
@@ -267,7 +268,7 @@ function WhoopCard({ data, whoopParam }: { data: OSPayload; whoopParam: string |
       const workouts = result.syncedWorkouts ?? 0;
       setFeedback({
         ok: true,
-        text: `Synced ${days} ${plural(days, 'day', 'days')} and ${workouts} ${plural(workouts, 'workout', 'workouts')}.`,
+        text: `Synced ${days} ${plural(days, 'day', 'days')} and ${workouts} ${plural(workouts, 'workout', 'workouts')}.${result.truncated ? ' Some older pages hit the sync window cap — run Backfill 90 Days.' : ''}`,
       });
       return;
     }

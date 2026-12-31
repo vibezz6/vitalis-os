@@ -22,7 +22,10 @@ const FOCUS_CLASS =
 const INPUT_CLASS = `min-h-10 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3 py-1.5 font-body text-[14px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline ${FOCUS_CLASS}`;
 const OPEN_LINK_CLASS = `-my-2 inline-flex min-h-10 items-center rounded-full px-2 text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`;
 const PILL_CLASS = `inline-flex min-h-8 max-w-full items-center truncate rounded-full border border-outline-subtle bg-surface-container-low px-2.5 font-body text-[12px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`;
+const SKIPPED_PILL_CLASS = `inline-flex min-h-8 max-w-full items-center truncate rounded-full border border-outline-subtle bg-surface px-2.5 font-body text-[12px] text-on-surface-muted line-through transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`;
 const QUIET_ACTION_CLASS = `inline-flex min-h-11 items-center rounded-full px-2 font-body text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`;
+const RATING_BTN_CLASS = `inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border font-mono text-[12px] tabular-nums transition-colors duration-100 ${FOCUS_CLASS}`;
+const SAVE_BTN_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full border border-outline bg-surface-container-low px-3 font-body text-[12px] font-medium text-on-surface transition-colors duration-100 hover:border-outline ${FOCUS_CLASS}`;
 
 const TIME_OF_DAY_LABEL: Record<TimeOfDay, string> = {
   morning: 'Morning',
@@ -32,6 +35,7 @@ const TIME_OF_DAY_LABEL: Record<TimeOfDay, string> = {
 };
 
 const PRIORITY_SLOTS = [1, 2, 3] as const;
+const FOCUS_RATINGS = [1, 2, 3, 4, 5] as const;
 
 function handleImeSafeEnter(e: KeyboardEvent<HTMLInputElement>) {
   if (e.key !== 'Enter') return;
@@ -72,6 +76,16 @@ export function TodayGlanceCard() {
   const [status, setStatus] = useState('');
   const [undo, setUndo] = useState<{ taskId: string; title: string } | null>(null);
   const [focusShort, setFocusShort] = useState(false);
+  const [finishOpen, setFinishOpen] = useState(false);
+  const [focusRating, setFocusRating] = useState<number | null>(null);
+  const activeFocusId = activeFocus?.id ?? null;
+  const [trackedFocusId, setTrackedFocusId] = useState(activeFocusId);
+  if (activeFocusId !== trackedFocusId) {
+    setTrackedFocusId(activeFocusId);
+    setFinishOpen(false);
+    setFocusRating(null);
+    setFocusShort(false);
+  }
   const liveFocus = Boolean(activeFocus && !activeFocus.pausedAt);
   const nowMs = useLiveNowMs(liveFocus);
 
@@ -132,6 +146,15 @@ export function TodayGlanceCard() {
     return ids;
   }, [data]);
 
+  const skippedHabitIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!data) return ids;
+    for (const log of data.habitLogs) {
+      if (log.day_date === data.todayDate && log.completed === false) ids.add(log.habit_id);
+    }
+    return ids;
+  }, [data]);
+
   const todayFocusMin = useMemo(() => {
     if (!data) return 0;
     return data.studySessions
@@ -146,15 +169,18 @@ export function TodayGlanceCard() {
   const dailyDoneCount = dailyHabits.filter((habit) => completedHabitIds.has(habit.id)).length;
   const doneTodayCount = activeHabits.filter((habit) => completedHabitIds.has(habit.id)).length;
   const protocolDone = dailyHabits.length > 0 && dailyDoneCount === dailyHabits.length;
-  const uncheckedDaily = dailyHabits.filter((habit) => !completedHabitIds.has(habit.id));
+  const skippedDaily = dailyHabits.filter((habit) => skippedHabitIds.has(habit.id));
+  const uncheckedDaily = dailyHabits.filter(
+    (habit) => !completedHabitIds.has(habit.id) && !skippedHabitIds.has(habit.id),
+  );
   const uncheckedWeekly = activeHabits.filter(
     (habit) => habit.cadence !== 'daily' && !completedHabitIds.has(habit.id),
   );
   const protocolChips = weeklyOnly
     ? uncheckedWeekly.slice(0, 5)
     : protocolDone
-      ? uncheckedWeekly.slice(0, 5)
-      : [...uncheckedDaily, ...uncheckedWeekly].slice(0, 5);
+      ? [...skippedDaily, ...uncheckedWeekly].slice(0, 5)
+      : [...skippedDaily, ...uncheckedDaily, ...uncheckedWeekly].slice(0, 5);
   const showMitInput = mits.length < 3 && nextFreeSlot != null;
   const timeOfDayLabel = TIME_OF_DAY_LABEL[getTimeOfDayNow(timezone)];
 
@@ -225,11 +251,27 @@ export function TodayGlanceCard() {
     });
   }
 
-  function handleCompleteFocus(options?: { minDurationOverride?: number }) {
+  function handleSkipHabit(habitId: string, name: string) {
     setError(null);
     setFocusShort(false);
-    void completeFocus(options).then((result) => {
+    setStatus(`Skipped ${name}.`);
+    void toggleHabit(habitId, todayDate, false).then((result) => {
+      if (result.ok) return;
+      setStatus('');
+      setError(result.error || 'Could not skip this habit.');
+    });
+  }
+
+  function handleCompleteFocus(options?: { minDurationOverride?: number; focusRating?: number | null }) {
+    setError(null);
+    setFocusShort(false);
+    void completeFocus({
+      focusRating: options?.focusRating ?? focusRating,
+      minDurationOverride: options?.minDurationOverride,
+    }).then((result) => {
       if (result.ok) {
+        setFinishOpen(false);
+        setFocusRating(null);
         setStatus(options?.minDurationOverride === 1 ? 'Logged 1m.' : 'Focus logged.');
         return;
       }
@@ -241,9 +283,18 @@ export function TodayGlanceCard() {
 
   function handleDiscardFocus() {
     discardFocus();
+    setFinishOpen(false);
+    setFocusRating(null);
     setFocusShort(false);
     setError(null);
     setStatus('Focus discarded.');
+  }
+
+  function handleCancelFinish() {
+    setFinishOpen(false);
+    setFocusRating(null);
+    setFocusShort(false);
+    setError(null);
   }
 
   return (
@@ -372,42 +423,104 @@ export function TodayGlanceCard() {
           )}
           {protocolChips.length > 0 ? (
             <div className="flex flex-wrap gap-1.5">
-              {protocolChips.map((habit) => (
-                <button
-                  key={habit.id}
-                  type="button"
-                  onClick={() => handleToggleHabit(habit.id, habit.name)}
-                  className={PILL_CLASS}
-                >
-                  + {habit.name}
-                </button>
-              ))}
+              {protocolChips.map((habit) => {
+                const skipped = skippedHabitIds.has(habit.id);
+                const canSkip = habit.cadence === 'daily' && !skipped;
+                return (
+                  <span key={habit.id} className="inline-flex max-w-full items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleHabit(habit.id, habit.name)}
+                      className={skipped ? SKIPPED_PILL_CLASS : PILL_CLASS}
+                      aria-label={
+                        skipped ? `Complete skipped habit ${habit.name}` : `Complete ${habit.name}`
+                      }
+                    >
+                      {skipped ? habit.name : `+ ${habit.name}`}
+                    </button>
+                    {skipped ? (
+                      <span className="px-1 font-body text-[11px] text-on-surface-muted">Skipped</span>
+                    ) : null}
+                    {canSkip ? (
+                      <button
+                        type="button"
+                        onClick={() => handleSkipHabit(habit.id, habit.name)}
+                        className={QUIET_ACTION_CLASS}
+                        aria-label={`Skip ${habit.name}`}
+                      >
+                        Skip
+                      </button>
+                    ) : null}
+                  </span>
+                );
+              })}
             </div>
           ) : null}
         </div>
       ) : null}
 
-      <div className="flex min-h-10 items-center justify-between gap-3 border-t border-outline-subtle pt-3">
+      <div className="flex min-h-10 flex-col gap-2 border-t border-outline-subtle pt-3">
         {activeFocus != null ? (
-          <>
-            <p className="flex min-w-0 items-baseline gap-2">
-              <span className="font-mono text-[13px] text-on-surface tabular-nums">
-                {formatFocusClock(activeFocus, nowMs)}
-              </span>
-              <span className="min-w-0 truncate font-body text-[13px] text-on-surface-variant">
-                {activeFocus.subject}
-              </span>
-            </p>
-            <button
-              type="button"
-              onClick={() => handleCompleteFocus()}
-              className={QUIET_ACTION_CLASS}
-            >
-              End & log
-            </button>
-          </>
+          finishOpen ? (
+            <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-outline-subtle bg-surface-container-low px-2 py-1.5">
+              <span className="px-1 font-body text-[12px] text-on-surface-variant">Focus</span>
+              <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Focus rating">
+                {FOCUS_RATINGS.map((value) => {
+                  const selected = focusRating === value;
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      aria-pressed={selected}
+                      aria-label={`Rate focus ${value}`}
+                      onClick={() => setFocusRating((current) => (current === value ? null : value))}
+                      className={`${RATING_BTN_CLASS} ${
+                        selected
+                          ? 'border-outline bg-surface text-on-surface'
+                          : 'border-outline-subtle bg-surface text-on-surface-variant hover:border-outline hover:text-on-surface'
+                      }`}
+                    >
+                      {value}
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                onClick={() => handleCompleteFocus({ focusRating })}
+                className={SAVE_BTN_CLASS}
+              >
+                Save
+              </button>
+              <button type="button" onClick={handleCancelFinish} className={QUIET_ACTION_CLASS}>
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <div className="flex min-h-10 items-center justify-between gap-3">
+              <p className="flex min-w-0 items-baseline gap-2">
+                <span className="font-mono text-[13px] text-on-surface tabular-nums">
+                  {formatFocusClock(activeFocus, nowMs)}
+                </span>
+                <span className="min-w-0 truncate font-body text-[13px] text-on-surface-variant">
+                  {activeFocus.subject}
+                </span>
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setFinishOpen(true);
+                  setError(null);
+                  setFocusShort(false);
+                }}
+                className={QUIET_ACTION_CLASS}
+              >
+                End & log
+              </button>
+            </div>
+          )
         ) : (
-          <>
+          <div className="flex min-h-10 items-center justify-between gap-3">
             <p className={MONO_CLASS}>
               {todayFocusMin > 0 ? `${formatMinutes(todayFocusMin)} focus today` : 'Focus idle'}
             </p>
@@ -429,7 +542,7 @@ export function TodayGlanceCard() {
             >
               Start 25m
             </button>
-          </>
+          </div>
         )}
       </div>
 
@@ -445,7 +558,7 @@ export function TodayGlanceCard() {
               </button>
               <button
                 type="button"
-                onClick={() => handleCompleteFocus({ minDurationOverride: 1 })}
+                onClick={() => handleCompleteFocus({ minDurationOverride: 1, focusRating })}
                 className={QUIET_ACTION_CLASS}
               >
                 Log 1m

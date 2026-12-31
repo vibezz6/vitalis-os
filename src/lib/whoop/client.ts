@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { metric } from '@vercel/functions';
 import type { Database } from '@/types/database';
 import {
   formatDateInTimeZone,
@@ -7,13 +8,19 @@ import {
   getTimeOfDayFromHour,
   isValidTimeZone,
 } from '@/lib/format';
+import {
+  decryptWhoopToken,
+  encryptWhoopToken,
+  isEncryptedWhoopToken,
+} from '@/lib/whoop/crypto';
 import type { TimeOfDay, WhoopErrorCode } from '@/types/os';
 
 const WHOOP_AUTH_URL = 'https://api.prod.whoop.com/oauth/oauth2/auth';
 const WHOOP_TOKEN_URL = 'https://api.prod.whoop.com/oauth/oauth2/token';
 const WHOOP_API_BASE = 'https://api.prod.whoop.com/developer/v2';
 const INCREMENTAL_LEASE_MS = 90_000;
-const BACKFILL_LEASE_MS = 180_000;
+const BACKFILL_LEASE_MS = 480_000;
+const BACKFILL_HEARTBEAT_MIN_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 15_000;
 const WEBHOOK_MAX_AGE_MS = 5 * 60_000;
 const WEBHOOK_MAX_FUTURE_MS = 60_000;
@@ -309,8 +316,8 @@ interface PaginatedResponse<T> {
 async function whoopGetPaginated<T>(
   accessToken: string,
   endpoint: string,
-  options: { startIso: string; limit: number; maxPages: number },
-): Promise<T[]> {
+  options: { startIso: string; limit: number; maxPages: number; onPage?: () => Promise<void> },
+): Promise<{ records: T[]; truncated: boolean }> {
   const all: T[] = [];
   let nextToken: string | null | undefined = undefined;
   let page = 0;
@@ -333,12 +340,16 @@ async function whoopGetPaginated<T>(
     nextToken = res?.next_token ?? null;
     page += 1;
 
+    if (options.onPage) {
+      await options.onPage();
+    }
+
     if (!nextToken || records.length === 0) {
       break;
     }
   }
 
-  return all;
+  return { records: all, truncated: Boolean(nextToken && page >= options.maxPages) };
 }
 
 interface WhoopCycleRecord {
@@ -573,9 +584,14 @@ async function persistRefreshedTokens(
   refreshed: WhoopTokenResponse,
 ): Promise<ConnRow> {
   const newExpiresAt = new Date(Date.now() + refreshed.expires_in * 1000).toISOString();
+  const plaintextRefresh = refreshed.refresh_token
+    ? refreshed.refresh_token
+    : conn.refresh_token
+      ? decryptWhoopToken(conn.refresh_token)
+      : null;
   const patch = {
-    access_token: refreshed.access_token,
-    refresh_token: refreshed.refresh_token || conn.refresh_token,
+    access_token: encryptWhoopToken(refreshed.access_token),
+    refresh_token: plaintextRefresh ? encryptWhoopToken(plaintextRefresh) : null,
     expires_at: newExpiresAt,
     scope: refreshed.scope || conn.scope,
     updated_at: new Date().toISOString(),
@@ -590,7 +606,11 @@ async function persistRefreshedTokens(
       .single();
 
     if (!tokenSaveErr && updatedConn) {
-      return updatedConn;
+      return {
+        ...updatedConn,
+        access_token: refreshed.access_token,
+        refresh_token: plaintextRefresh,
+      };
     }
     if (attempt === 0) {
       await delay(300);
@@ -617,11 +637,19 @@ export async function disconnectWhoopForUser(
     .maybeSingle();
 
   if (conn?.access_token) {
-    await fetch(`${WHOOP_API_BASE}/user/access`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${conn.access_token}` },
-      signal: AbortSignal.timeout(5000),
-    }).catch(() => null);
+    let accessToken: string | null = null;
+    try {
+      accessToken = decryptWhoopToken(conn.access_token);
+    } catch {
+      accessToken = null;
+    }
+    if (accessToken) {
+      await fetch(`${WHOOP_API_BASE}/user/access`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(5000),
+      }).catch(() => null);
+    }
   }
 
   const { error } = await supabase
@@ -638,7 +666,12 @@ export async function syncWhoopDataForUser(
   supabase: SupabaseClient<Database>,
   userId: string,
   mode: WhoopSyncMode = 'incremental',
-): Promise<{ syncedDays: number; syncedWorkouts: number; mode: WhoopSyncMode }> {
+): Promise<{
+  syncedDays: number;
+  syncedWorkouts: number;
+  mode: WhoopSyncMode;
+  truncated: boolean;
+}> {
   const nowIso = new Date().toISOString();
   const leaseMs = mode === 'backfill' ? BACKFILL_LEASE_MS : INCREMENTAL_LEASE_MS;
   const leaseUntil = new Date(Date.now() + leaseMs).toISOString();
@@ -686,6 +719,16 @@ export async function syncWhoopDataForUser(
       ? currentProfile.timezone
       : 'America/New_York';
 
+    const needsTokenEncryptionUpgrade =
+      !isEncryptedWhoopToken(conn.access_token) ||
+      (Boolean(conn.refresh_token) && !isEncryptedWhoopToken(conn.refresh_token));
+
+    conn = {
+      ...conn,
+      access_token: decryptWhoopToken(conn.access_token),
+      refresh_token: conn.refresh_token ? decryptWhoopToken(conn.refresh_token) : null,
+    };
+
     let accessToken = conn.access_token;
     let refreshedInThisSync = false;
     const expiresAtMs = Date.parse(conn.expires_at);
@@ -705,23 +748,68 @@ export async function syncWhoopDataForUser(
     }
 
     let daysBack = 5;
+    let limit = 15;
+    let maxPages = 3;
     if (mode === 'backfill') {
       daysBack = 92;
+      limit = 25;
+      maxPages = 20;
     } else if (conn.last_synced_at) {
       const daysSince = Math.ceil((Date.now() - Date.parse(conn.last_synced_at)) / 86_400_000);
-      daysBack = Math.min(16, Math.max(5, daysSince + 2));
+      daysBack = Math.min(92, Math.max(5, daysSince + 2));
+      limit = daysBack > 20 ? 25 : 15;
+      maxPages = Math.min(20, Math.max(3, Math.ceil(daysBack / 6)));
     }
 
-    const maxPages = mode === 'backfill' ? 12 : 3;
-    const limit = mode === 'backfill' ? 25 : 15;
     const startIso = new Date(Date.now() - daysBack * 86_400_000).toISOString();
+
+    let pagesFetched = 0;
+    let lastLeaseHeartbeatAt = Date.now();
+    let heartbeatChain = Promise.resolve();
+    const onPage =
+      mode === 'backfill'
+        ? () => {
+            heartbeatChain = heartbeatChain
+              .then(async () => {
+                pagesFetched += 1;
+                if (pagesFetched % 2 !== 0) return;
+                const now = Date.now();
+                if (now - lastLeaseHeartbeatAt < BACKFILL_HEARTBEAT_MIN_MS) return;
+                lastLeaseHeartbeatAt = now;
+                await supabase
+                  .from('whoop_connections')
+                  .update({
+                    sync_locked_until: new Date(Date.now() + BACKFILL_LEASE_MS).toISOString(),
+                    updated_at: new Date().toISOString(),
+                  })
+                  .eq('user_id', userId);
+              })
+              .catch(() => undefined);
+            return heartbeatChain;
+          }
+        : undefined;
 
     const fetchBatch = async (token: string) =>
       Promise.all([
-        whoopGetPaginated<WhoopCycleRecord>(token, '/cycle', { startIso, limit, maxPages }),
-        whoopGetPaginated<WhoopRecoveryRecord>(token, '/recovery', { startIso, limit, maxPages }),
-        whoopGetPaginated<WhoopSleepRecord>(token, '/activity/sleep', { startIso, limit, maxPages }),
-        whoopGetPaginated<WhoopWorkoutRecord>(token, '/activity/workout', { startIso, limit, maxPages }),
+        whoopGetPaginated<WhoopCycleRecord>(token, '/cycle', { startIso, limit, maxPages, onPage }),
+        whoopGetPaginated<WhoopRecoveryRecord>(token, '/recovery', {
+          startIso,
+          limit,
+          maxPages,
+          onPage,
+        }),
+        whoopGetPaginated<WhoopSleepRecord>(token, '/activity/sleep', {
+          startIso,
+          limit,
+          maxPages,
+          onPage,
+        }),
+        whoopGetPaginated<WhoopWorkoutRecord>(token, '/activity/workout', {
+          startIso,
+          limit,
+          maxPages,
+          onPage,
+        }),
         whoopGet<WhoopProfileBasic>(token, '/user/profile/basic').catch(() => null),
         whoopGet<WhoopBodyMeasurement>(token, '/user/measurement/body').catch(() => null),
       ]);
@@ -746,7 +834,21 @@ export async function syncWhoopDataForUser(
       }
     }
 
-    const [cyclesRaw, recoveriesRaw, sleepsRaw, workouts, profileRes, bodyRes] = batchResult;
+    const [cyclesPage, recoveriesPage, sleepsPage, workoutsPage, profileRes, bodyRes] = batchResult;
+    const cyclesRaw = cyclesPage.records;
+    const recoveriesRaw = recoveriesPage.records;
+    const sleepsRaw = sleepsPage.records;
+    const workouts = workoutsPage.records;
+
+    const truncatedEndpoints: string[] = [];
+    if (cyclesPage.truncated) truncatedEndpoints.push('cycle');
+    if (recoveriesPage.truncated) truncatedEndpoints.push('recovery');
+    if (sleepsPage.truncated) truncatedEndpoints.push('sleep');
+    if (workoutsPage.truncated) truncatedEndpoints.push('workout');
+    const anyTruncated = truncatedEndpoints.length > 0;
+    for (const endpoint of truncatedEndpoints) {
+      metric('whoop.sync.truncated', 1, { endpoint, mode });
+    }
 
     const sortAsc = <T extends { start?: string; created_at?: string; updated_at?: string | null }>(
       list: T[],
@@ -1187,19 +1289,32 @@ export async function syncWhoopDataForUser(
     await supabase.from('profiles').upsert({ id: userId, ...profilePatch }, { onConflict: 'id' });
 
     const doneIso = new Date().toISOString();
-    await supabase
-      .from('whoop_connections')
-      .update({
-        whoop_user_id: profileRes?.user_id ? String(profileRes.user_id) : conn.whoop_user_id,
-        last_synced_at: doneIso,
-        last_sync_error: null,
-        last_sync_error_code: null,
-        sync_locked_until: null,
-        updated_at: doneIso,
-      })
-      .eq('user_id', userId);
+    const successPatch: Database['public']['Tables']['whoop_connections']['Update'] = {
+      whoop_user_id: profileRes?.user_id ? String(profileRes.user_id) : conn.whoop_user_id,
+      last_synced_at: doneIso,
+      last_sync_error: anyTruncated
+        ? 'WHOOP returned more records than one sync window. Run Backfill 90 Days in Settings.'
+        : null,
+      last_sync_error_code: anyTruncated ? 'truncated' : null,
+      sync_locked_until: null,
+      updated_at: doneIso,
+    };
 
-    return { syncedDays: dailyRows.length, syncedWorkouts: workoutRows.length, mode };
+    if (needsTokenEncryptionUpgrade && !refreshedInThisSync) {
+      successPatch.access_token = encryptWhoopToken(accessToken);
+      if (conn.refresh_token) {
+        successPatch.refresh_token = encryptWhoopToken(conn.refresh_token);
+      }
+    }
+
+    await supabase.from('whoop_connections').update(successPatch).eq('user_id', userId);
+
+    return {
+      syncedDays: dailyRows.length,
+      syncedWorkouts: workoutRows.length,
+      mode,
+      truncated: anyTruncated,
+    };
   } catch (err) {
     const syncErr =
       err instanceof WhoopSyncError

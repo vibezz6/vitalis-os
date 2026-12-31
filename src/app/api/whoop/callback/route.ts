@@ -3,6 +3,9 @@ import { NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
 import { exchangeWhoopCode, syncWhoopDataForUser } from '@/lib/whoop/client';
+import { encryptWhoopToken } from '@/lib/whoop/crypto';
+
+export const maxDuration = 300;
 
 export async function GET(request: Request) {
   const startedAt = performance.now();
@@ -35,8 +38,8 @@ export async function GET(request: Request) {
     const { error: upsertErr } = await supabase.from('whoop_connections').upsert(
       {
         user_id: user.id,
-        access_token: tokenData.access_token,
-        refresh_token: tokenData.refresh_token ?? null,
+        access_token: encryptWhoopToken(tokenData.access_token),
+        refresh_token: tokenData.refresh_token ? encryptWhoopToken(tokenData.refresh_token) : null,
         expires_at: expiresAt,
         scope: tokenData.scope ?? null,
         updated_at: new Date().toISOString(),

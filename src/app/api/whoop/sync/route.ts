@@ -7,6 +7,8 @@ import {
   type WhoopSyncMode,
 } from '@/lib/whoop/client';
 
+export const maxDuration = 300;
+
 const STATUS_BY_CODE: Record<string, number> = {
   reconnect_required: 401,
   rate_limited: 429,

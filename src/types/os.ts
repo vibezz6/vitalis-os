@@ -36,6 +36,7 @@ export type WhoopErrorCode =
   | 'upstream_unavailable'
   | 'save_failed'
   | 'sync_in_progress'
+  | 'truncated'
   | 'unknown';
 
 export type Profile = Tables<'profiles'>;
@@ -397,6 +398,7 @@ export interface OSPayload {
     connected: boolean;
     lastSyncedAt: string | null;
     lastSyncAttemptAt: string | null;
+    lastWebhookAt: string | null;
     whoopUserId: string | null;
     isStale: boolean;
     lastSyncError: string | null;

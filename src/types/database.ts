@@ -748,6 +748,7 @@ export type Database = {
           last_sync_error: string | null
           last_sync_error_code: string | null
           last_synced_at: string | null
+          last_webhook_at: string | null
           refresh_token: string | null
           scope: string | null
           sync_locked_until: string | null
@@ -764,6 +765,7 @@ export type Database = {
           last_sync_error?: string | null
           last_sync_error_code?: string | null
           last_synced_at?: string | null
+          last_webhook_at?: string | null
           refresh_token?: string | null
           scope?: string | null
           sync_locked_until?: string | null
@@ -779,6 +781,7 @@ export type Database = {
           last_sync_error?: string | null
           last_sync_error_code?: string | null
           last_synced_at?: string | null
+          last_webhook_at?: string | null
           refresh_token?: string | null
           scope?: string | null
           sync_locked_until?: string | null
@@ -915,6 +918,31 @@ export type Database = {
           updated_at?: string
           user_calibrating?: boolean | null
           user_id?: string
+        }
+        Relationships: []
+      }
+      whoop_webhook_events: {
+        Row: {
+          event_key: string
+          event_type: string
+          received_at: string
+          synced: boolean
+          whoop_user_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          event_key: string
+          event_type: string
+          received_at?: string
+          synced?: boolean
+          whoop_user_id?: string | null
+        }
+        Update: {
+          event_key?: string
+          event_type?: string
+          received_at?: string
+          synced?: boolean
+          whoop_user_id?: string | null
         }
         Relationships: []
       }
@@ -1358,6 +1386,35 @@ export type Database = {
           to: "tasks"
           isOneToOne: false
           isSetofReturn: true
+        }
+      }
+      save_daily_entry_checked: {
+        Args: {
+          p_day_date: string
+          p_expected_revision?: number
+          p_fields: Json
+        }
+        Returns: {
+          created_at: string
+          day_date: string
+          day_rating: number | null
+          energy_level: number | null
+          focus_level: number | null
+          id: string
+          journal_markdown: string
+          mood: string | null
+          pinned: boolean
+          quick_notes: NonNullable<Json>
+          revision: number
+          tags: string[]
+          updated_at: string
+          user_id: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "daily_entries"
+          isOneToOne: true
+          isSetofReturn: false
         }
       }
       set_goal_milestone_done: {

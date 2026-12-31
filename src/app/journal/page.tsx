@@ -26,6 +26,7 @@ import {
   extractInlineTags,
   formatBottleAmount,
   formatBottleCount,
+  formatDateInTimeZone,
   formatDateLong,
   formatDateRelative,
   formatDateShort,
@@ -212,6 +213,16 @@ function draftsEqual(a: DayDraft, b: DayDraft): boolean {
   );
 }
 
+function deepFieldsMatchSaved(
+  serverEntry: DailyEntry,
+  saved: DayDraft,
+  savedPinned: boolean,
+): boolean {
+  return (
+    draftsEqual(draftFromEntry(serverEntry), saved) && Boolean(serverEntry.pinned) === savedPinned
+  );
+}
+
 function cleanTags(tags: string[]): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
@@ -226,9 +237,13 @@ function cleanTags(tags: string[]): string[] {
   return result;
 }
 
-function entryPayload(dayDate: string, draft: DayDraft): Record<string, unknown> {
+function entryPayload(
+  dayDate: string,
+  draft: DayDraft,
+  expectedRevision?: number,
+): Record<string, unknown> {
   return {
-    action: 'upsert_day',
+    action: 'update_day',
     day_date: dayDate,
     journal_markdown: draft.markdown,
     day_rating: draft.day_rating,
@@ -236,6 +251,7 @@ function entryPayload(dayDate: string, draft: DayDraft): Record<string, unknown>
     energy_level: draft.energy_level,
     focus_level: draft.focus_level,
     tags: cleanTags(draft.tags),
+    ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
   };
 }
 
@@ -742,7 +758,9 @@ function JournalArchive({
   const day: DaySummary = archivedDay ?? {
     dayDate: selectedDate,
     whoop: data.allHistoryMetrics.find((m) => m.day_date === selectedDate) ?? null,
-    whoopWorkouts: [],
+    whoopWorkouts: data.whoopWorkouts.filter(
+      (w) => formatDateInTimeZone(new Date(w.start_time), data.timezone) === selectedDate,
+    ),
     workoutSessions: data.workoutSessions.filter((s) => s.day_date === selectedDate),
     hydrationMl: data.hydration.byDay[selectedDate] ?? 0,
     studySessions: fallbackStudy,
@@ -1122,6 +1140,11 @@ function DayWorkspace({
   const [saved, setSaved] = useState<DayDraft>(initial.saved);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [conflictEntry, setConflictEntry] = useState<DailyEntry | null>(null);
+  const [conflictPaused, setConflictPaused] = useState(false);
+  const conflictRef = useRef<DailyEntry | null>(null);
+  const conflictPausedRef = useRef(false);
+  const savedPinnedRef = useRef(Boolean(initial.entry?.pinned));
 
   const syncRef = useRef<SyncState>({
     draft: initial.restored ?? initial.saved,
@@ -1161,6 +1184,7 @@ function DayWorkspace({
         sync.draft = nextSaved;
         sync.saved = nextSaved;
         sync.revision = entryRevision(next);
+        savedPinnedRef.current = Boolean(next.pinned);
         setDraft(nextSaved);
         setSaved(nextSaved);
         return;
@@ -1168,6 +1192,7 @@ function DayWorkspace({
       if (draftsEqual(sync.draft, nextSaved)) {
         sync.saved = nextSaved;
         sync.revision = entryRevision(next);
+        savedPinnedRef.current = Boolean(next.pinned);
         setSaved(nextSaved);
         const backup = readBackup(storageKey);
         if (backup && draftsEqual(backup, nextSaved)) clearBackup(storageKey);
@@ -1190,23 +1215,73 @@ function DayWorkspace({
   );
 
   const persist = useCallback(
-    async (keepalive: boolean): Promise<boolean> => {
+    async (
+      keepalive: boolean,
+      options: { forceOverwrite?: boolean; expectedRevision?: number; allowAutoMerge?: boolean } = {},
+    ): Promise<boolean> => {
       const sync = syncRef.current;
+      if (conflictPausedRef.current && !options.forceOverwrite) return false;
       if (draftsEqual(sync.draft, sync.saved)) return true;
       const snapshot = sync.draft;
       sync.inFlight += 1;
       setSaving(true);
       setSaveError(null);
       try {
-        const { entry: savedEntry } = await journalRequest<{ entry: DailyEntry }>(
-          'POST',
-          entryPayload(selectedDate, snapshot),
-          keepalive,
-        );
-        if (!savedEntry) throw new Error('Unable to save this journal entry.');
+        const sendUpdate = async (expectedRevision: number | undefined) => {
+          const payload = JSON.stringify(entryPayload(selectedDate, snapshot, expectedRevision));
+          const res = await fetch('/api/journal', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: payload,
+            keepalive: keepalive && payload.length < 30_000,
+          });
+          const json = (await res.json().catch(() => null)) as
+            | { entry?: DailyEntry | null; error?: string; conflict?: boolean }
+            | null;
+          return { res, json };
+        };
+
+        const initialRevision = options.forceOverwrite
+          ? options.expectedRevision
+          : (options.expectedRevision ?? sync.revision);
+        let { res, json } = await sendUpdate(initialRevision);
+
+        if (res.status === 409 && json?.conflict) {
+          const serverEntry: DailyEntry | null = json.entry ?? null;
+          const allowAutoMerge = options.allowAutoMerge !== false && !options.forceOverwrite;
+          if (
+            allowAutoMerge &&
+            serverEntry &&
+            deepFieldsMatchSaved(serverEntry, sync.saved, savedPinnedRef.current)
+          ) {
+            applyEntryUpdate(serverEntry);
+            sync.revision = entryRevision(serverEntry);
+            savedPinnedRef.current = Boolean(serverEntry.pinned);
+            ({ res, json } = await sendUpdate(sync.revision));
+          }
+        }
+
+        if (res.status === 409 && json?.conflict) {
+          const serverEntry: DailyEntry | null = json.entry ?? null;
+          conflictRef.current = serverEntry;
+          conflictPausedRef.current = true;
+          setConflictEntry(serverEntry);
+          setConflictPaused(true);
+          if (sync.timer != null) {
+            window.clearTimeout(sync.timer);
+            sync.timer = null;
+          }
+          return false;
+        }
+
+        const savedEntry = json?.entry ?? null;
+        if (!res.ok || !savedEntry) {
+          throw new Error(json?.error || 'Unable to save this journal entry.');
+        }
         const confirmedDraft = draftFromEntry(savedEntry);
         sync.saved = confirmedDraft;
         sync.revision = entryRevision(savedEntry);
+        savedPinnedRef.current = Boolean(savedEntry.pinned);
         if (draftsEqual(sync.draft, snapshot)) {
           sync.draft = confirmedDraft;
           setDraft(confirmedDraft);
@@ -1219,6 +1294,10 @@ function DayWorkspace({
         }
         setConfirmed(savedEntry);
         commitEntry(savedEntry);
+        conflictRef.current = null;
+        conflictPausedRef.current = false;
+        setConflictEntry(null);
+        setConflictPaused(false);
         return true;
       } catch (err) {
         setSaveError(errorMessage(err));
@@ -1228,7 +1307,7 @@ function DayWorkspace({
         setSaving(false);
       }
     },
-    [commitEntry, selectedDate, storageKey],
+    [applyEntryUpdate, commitEntry, selectedDate, storageKey],
   );
 
   const setLocalDraft = useCallback(
@@ -1260,6 +1339,7 @@ function DayWorkspace({
         sync.timer = null;
       }
       if (options.includeTag) commitPendingTag();
+      if (conflictPausedRef.current) return Promise.resolve(false);
       if (sync.inFlight === 0 && draftsEqual(sync.draft, sync.saved)) return Promise.resolve(true);
       sync.inFlight += 1;
       return enqueueJournalDay(selectedDate, async () => {
@@ -1274,6 +1354,7 @@ function DayWorkspace({
   );
 
   const schedule = useCallback(() => {
+    if (conflictPausedRef.current) return;
     const sync = syncRef.current;
     if (sync.timer != null) window.clearTimeout(sync.timer);
     sync.timer = window.setTimeout(() => {
@@ -1454,6 +1535,7 @@ function DayWorkspace({
     const wasClean = draftsEqual(sync.draft, sync.saved);
     sync.saved = serverDraft;
     sync.revision = entryRevision(nextEntry);
+    savedPinnedRef.current = Boolean(nextEntry.pinned);
     sync.draft = wasClean ? serverDraft : { ...sync.draft, markdown: serverDraft.markdown };
     setSaved(serverDraft);
     setDraft(sync.draft);
@@ -2061,6 +2143,68 @@ function DayWorkspace({
             />
           </ControlRow>
         </fieldset>
+
+        {conflictPaused ? (
+          <div
+            role="alert"
+            className="flex flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-low px-4 py-3"
+          >
+            <p className="font-body text-[13px] text-on-surface">
+              This day was edited on another tab or device.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={!conflictEntry}
+                onClick={() => {
+                  const serverEntry = conflictRef.current ?? conflictEntry;
+                  if (!serverEntry) return;
+                  const nextSaved = draftFromEntry(serverEntry);
+                  const sync = syncRef.current;
+                  sync.draft = nextSaved;
+                  sync.saved = nextSaved;
+                  sync.revision = entryRevision(serverEntry);
+                  savedPinnedRef.current = Boolean(serverEntry.pinned);
+                  setDraft(nextSaved);
+                  setSaved(nextSaved);
+                  setConfirmed(serverEntry);
+                  clearBackup(storageKey);
+                  applyEntryUpdate(serverEntry);
+                  publishEntry(storageKey, serverEntry);
+                  conflictRef.current = null;
+                  conflictPausedRef.current = false;
+                  setConflictEntry(null);
+                  setConflictPaused(false);
+                  setSaveError(null);
+                }}
+                className="inline-flex min-h-11 items-center justify-center rounded-full border border-outline bg-surface px-4 font-body text-[13px] font-medium text-on-surface transition-colors duration-100 hover:border-outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface disabled:opacity-50"
+              >
+                Load latest
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const serverEntry = conflictRef.current ?? conflictEntry;
+                  conflictRef.current = null;
+                  conflictPausedRef.current = false;
+                  setConflictEntry(null);
+                  setConflictPaused(false);
+                  void enqueueJournalDay(selectedDate, () =>
+                    persist(false, {
+                      forceOverwrite: true,
+                      expectedRevision: serverEntry ? entryRevision(serverEntry) : undefined,
+                    }),
+                  ).then((ok) => {
+                    if (ok && !draftsEqual(syncRef.current.draft, syncRef.current.saved)) schedule();
+                  });
+                }}
+                className="inline-flex min-h-11 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-4 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface"
+              >
+                Keep my version
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         <div className="w-full max-w-none">
           {mode === 'write' ? (

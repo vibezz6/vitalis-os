@@ -1,6 +1,14 @@
+import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
-import { verifyWhoopWebhookSignature } from '@/lib/whoop/client';
+import { createAdminClient } from '@/lib/supabase/admin';
+import {
+  syncWhoopDataForUser,
+  verifyWhoopWebhookSignature,
+  WhoopSyncError,
+} from '@/lib/whoop/client';
+
+export const maxDuration = 60;
 
 export async function POST(request: Request) {
   const startedAt = performance.now();
@@ -15,16 +23,130 @@ export async function POST(request: Request) {
   }
 
   let eventType = 'unknown';
+  let whoopUserId: string | number | null = null;
+  let traceId: string | null = null;
+  let eventId: string | null = null;
+
   try {
-    const parsed = JSON.parse(rawBody) as { type?: string };
+    const parsed = JSON.parse(rawBody) as {
+      type?: unknown;
+      user_id?: unknown;
+      trace_id?: unknown;
+      id?: unknown;
+    };
     if (typeof parsed.type === 'string') {
       eventType = parsed.type.slice(0, 48);
+    }
+    if (typeof parsed.user_id === 'string' || typeof parsed.user_id === 'number') {
+      whoopUserId = parsed.user_id;
+    }
+    if (typeof parsed.trace_id === 'string' && parsed.trace_id.trim()) {
+      traceId = parsed.trace_id.trim();
+    }
+    if (typeof parsed.id === 'string' || typeof parsed.id === 'number') {
+      eventId = String(parsed.id);
     }
   } catch {
     // Non-JSON payload still verified
   }
 
-  metric('whoop.webhook.received', 1, { outcome: 'verified', event_type: eventType });
-  metric('whoop.webhook.duration_ms', performance.now() - startedAt);
-  return NextResponse.json({ received: true, eventType });
+  const eventKey =
+    traceId || eventId
+      ? `${eventType}:${traceId || eventId}`
+      : crypto.createHash('sha256').update(`${timestamp ?? ''}:${rawBody}`).digest('hex');
+
+  try {
+    const admin = createAdminClient();
+    if (!admin) {
+      metric('whoop.webhook.received', 1, {
+        outcome: 'verified_no_admin_key',
+        event_type: eventType,
+      });
+      return NextResponse.json({
+        received: true,
+        eventType,
+        synced: false,
+        reason: 'admin_key_not_configured',
+      });
+    }
+
+    const { error: insertErr } = await admin.from('whoop_webhook_events').insert({
+      event_key: eventKey,
+      event_type: eventType,
+      whoop_user_id: whoopUserId != null ? String(whoopUserId) : null,
+      synced: false,
+    });
+
+    if (insertErr?.code === '23505') {
+      metric('whoop.webhook.received', 1, { outcome: 'duplicate', event_type: eventType });
+      return NextResponse.json({ received: true, eventType, duplicate: true });
+    }
+
+    if (insertErr) {
+      metric('whoop.webhook.received', 1, { outcome: 'insert_failed', event_type: eventType });
+      return NextResponse.json({ received: true, eventType, synced: false });
+    }
+
+    metric('whoop.webhook.received', 1, { outcome: 'verified', event_type: eventType });
+
+    if (whoopUserId == null) {
+      return NextResponse.json({ received: true, eventType, synced: false });
+    }
+
+    const { data: conn } = await admin
+      .from('whoop_connections')
+      .select('user_id')
+      .eq('whoop_user_id', String(whoopUserId))
+      .maybeSingle();
+
+    if (!conn) {
+      return NextResponse.json({ received: true, eventType, synced: false });
+    }
+
+    await admin
+      .from('whoop_connections')
+      .update({ last_webhook_at: new Date().toISOString() })
+      .eq('user_id', conn.user_id);
+
+    try {
+      const result = await syncWhoopDataForUser(admin, conn.user_id, 'incremental');
+      await admin.from('whoop_webhook_events').update({ synced: true }).eq('event_key', eventKey);
+      metric('whoop.webhook.synced', 1, { outcome: 'success', event_type: eventType });
+      return NextResponse.json({
+        received: true,
+        eventType,
+        synced: true,
+        syncedDays: result.syncedDays,
+        syncedWorkouts: result.syncedWorkouts,
+      });
+    } catch (err) {
+      if (err instanceof WhoopSyncError) {
+        if (err.code === 'sync_in_progress') {
+          metric('whoop.webhook.synced', 1, {
+            outcome: 'sync_in_progress',
+            event_type: eventType,
+          });
+          return NextResponse.json({
+            received: true,
+            eventType,
+            synced: false,
+            reason: 'sync_in_progress',
+          });
+        }
+
+        metric('whoop.webhook.synced', 1, { outcome: err.code, event_type: eventType });
+        return NextResponse.json({
+          received: true,
+          eventType,
+          synced: false,
+          code: err.code,
+        });
+      }
+
+      metric('whoop.webhook.synced', 1, { outcome: 'error', event_type: eventType });
+      return NextResponse.json({ received: true, eventType, synced: false, code: 'unknown' });
+    }
+  } finally {
+    metric('whoop.webhook.duration_ms', performance.now() - startedAt);
+  }
 }

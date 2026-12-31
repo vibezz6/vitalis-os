@@ -19,6 +19,12 @@ export async function proxy(request: NextRequest) {
   const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 
   if (!url || !key) {
+    if (process.env.NODE_ENV === 'production') {
+      return NextResponse.json(
+        { error: 'Authentication service is not configured.' },
+        { status: 503 },
+      );
+    }
     return supabaseResponse;
   }
 
@@ -43,8 +49,11 @@ export async function proxy(request: NextRequest) {
 
   const pathname = request.nextUrl.pathname;
   const allowedEmail = process.env.ALLOWED_OWNER_EMAIL?.trim().toLowerCase();
-  const emailAuthorized =
-    !allowedEmail || !user || user.email?.trim().toLowerCase() === allowedEmail;
+  const emailAuthorized = !user
+    ? true
+    : allowedEmail
+      ? user.email?.trim().toLowerCase() === allowedEmail
+      : process.env.NODE_ENV !== 'production';
 
   if (user && !emailAuthorized) {
     await supabase.auth.signOut();

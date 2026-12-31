@@ -34,6 +34,7 @@ const UpsertDayEntrySchema = z.object({
   focus_level: z.number().int().min(1).max(5).nullable().optional(),
   tags: z.array(z.string().trim().min(1).max(32)).max(15).optional(),
   pinned: z.boolean().optional(),
+  expected_revision: z.number().int().min(0).optional(),
 });
 
 const PatchJournalSchema = z.discriminatedUnion('action', [
@@ -71,11 +72,44 @@ const PatchJournalSchema = z.discriminatedUnion('action', [
     focus_level: z.number().int().min(1).max(5).nullable().optional(),
     tags: z.array(z.string().trim().min(1).max(32)).max(15).optional(),
     pinned: z.boolean().optional(),
+    expected_revision: z.number().int().min(0).optional(),
   }),
 ]);
 
 function stripBulletPrefix(raw: string): string {
   return raw.replace(/^\s*[-•*]\s+/, '').trim();
+}
+
+function providedJournalFields(fields: object): Record<string, unknown> {
+  const provided: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (key === 'action' || key === 'day_date' || key === 'expected_revision') continue;
+    if (value !== undefined) provided[key] = value;
+  }
+  return provided;
+}
+
+async function journalConflictResponse(
+  supabase: Awaited<ReturnType<typeof getAuthenticatedOwner>>['supabase'],
+  userId: string,
+  dayDate: string,
+) {
+  const { data: current } = await supabase
+    .from('daily_entries')
+    .select('*')
+    .eq('user_id', userId)
+    .eq('day_date', dayDate)
+    .maybeSingle();
+
+  metric('journal.conflict', 1);
+  return NextResponse.json(
+    {
+      error: 'This journal day was updated in another tab or device.',
+      conflict: true,
+      entry: current ? normalizeDailyEntry(current) : null,
+    },
+    { status: 409 },
+  );
 }
 
 export async function GET(request: Request) {
@@ -155,35 +189,22 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Invalid journal payload' }, { status: 400 });
   }
 
-  const { action: _action, quick_notes, ...fields } = dayParsed.data;
-  void _action;
+  const { expected_revision, day_date } = dayParsed.data;
+  const fieldsJson = providedJournalFields(dayParsed.data);
 
-  const { data: existing } = await supabase
-    .from('daily_entries')
-    .select('revision')
-    .eq('user_id', user.id)
-    .eq('day_date', fields.day_date)
-    .maybeSingle();
+  const { data, error } = await supabase.rpc('save_daily_entry_checked', {
+    p_day_date: day_date,
+    p_fields: fieldsJson as Json,
+    p_expected_revision: expected_revision ?? (null as unknown as number),
+  });
 
-  const upsertPayload: Record<string, unknown> = {
-    user_id: user.id,
-    ...fields,
-    revision: (existing?.revision ?? 0) + 1,
-    updated_at: nowIso,
-  };
-  if (quick_notes !== undefined) {
-    upsertPayload.quick_notes = quick_notes as unknown as NonNullable<Json>;
+  if (error?.code === '40001') {
+    return journalConflictResponse(supabase, user.id, day_date);
   }
 
-  const { data, error } = await supabase
-    .from('daily_entries')
-    .upsert(upsertPayload as never, { onConflict: 'user_id,day_date' })
-    .select('*')
-    .single();
-
-  if (error) {
+  if (error || !data) {
     metric('journal.saved', 1, { outcome: 'error' });
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: error?.message || 'Could not save journal day.' }, { status: 500 });
   }
 
   metric('journal.saved', 1, { outcome: 'success' });
@@ -200,36 +221,26 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: 'Invalid journal patch payload' }, { status: 400 });
   }
 
-  const nowIso = new Date().toISOString();
   const payload = parsed.data;
 
   if (payload.action === 'update_day') {
-    const { action: _a, quick_notes, ...rest } = payload;
-    void _a;
-    const { data: existing } = await supabase
-      .from('daily_entries')
-      .select('revision')
-      .eq('user_id', user.id)
-      .eq('day_date', rest.day_date)
-      .maybeSingle();
+    const fieldsJson = providedJournalFields(payload);
+    const { data, error } = await supabase.rpc('save_daily_entry_checked', {
+      p_day_date: payload.day_date,
+      p_fields: fieldsJson as Json,
+      p_expected_revision: payload.expected_revision ?? (null as unknown as number),
+    });
 
-    const upsertRow: Record<string, unknown> = {
-      user_id: user.id,
-      ...rest,
-      revision: (existing?.revision ?? 0) + 1,
-      updated_at: nowIso,
-    };
-    if (quick_notes !== undefined) {
-      upsertRow.quick_notes = quick_notes as unknown as NonNullable<Json>;
+    if (error?.code === '40001') {
+      return journalConflictResponse(supabase, user.id, payload.day_date);
     }
 
-    const { data, error } = await supabase
-      .from('daily_entries')
-      .upsert(upsertRow as never, { onConflict: 'user_id,day_date' })
-      .select('*')
-      .single();
-
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (error || !data) {
+      return NextResponse.json(
+        { error: error?.message || 'Could not save journal day.' },
+        { status: 500 },
+      );
+    }
     return NextResponse.json({ entry: normalizeDailyEntry(data) });
   }
 

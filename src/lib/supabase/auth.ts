@@ -2,7 +2,7 @@ import { createClient } from './server';
 
 export function isAllowedOwnerEmail(email: string | undefined | null): boolean {
   const allowed = process.env.ALLOWED_OWNER_EMAIL?.trim().toLowerCase();
-  if (!allowed) return true;
+  if (!allowed) return process.env.NODE_ENV !== 'production';
   if (!email) return false;
   return email.trim().toLowerCase() === allowed;
 }

@@ -11,7 +11,7 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { Plus, Undo2, X } from 'lucide-react';
-import { formatFocusClock, useLiveNowMs } from '@/components/AmbientTabController';
+import { computeElapsedMs, formatFocusClock, useLiveNowMs } from '@/components/AmbientTabController';
 import { useOS } from '@/components/OSProvider';
 import { formatBottlesLabel, formatDateShort, getClientTodayDate } from '@/lib/format';
 import type { Goal, Task, VaultKind } from '@/types/os';
@@ -19,6 +19,10 @@ import type { Goal, Task, VaultKind } from '@/types/os';
 const FOCUS_CLASS =
   'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
 const PILL_CLASS = `inline-flex min-h-8 items-center justify-center rounded-full border border-outline-subtle bg-surface px-3 font-body text-[12px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`;
+const QUIET_ACTION_CLASS = `inline-flex min-h-11 items-center rounded-full px-2 font-body text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`;
+const RATING_BTN_CLASS = `inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border font-mono text-[12px] tabular-nums transition-colors duration-100 ${FOCUS_CLASS}`;
+const SAVE_BTN_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full border border-outline bg-surface-container-low px-3 font-body text-[12px] font-medium text-on-surface transition-colors duration-100 hover:border-outline ${FOCUS_CLASS}`;
+const FOCUS_RATINGS = [1, 2, 3, 4, 5] as const;
 const NAV_LINKS = [
   { href: '/', label: 'Home' },
   { href: '/today', label: 'Today' },
@@ -123,6 +127,7 @@ export function QuickCapturePalette({
     pauseFocus,
     resumeFocus,
     completeFocus,
+    discardFocus,
   } = useOS();
   const titleId = useId();
   const noteInputId = useId();
@@ -149,6 +154,18 @@ export function QuickCapturePalette({
   const [linkError, setLinkError] = useState<string | null>(null);
   const [waterError, setWaterError] = useState<string | null>(null);
   const [focusError, setFocusError] = useState<string | null>(null);
+  const [focusShort, setFocusShort] = useState(false);
+  const [finishOpen, setFinishOpen] = useState(false);
+  const [focusRating, setFocusRating] = useState<number | null>(null);
+  const pickerKey = open ? (activeFocus?.id ?? '') : '';
+  const [trackedPickerKey, setTrackedPickerKey] = useState(pickerKey);
+  if (pickerKey !== trackedPickerKey) {
+    setTrackedPickerKey(pickerKey);
+    setFinishOpen(false);
+    setFocusRating(null);
+    setFocusShort(false);
+    if (!activeFocus) setFocusError(null);
+  }
 
   const todayDate = data ? getClientTodayDate(data.timezone) : null;
   const bottleSizeMl = data?.hydration.bottleSizeMl || 500;
@@ -177,6 +194,9 @@ export function QuickCapturePalette({
     setLinkSaved(false);
     setLinkError(null);
     setFocusError(null);
+    setFocusShort(false);
+    setFinishOpen(false);
+    setFocusRating(null);
   }
 
   function close() {
@@ -392,13 +412,37 @@ export function QuickCapturePalette({
     startFocus({ subject: 'Deep work', mode: 'stopwatch', plannedMin: null, kind: 'deep_work' });
   }
 
-  function handleCompleteFocus() {
+  function handleCompleteFocus(options?: { minDurationOverride?: number; focusRating?: number | null }) {
     setFocusError(null);
-    void completeFocus().then((result) => {
-      if (!result.ok) {
-        setFocusError(result.error || 'Could not log this focus session.');
+    setFocusShort(false);
+    void completeFocus({
+      focusRating: options?.focusRating ?? focusRating,
+      minDurationOverride: options?.minDurationOverride,
+    }).then((result) => {
+      if (result.ok) {
+        setFinishOpen(false);
+        setFocusRating(null);
+        return;
       }
+      const elapsed = activeFocus ? computeElapsedMs(activeFocus, Date.now()) : 0;
+      setFocusShort(elapsed < 30_000);
+      setFocusError(result.error || 'Could not log this focus session.');
     });
+  }
+
+  function handleDiscardFocus() {
+    discardFocus();
+    setFinishOpen(false);
+    setFocusRating(null);
+    setFocusShort(false);
+    setFocusError(null);
+  }
+
+  function handleCancelFinish() {
+    setFinishOpen(false);
+    setFocusRating(null);
+    setFocusShort(false);
+    setFocusError(null);
   }
 
   const clockStr = activeFocus ? formatFocusClock(activeFocus, nowMs) : '';
@@ -739,9 +783,56 @@ export function QuickCapturePalette({
                   >
                     {focusPaused ? 'Resume' : 'Pause'}
                   </button>
-                  <button type="button" onClick={handleCompleteFocus} className={PILL_CLASS}>
-                    End & log
-                  </button>
+                  {finishOpen ? (
+                    <div className="flex w-full flex-wrap items-center gap-1.5 rounded-xl border border-outline-subtle bg-surface-container-low px-2 py-1.5">
+                      <span className="px-1 font-body text-[12px] text-on-surface-variant">Focus</span>
+                      <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Focus rating">
+                        {FOCUS_RATINGS.map((value) => {
+                          const selected = focusRating === value;
+                          return (
+                            <button
+                              key={value}
+                              type="button"
+                              aria-pressed={selected}
+                              aria-label={`Rate focus ${value}`}
+                              onClick={() =>
+                                setFocusRating((current) => (current === value ? null : value))
+                              }
+                              className={`${RATING_BTN_CLASS} ${
+                                selected
+                                  ? 'border-outline bg-surface text-on-surface'
+                                  : 'border-outline-subtle bg-surface text-on-surface-variant hover:border-outline hover:text-on-surface'
+                              }`}
+                            >
+                              {value}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCompleteFocus({ focusRating })}
+                        className={SAVE_BTN_CLASS}
+                      >
+                        Save
+                      </button>
+                      <button type="button" onClick={handleCancelFinish} className={QUIET_ACTION_CLASS}>
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFinishOpen(true);
+                        setFocusError(null);
+                        setFocusShort(false);
+                      }}
+                      className={PILL_CLASS}
+                    >
+                      End & log
+                    </button>
+                  )}
                 </>
               ) : (
                 <>
@@ -763,9 +854,25 @@ export function QuickCapturePalette({
               )}
             </div>
             {focusError ? (
-              <p role="alert" className="font-body text-[12px] text-on-surface-variant">
-                {focusError}
-              </p>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <p role="alert" className="font-body text-[12px] text-on-surface-variant">
+                  {focusError}
+                </p>
+                {focusShort && activeFocus ? (
+                  <>
+                    <button type="button" onClick={handleDiscardFocus} className={QUIET_ACTION_CLASS}>
+                      Discard
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCompleteFocus({ minDurationOverride: 1, focusRating })}
+                      className={QUIET_ACTION_CLASS}
+                    >
+                      Log 1m
+                    </button>
+                  </>
+                ) : null}
+              </div>
             ) : null}
           </section>
 
