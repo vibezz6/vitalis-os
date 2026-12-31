@@ -1256,6 +1256,46 @@ export function OSProvider({ children }: { children: ReactNode }) {
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [fetchOS, isPublicRoute, serverData]);
 
+  // Native Menu Bar / Spotlight / OCR events refresh the live WKWebView window
+  useEffect(() => {
+    if (isPublicRoute) return;
+    let debounceTimer: number | undefined;
+
+    const refreshLive = () => {
+      void fetchOSRef.current(true);
+    };
+
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<{ name?: string } | undefined>).detail;
+      const name = detail?.name;
+      if (name !== 'status' && name !== 'actionCompleted' && name !== 'ocrSaved') return;
+
+      const isQuickAction = name === 'actionCompleted' || name === 'ocrSaved';
+      if (isQuickAction) {
+        if (debounceTimer != null) {
+          window.clearTimeout(debounceTimer);
+          debounceTimer = undefined;
+        }
+        refreshLive();
+        return;
+      }
+
+      if (debounceTimer != null) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = undefined;
+        if (document.visibilityState === 'visible') {
+          refreshLive();
+        }
+      }, 300);
+    };
+
+    window.addEventListener('malex-desktop', handler);
+    return () => {
+      window.removeEventListener('malex-desktop', handler);
+      if (debounceTimer != null) window.clearTimeout(debounceTimer);
+    };
+  }, [isPublicRoute]);
+
   // Adopt a cross-device server session only when it is not dismissed and no local session is live
   useEffect(() => {
     if (isPublicRoute || storedFocus || !serverFocus) return;

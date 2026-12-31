@@ -10,6 +10,20 @@ public final class TelemetryUploader: @unchecked Sendable {
     private var isFlushing = false
     private var consecutiveFailures = 0
     private var nextAttemptAt: Date = .distantPast
+    private var storedLastUploadedAt: Date?
+    private var storedLastUploadError: String?
+
+    public var pendingCount: Int {
+        queue.count()
+    }
+
+    public var lastUploadedAt: Date? {
+        stateQueue.sync { storedLastUploadedAt }
+    }
+
+    public var lastUploadError: String? {
+        stateQueue.sync { storedLastUploadError }
+    }
 
     public init(
         api: DesktopAPIClienting,
@@ -48,13 +62,13 @@ public final class TelemetryUploader: @unchecked Sendable {
             do {
                 let response = try await api.postTelemetry(request)
                 guard response.ok else {
-                    registerFailure()
+                    registerFailure(message: "Telemetry upload was rejected.")
                     return
                 }
                 queue.removeUploaded(batch)
                 registerSuccess()
             } catch {
-                registerFailure()
+                registerFailure(message: error.localizedDescription)
                 return
             }
         }
@@ -70,15 +84,18 @@ public final class TelemetryUploader: @unchecked Sendable {
         stateQueue.sync {
             consecutiveFailures = 0
             nextAttemptAt = .distantPast
+            storedLastUploadedAt = Date()
+            storedLastUploadError = nil
         }
     }
 
-    private func registerFailure() {
+    private func registerFailure(message: String) {
         stateQueue.sync {
             consecutiveFailures += 1
             let exponent = min(consecutiveFailures, 6)
             let delay = min(60.0, pow(2.0, Double(exponent - 1)))
             nextAttemptAt = Date().addingTimeInterval(delay)
+            storedLastUploadError = message
         }
     }
 }

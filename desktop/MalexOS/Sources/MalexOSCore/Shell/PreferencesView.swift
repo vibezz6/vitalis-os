@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 @MainActor
@@ -5,12 +6,40 @@ public final class PreferencesViewModel: ObservableObject {
     @Published public var pairingStatus: String
     @Published public var isPaired: Bool
     @Published public var mirrorFolderPath: String
+    @Published public var diagnostics: DesktopDiagnosticsSnapshot
+    @Published public var diagnosticsMessage: String
 
-    public init(pairingStatus: String = "Not paired yet — sign in to MalexOS window", isPaired: Bool = false, mirrorFolderPath: String = "No folder chosen") {
+    public init(
+        pairingStatus: String = "Not paired yet — sign in to MalexOS window",
+        isPaired: Bool = false,
+        mirrorFolderPath: String = "No folder chosen",
+        diagnostics: DesktopDiagnosticsSnapshot = DesktopDiagnosticsSnapshot(
+            paired: false,
+            deviceId: "",
+            deviceLabel: "",
+            trackingPaused: false,
+            pendingQueueCount: 0,
+            lastUploadedAt: nil,
+            lastUploadError: nil,
+            lastPolledAt: nil,
+            currentSample: nil
+        ),
+        diagnosticsMessage: String = ""
+    ) {
         self.pairingStatus = pairingStatus
         self.isPaired = isPaired
         self.mirrorFolderPath = mirrorFolderPath
+        self.diagnostics = diagnostics
+        self.diagnosticsMessage = diagnosticsMessage
     }
+}
+
+private enum PreferencesTab: String, CaseIterable, Identifiable {
+    case general = "General"
+    case categoryRules = "Category Rules"
+    case diagnostics = "Diagnostics"
+
+    var id: String { rawValue }
 }
 
 public struct PreferencesView: View {
@@ -24,6 +53,19 @@ public struct PreferencesView: View {
     var onPermissions: () -> Void
     var onTrackingChanged: (Bool) -> Void
     var onHologramChanged: (Bool) -> Void
+    var onFocusPillChanged: (Bool) -> Void
+    var onFlushQueue: () -> Void
+    var onSyncWhoopNow: () -> Void
+    var onTestNotification: () -> Void
+    var onRefreshDiagnostics: () -> Void
+
+    @State private var selectedTab: PreferencesTab = .general
+    @State private var rulePattern: String = ""
+    @State private var ruleCategory: DesktopActivityCategory = .deepWork
+
+    private let ruleCategories: [DesktopActivityCategory] = [
+        .deepWork, .shallow, .comms, .distraction, .private
+    ]
 
     public init(
         config: AppConfig,
@@ -34,7 +76,12 @@ public struct PreferencesView: View {
         onChooseMirrorFolder: @escaping () -> Void,
         onPermissions: @escaping () -> Void,
         onTrackingChanged: @escaping (Bool) -> Void,
-        onHologramChanged: @escaping (Bool) -> Void
+        onHologramChanged: @escaping (Bool) -> Void,
+        onFocusPillChanged: @escaping (Bool) -> Void = { _ in },
+        onFlushQueue: @escaping () -> Void = {},
+        onSyncWhoopNow: @escaping () -> Void = {},
+        onTestNotification: @escaping () -> Void = {},
+        onRefreshDiagnostics: @escaping () -> Void = {}
     ) {
         self.config = config
         self.model = model
@@ -45,103 +92,259 @@ public struct PreferencesView: View {
         self.onPermissions = onPermissions
         self.onTrackingChanged = onTrackingChanged
         self.onHologramChanged = onHologramChanged
+        self.onFocusPillChanged = onFocusPillChanged
+        self.onFlushQueue = onFlushQueue
+        self.onSyncWhoopNow = onSyncWhoopNow
+        self.onTestNotification = onTestNotification
+        self.onRefreshDiagnostics = onRefreshDiagnostics
     }
 
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                header
-                section("Connection") {
-                    labeled("Base URL") {
-                        HStack(spacing: 8) {
-                            TextField("https://malex-os.vercel.app", text: $config.baseURLString)
-                                .textFieldStyle(.plain)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .background(ObsidianTokens.surfaceLow)
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(ObsidianTokens.hairline, lineWidth: 1))
-                            Button("Reload", action: onReload)
-                                .buttonStyle(ObsidianButtonStyle())
-                        }
+        VStack(alignment: .leading, spacing: 16) {
+            header
+            Picker("Section", selection: $selectedTab) {
+                ForEach(PreferencesTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    switch selectedTab {
+                    case .general:
+                        generalTab
+                    case .categoryRules:
+                        categoryRulesTab
+                    case .diagnostics:
+                        diagnosticsTab
                     }
+                }
+                .padding(.bottom, 8)
+            }
+        }
+        .padding(24)
+        .frame(minWidth: 600, minHeight: 680)
+        .background(ObsidianTokens.background)
+        .foregroundStyle(ObsidianTokens.primaryText)
+    }
 
-                    Text(model.pairingStatus)
-                        .font(.system(size: 13))
-                        .foregroundStyle(ObsidianTokens.mutedText)
-
+    private var generalTab: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            section("Connection") {
+                labeled("Base URL") {
                     HStack(spacing: 8) {
-                        Button("Pair Now", action: onPairNow)
-                            .buttonStyle(ObsidianButtonStyle())
-                        Button("Disconnect / Clear Keychain", action: onDisconnect)
-                            .buttonStyle(ObsidianButtonStyle(destructive: true))
-                    }
-                }
-
-                section("System") {
-                    Toggle("Launch at Login", isOn: $config.launchAtLogin)
-                        .toggleStyle(.switch)
-                    Toggle("24/7 Activity Tracking", isOn: Binding(
-                        get: { config.trackingEnabled },
-                        set: { newValue in
-                            config.trackingEnabled = newValue
-                            onTrackingChanged(newValue)
-                        }
-                    ))
-                    .toggleStyle(.switch)
-
-                    HStack {
-                        Text("Idle threshold")
-                            .foregroundStyle(ObsidianTokens.primaryText)
-                        Spacer()
-                        Stepper(value: $config.idleThresholdSec, in: 60...900, step: 15) {
-                            Text("\(config.idleThresholdSec)s")
-                                .font(.system(size: 13, design: .monospaced))
-                                .foregroundStyle(ObsidianTokens.primaryText)
-                        }
-                    }
-
-                    Toggle("WHOOP Circadian Guard & Nudges", isOn: $config.circadianEnabled)
-                        .toggleStyle(.switch)
-                    Toggle("Ambient Hologram Widget", isOn: Binding(
-                        get: { config.hologramVisible },
-                        set: { newValue in
-                            config.hologramVisible = newValue
-                            onHologramChanged(newValue)
-                        }
-                    ))
-                    .toggleStyle(.switch)
-                }
-
-                section("Focus") {
-                    labeled("Focus Mode Shortcut Name") {
-                        TextField("Shortcut name", text: $config.focusShortcutName)
+                        TextField("https://malex-os.vercel.app", text: $config.baseURLString)
                             .textFieldStyle(.plain)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 7)
                             .background(ObsidianTokens.surfaceLow)
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(ObsidianTokens.hairline, lineWidth: 1))
+                        Button("Reload", action: onReload)
+                            .buttonStyle(ObsidianButtonStyle())
                     }
                 }
 
-                section("Obsidian Mirror") {
-                    Text(model.mirrorFolderPath)
-                        .font(.system(size: 13, design: .monospaced))
-                        .foregroundStyle(ObsidianTokens.mutedText)
-                        .lineLimit(2)
-                    Button("Choose Folder…", action: onChooseMirrorFolder)
-                        .buttonStyle(ObsidianButtonStyle())
-                }
+                Text(model.pairingStatus)
+                    .font(.system(size: 13))
+                    .foregroundStyle(ObsidianTokens.mutedText)
 
-                section("Permissions") {
-                    Button("Permissions Checklist…", action: onPermissions)
+                HStack(spacing: 8) {
+                    Button("Pair Now", action: onPairNow)
                         .buttonStyle(ObsidianButtonStyle())
+                    Button("Disconnect / Clear Keychain", action: onDisconnect)
+                        .buttonStyle(ObsidianButtonStyle(destructive: true))
                 }
             }
-            .padding(24)
+
+            section("System") {
+                Toggle("Launch at Login", isOn: $config.launchAtLogin)
+                    .toggleStyle(.switch)
+                Toggle("24/7 Activity Tracking", isOn: Binding(
+                    get: { config.trackingEnabled },
+                    set: { newValue in
+                        config.trackingEnabled = newValue
+                        onTrackingChanged(newValue)
+                    }
+                ))
+                .toggleStyle(.switch)
+
+                HStack {
+                    Text("Idle threshold")
+                        .foregroundStyle(ObsidianTokens.primaryText)
+                    Spacer()
+                    Stepper(value: $config.idleThresholdSec, in: 60...900, step: 15) {
+                        Text("\(config.idleThresholdSec)s")
+                            .font(.system(size: 13, design: .monospaced))
+                            .foregroundStyle(ObsidianTokens.primaryText)
+                    }
+                }
+
+                Toggle("WHOOP Circadian Guard & Nudges", isOn: $config.circadianEnabled)
+                    .toggleStyle(.switch)
+                Toggle("Floating Focus Pill", isOn: Binding(
+                    get: { config.focusPillEnabled },
+                    set: { newValue in
+                        config.focusPillEnabled = newValue
+                        onFocusPillChanged(newValue)
+                    }
+                ))
+                .toggleStyle(.switch)
+                Toggle("Ambient Hologram Widget", isOn: Binding(
+                    get: { config.hologramVisible },
+                    set: { newValue in
+                        config.hologramVisible = newValue
+                        onHologramChanged(newValue)
+                    }
+                ))
+                .toggleStyle(.switch)
+            }
+
+            section("Focus") {
+                labeled("Focus Mode Shortcut Name") {
+                    TextField("Shortcut name", text: $config.focusShortcutName)
+                        .textFieldStyle(.plain)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(ObsidianTokens.surfaceLow)
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(ObsidianTokens.hairline, lineWidth: 1))
+                }
+            }
+
+            section("Obsidian Mirror") {
+                Text(model.mirrorFolderPath)
+                    .font(.system(size: 13, design: .monospaced))
+                    .foregroundStyle(ObsidianTokens.mutedText)
+                    .lineLimit(2)
+                Button("Choose Folder…", action: onChooseMirrorFolder)
+                    .buttonStyle(ObsidianButtonStyle())
+            }
+
+            section("Permissions") {
+                Button("Permissions Checklist…", action: onPermissions)
+                    .buttonStyle(ObsidianButtonStyle())
+            }
         }
-        .frame(minWidth: 560, minHeight: 640)
-        .background(ObsidianTokens.background)
-        .foregroundStyle(ObsidianTokens.primaryText)
+    }
+
+    private var categoryRulesTab: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            section("Add Rule") {
+                labeled("App or domain pattern") {
+                    TextField("e.g. youtube.com, Blender, notion.so", text: $rulePattern)
+                        .textFieldStyle(.plain)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(ObsidianTokens.surfaceLow)
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(ObsidianTokens.hairline, lineWidth: 1))
+                }
+
+                labeled("Category") {
+                    Picker("Category", selection: $ruleCategory) {
+                        ForEach(ruleCategories, id: \.self) { category in
+                            Text(categoryLabel(category)).tag(category)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                }
+
+                Button("Add") {
+                    config.addCustomRule(pattern: rulePattern, category: ruleCategory)
+                    rulePattern = ""
+                }
+                .buttonStyle(ObsidianButtonStyle())
+                .disabled(rulePattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            section("Active Rules") {
+                if config.customRules.isEmpty {
+                    Text("No custom rules yet. Built-in classification still applies.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(ObsidianTokens.mutedText)
+                } else {
+                    ForEach(config.customRules) { rule in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(rule.pattern)
+                                    .font(.system(size: 13, design: .monospaced))
+                                    .foregroundStyle(ObsidianTokens.primaryText)
+                                Text(categoryLabel(rule.category))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(ObsidianTokens.mutedText)
+                            }
+                            Spacer()
+                            Button("Remove") {
+                                config.removeCustomRule(id: rule.id)
+                            }
+                            .buttonStyle(ObsidianButtonStyle(destructive: true))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var diagnosticsTab: some View {
+        let snapshot = model.diagnostics
+        return VStack(alignment: .leading, spacing: 18) {
+            section("Pairing") {
+                diagnosticRow("State", snapshot.paired ? "Paired" : "Not paired")
+                labeled("Device ID") {
+                    HStack(spacing: 8) {
+                        Text(snapshot.deviceId.isEmpty ? "—" : snapshot.deviceId)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(ObsidianTokens.primaryText)
+                            .textSelection(.enabled)
+                        Spacer()
+                        Button("Copy") {
+                            copyDeviceId(snapshot.deviceId)
+                        }
+                        .buttonStyle(ObsidianButtonStyle())
+                        .disabled(snapshot.deviceId.isEmpty)
+                    }
+                }
+                diagnosticRow("Device label", snapshot.deviceLabel.isEmpty ? "—" : snapshot.deviceLabel)
+            }
+
+            section("Live Sensor") {
+                diagnosticRow("Current", liveSensorText(snapshot))
+            }
+
+            section("Telemetry") {
+                diagnosticRow("Offline queue", "\(snapshot.pendingQueueCount) blocks queued")
+                diagnosticRow("Last upload", lastUploadText(snapshot))
+                if let error = snapshot.lastUploadError, !error.isEmpty {
+                    Text(error)
+                        .font(.system(size: 12))
+                        .foregroundStyle(ObsidianTokens.mutedText)
+                }
+                diagnosticRow("Last status poll", timestampText(snapshot.lastPolledAt))
+            }
+
+            section("Actions") {
+                HStack(spacing: 8) {
+                    Button("Flush Queue Now", action: onFlushQueue)
+                        .buttonStyle(ObsidianButtonStyle())
+                    Button("Sync WHOOP Now", action: onSyncWhoopNow)
+                        .buttonStyle(ObsidianButtonStyle())
+                }
+                HStack(spacing: 8) {
+                    Button("Re-Pair Now", action: onPairNow)
+                        .buttonStyle(ObsidianButtonStyle())
+                    Button("Send Test Notification", action: onTestNotification)
+                        .buttonStyle(ObsidianButtonStyle())
+                    Button("Refresh", action: onRefreshDiagnostics)
+                        .buttonStyle(ObsidianButtonStyle())
+                }
+                if !model.diagnosticsMessage.isEmpty {
+                    Text(model.diagnosticsMessage)
+                        .font(.system(size: 12))
+                        .foregroundStyle(ObsidianTokens.mutedText)
+                }
+            }
+        }
     }
 
     private var header: some View {
@@ -179,6 +382,77 @@ public struct PreferencesView: View {
             content()
         }
     }
+
+    private func diagnosticRow(_ title: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title)
+                .font(.system(size: 13))
+                .foregroundStyle(ObsidianTokens.mutedText)
+            Spacer()
+            Text(value)
+                .font(.system(size: 13, design: .monospaced))
+                .foregroundStyle(ObsidianTokens.primaryText)
+                .multilineTextAlignment(.trailing)
+        }
+    }
+
+    private func categoryLabel(_ category: DesktopActivityCategory) -> String {
+        switch category {
+        case .deepWork: return "Deep Work"
+        case .shallow: return "Shallow"
+        case .comms: return "Comms"
+        case .call: return "Call"
+        case .distraction: return "Distraction"
+        case .idle: return "Idle"
+        case .private: return "Private"
+        }
+    }
+
+    private func liveSensorText(_ snapshot: DesktopDiagnosticsSnapshot) -> String {
+        if snapshot.trackingPaused { return "Paused" }
+        guard let sample = snapshot.currentSample else { return "Waiting for first sample" }
+        let category: String
+        switch sample.category {
+        case .deepWork: category = "Deep work"
+        case .shallow: category = "Shallow"
+        case .comms: category = "Comms"
+        case .call: category = "Call"
+        case .distraction: category = "Distraction"
+        case .idle: category = "Idle"
+        case .private: category = "Private"
+        }
+        let idle = sample.isIdle ? "idle" : "idle 0s"
+        return "\(category) · \(sample.appName) · \(idle)"
+    }
+
+    private func lastUploadText(_ snapshot: DesktopDiagnosticsSnapshot) -> String {
+        if let uploaded = snapshot.lastUploadedAt {
+            return timestampText(uploaded)
+        }
+        if snapshot.lastUploadError != nil {
+            return "Failed"
+        }
+        return "Never"
+    }
+
+    private func timestampText(_ date: Date?) -> String {
+        guard let date else { return "Never" }
+        return Self.diagnosticsStamp.string(from: date)
+    }
+
+    private func copyDeviceId(_ deviceId: String) {
+        guard !deviceId.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(deviceId, forType: .string)
+        model.diagnosticsMessage = "Copied device ID"
+    }
+
+    private static let diagnosticsStamp: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .none
+        formatter.timeStyle = .medium
+        return formatter
+    }()
 }
 
 private struct ObsidianButtonStyle: ButtonStyle {

@@ -148,6 +148,125 @@ enum ActivityBlockAggregatorTests {
                 try t.expect(!lowered.contains("window_title"), "encoded JSON contained window_title")
             }
         }
+
+        t.test("MalexOS classifies as deepWork by default") {
+            let category = ActivityClassifier.classify(
+                appName: "MalexOS",
+                bundleId: nil,
+                domain: nil,
+                isCall: false,
+                isIdle: false,
+                isPrivate: false
+            )
+            try t.expectEqual(category, .deepWork)
+        }
+
+        t.test("custom app and domain rules override default classification") {
+            let blender = ActivityClassifier.classify(
+                appName: "Blender",
+                bundleId: nil,
+                domain: nil,
+                isCall: false,
+                isIdle: false,
+                isPrivate: false
+            )
+            try t.expectEqual(blender, .shallow)
+
+            let blenderRuled = ActivityClassifier.classify(
+                appName: "Blender",
+                bundleId: nil,
+                domain: nil,
+                isCall: false,
+                isIdle: false,
+                isPrivate: false,
+                customRules: [CustomCategoryRule(pattern: "blender", category: .deepWork)]
+            )
+            try t.expectEqual(blenderRuled, .deepWork)
+
+            let hnDefault = ActivityClassifier.classify(
+                appName: "Safari",
+                bundleId: "com.apple.Safari",
+                domain: "news.ycombinator.com",
+                isCall: false,
+                isIdle: false,
+                isPrivate: false
+            )
+            try t.expectEqual(hnDefault, .shallow)
+
+            let hnRuled = ActivityClassifier.classify(
+                appName: "Safari",
+                bundleId: "com.apple.Safari",
+                domain: "news.ycombinator.com",
+                isCall: false,
+                isIdle: false,
+                isPrivate: false,
+                customRules: [CustomCategoryRule(pattern: "news.ycombinator.com", category: .distraction)]
+            )
+            try t.expectEqual(hnRuled, .distraction)
+        }
+
+        t.test("privacy blacklist still wins over custom category rules") {
+            let category = ActivityClassifier.classify(
+                appName: "1Password",
+                bundleId: "com.1password.1password",
+                domain: "chase.com",
+                isCall: false,
+                isIdle: false,
+                isPrivate: true,
+                customRules: [CustomCategoryRule(pattern: "1password", category: .deepWork)]
+            )
+            try t.expectEqual(category, .private)
+
+            let customPrivate = ActivityClassifier.classify(
+                appName: "Cursor",
+                bundleId: nil,
+                domain: "github.com",
+                isCall: false,
+                isIdle: false,
+                isPrivate: false,
+                customRules: [CustomCategoryRule(pattern: "cursor", category: .private)]
+            )
+            try t.expectEqual(customPrivate, .private)
+        }
+
+        t.test("partial bucket sample at 15:09:55 emits exact sample window timestamps") {
+            let aggregator = ActivityBlockAggregator()
+            var components = DateComponents()
+            components.calendar = Calendar(identifier: .gregorian)
+            components.timeZone = TimeZone(secondsFromGMT: 0)
+            components.year = 2026
+            components.month = 12
+            components.day = 31
+            components.hour = 15
+            components.minute = 9
+            components.second = 55
+            let sampleAt = components.date ?? Date()
+            let bucketStart = ActivityBlockAggregator.alignedBucketStart(for: sampleAt)
+            try t.expectEqual(sampleAt.timeIntervalSince(bucketStart), 295.0)
+
+            _ = aggregator.ingest(ActivitySample(
+                timestamp: sampleAt,
+                category: .deepWork,
+                appName: "MalexOS",
+                domain: nil,
+                isCall: false,
+                isIdle: false
+            ))
+            let closed = aggregator.flush(at: sampleAt.addingTimeInterval(5))
+            try t.expectEqual(closed.count, 1)
+            try t.expectEqual(closed[0].duration_sec, 5)
+
+            let started = parseISO(closed[0].started_at)
+            let ended = parseISO(closed[0].ended_at)
+            try t.expect(started != nil, "started_at was not ISO-8601")
+            try t.expect(ended != nil, "ended_at was not ISO-8601")
+            try t.expectEqual(started, Optional(sampleAt))
+            try t.expectEqual(ended, Optional(sampleAt.addingTimeInterval(5)))
+            try t.expect(closed[0].started_at.contains("15:09:55"), "started_at should be 15:09:55, got \(closed[0].started_at)")
+            try t.expect(closed[0].ended_at.contains("15:10:00"), "ended_at should be 15:10:00, got \(closed[0].ended_at)")
+            try t.expect(!closed[0].started_at.contains("15:05:00"), "started_at must not use the aligned bucket start")
+            try t.expect(!closed[0].ended_at.contains("15:05:05"), "ended_at must not be bucketStart + duration")
+        }
     }
 
     private static func block(atHour hour: Int, minute: Int) -> TelemetryBlock {
@@ -179,5 +298,12 @@ enum ActivityBlockAggregatorTests {
         components.nanosecond = 0
         let date = calendar.date(from: components) ?? Date()
         return ActivityBlockAggregator.alignedBucketStart(for: date)
+    }
+
+    private static func parseISO(_ value: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        return formatter.date(from: value)
     }
 }

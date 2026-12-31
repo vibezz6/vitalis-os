@@ -449,3 +449,49 @@ public struct LiveSampleSnapshot: Equatable, Sendable {
         self.continuousDistractionSec = continuousDistractionSec
     }
 }
+
+public struct CustomCategoryRule: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public var pattern: String
+    public var category: DesktopActivityCategory
+
+    public init(id: String = UUID().uuidString, pattern: String, category: DesktopActivityCategory) {
+        self.id = id
+        self.pattern = pattern
+        self.category = category
+    }
+}
+
+public struct DesktopDiagnosticsSnapshot: Equatable, Sendable {
+    public let paired: Bool
+    public let deviceId: String
+    public let deviceLabel: String
+    public let trackingPaused: Bool
+    public let pendingQueueCount: Int
+    public let lastUploadedAt: Date?
+    public let lastUploadError: String?
+    public let lastPolledAt: Date?
+    public let currentSample: LiveSampleSnapshot?
+
+    public init(
+        paired: Bool,
+        deviceId: String,
+        deviceLabel: String,
+        trackingPaused: Bool,
+        pendingQueueCount: Int,
+        lastUploadedAt: Date?,
+        lastUploadError: String?,
+        lastPolledAt: Date?,
+        currentSample: LiveSampleSnapshot?
+    ) {
+        self.paired = paired
+        self.deviceId = deviceId
+        self.deviceLabel = deviceLabel
+        self.trackingPaused = trackingPaused
+        self.pendingQueueCount = pendingQueueCount
+        self.lastUploadedAt = lastUploadedAt
+        self.lastUploadError = lastUploadError
+        self.lastPolledAt = lastPolledAt
+        self.currentSample = currentSample
+    }
+}

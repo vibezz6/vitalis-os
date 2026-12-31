@@ -4,9 +4,11 @@ import type {
   DesktopActivityBlock,
   DesktopActivityCategory,
   DesktopDayRollup,
+  DesktopHourlyFocusBucket,
   DesktopLateNightSleepCorrelation,
   DesktopPhysiology,
   DesktopRecoveryFocusCorrelation,
+  DesktopTrendSummary,
   DesktopZoneFocusRow,
   InsightReadiness,
   OSRange,
@@ -321,6 +323,105 @@ function inInclusiveWindow(dayDate: string, startDate: string, endDate: string):
   return dayDate >= startDate && dayDate <= endDate;
 }
 
+const PEAK_HOUR_MIN_DEEP_WORK_MIN = 15;
+
+function computeHourlyDeepWork(
+  blocks: DesktopActivityBlock[],
+  rangeStart: string,
+  todayDate: string,
+  timezone: string,
+): DesktopHourlyFocusBucket[] {
+  const deepSec = Array.from({ length: 24 }, () => 0);
+  const activeSec = Array.from({ length: 24 }, () => 0);
+
+  for (const block of blocks) {
+    if (!inInclusiveWindow(block.day_date, rangeStart, todayDate)) continue;
+    const hour = localHour(block.started_at, timezone);
+    if (hour < 0 || hour > 23) continue;
+    if (block.category !== 'idle') {
+      activeSec[hour] += block.duration_sec;
+    }
+    if (block.category === 'deep_work') {
+      deepSec[hour] += block.duration_sec;
+    }
+  }
+
+  return Array.from({ length: 24 }, (_, hour) => {
+    const deepWorkMin = minutesFromSeconds(deepSec[hour] ?? 0);
+    const activeMin = minutesFromSeconds(activeSec[hour] ?? 0);
+    return {
+      hour,
+      deepWorkMin,
+      activeMin,
+      sharePct: activeMin > 0 ? Math.round((deepWorkMin / activeMin) * 100) : 0,
+    };
+  });
+}
+
+function peakHourFromBuckets(buckets: DesktopHourlyFocusBucket[]): number | null {
+  let peakHour: number | null = null;
+  let peakMin = 0;
+  for (const bucket of buckets) {
+    if (bucket.deepWorkMin < PEAK_HOUR_MIN_DEEP_WORK_MIN) continue;
+    if (peakHour == null || bucket.deepWorkMin > peakMin) {
+      peakHour = bucket.hour;
+      peakMin = bucket.deepWorkMin;
+    }
+  }
+  return peakHour;
+}
+
+function telemetryDaysInWindow(
+  days: DesktopDayRollup[],
+  startDate: string,
+  endDate: string,
+): DesktopDayRollup[] {
+  return days.filter(
+    (row) => row.blockCount > 0 && inInclusiveWindow(row.dayDate, startDate, endDate),
+  );
+}
+
+function deltaOrNull(current: number | null, prior: number | null): number | null {
+  if (current == null || prior == null) return null;
+  return round1(current - prior);
+}
+
+function computeDesktopTrends(
+  todayDate: string,
+  allDays: DesktopDayRollup[],
+  hourlyDeepWork: DesktopHourlyFocusBucket[],
+): DesktopTrendSummary {
+  const last7Start = shiftDayDate(todayDate, -6);
+  const prior7Start = shiftDayDate(todayDate, -13);
+  const prior7End = shiftDayDate(todayDate, -7);
+  const last7 = telemetryDaysInWindow(allDays, last7Start, todayDate);
+  const prior7 = telemetryDaysInWindow(allDays, prior7Start, prior7End);
+
+  const deepWork7dAvgMin = mean(last7.map((day) => day.deepWorkMin), 1);
+  const deepWorkPrior7dAvgMin = mean(prior7.map((day) => day.deepWorkMin), 1);
+  const lateNight7dAvgMin = mean(last7.map((day) => day.lateNightScreenMin), 1);
+  const lateNightPrior7dAvgMin = mean(prior7.map((day) => day.lateNightScreenMin), 1);
+
+  let distractionMin = 0;
+  let activeMin = 0;
+  for (const day of last7) {
+    distractionMin += day.distractionMin;
+    activeMin += day.activeMin;
+  }
+
+  return {
+    deepWork7dAvgMin,
+    deepWorkPrior7dAvgMin,
+    deepWorkDeltaMin: deltaOrNull(deepWork7dAvgMin, deepWorkPrior7dAvgMin),
+    lateNight7dAvgMin,
+    lateNightPrior7dAvgMin,
+    lateNightDeltaMin: deltaOrNull(lateNight7dAvgMin, lateNightPrior7dAvgMin),
+    distractionShare7dPct:
+      activeMin === 0 ? null : Math.round((distractionMin / activeMin) * 100),
+    peakHour: peakHourFromBuckets(hourlyDeepWork),
+  };
+}
+
 function zoneCounts(zones: DesktopZoneFocusRow[]): { green: number; amber: number; red: number } {
   return {
     green: zones.find((row) => row.zone === 'green')?.days ?? 0,
@@ -519,6 +620,8 @@ export function computeDesktopPhysiology(input: {
   const rangeDays = allDays.filter((row) => inInclusiveWindow(row.dayDate, rangeStart, todayDate));
   const metricByDate = metricsByDate(metrics);
   const byDay = blocksByDay(blocks);
+  const hourlyDeepWork = computeHourlyDeepWork(blocks, rangeStart, todayDate, timezone);
+  const trends = computeDesktopTrends(todayDate, allDays, hourlyDeepWork);
 
   return {
     hasTelemetry: true,
@@ -534,5 +637,7 @@ export function computeDesktopPhysiology(input: {
       metricByDate,
       timezone,
     ),
+    hourlyDeepWork,
+    trends,
   };
 }

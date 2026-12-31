@@ -18,7 +18,7 @@ export const POST = handleSchedule(async () => {
   try {
     const admin = createAdminClient();
     if (!admin) {
-      console.error('WHOOP reconcile skipped: admin client is not configured.');
+      console.warn('WHOOP reconcile skipped: SUPABASE_SECRET_KEY is not configured yet.');
       outcome = 'admin_key_not_configured';
       return;
     }

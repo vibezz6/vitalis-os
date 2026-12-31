@@ -166,6 +166,12 @@ export async function POST(request: Request) {
         break;
       }
       case 'focus_start': {
+        if (ctx.activeFocus) {
+          return json(
+            { error: 'A focus session is already running. Stop it before starting a new one.' },
+            409,
+          );
+        }
         const session: ActiveFocusSession = {
           id: crypto.randomUUID(),
           startedAt: new Date().toISOString(),

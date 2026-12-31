@@ -211,7 +211,7 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
       completed: z.boolean().optional(),
     })
     .strict(),
-  z.object({ action: z.literal('whoop_sync') }).strict(),
+  z.object({ action: z.literal('whoop_sync'), mode: z.literal('incremental').optional() }).strict(),
   z
     .object({
       action: z.literal('pause_tracking'),

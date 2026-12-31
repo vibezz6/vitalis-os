@@ -6,8 +6,11 @@ import Foundation
 public final class ActivityMonitorService: TrackingControlling {
     public var isPaused: Bool = false
 
+    public private(set) var latestSample: LiveSampleSnapshot?
+
     private let deviceIdProvider: () -> String
     private let idleThresholdProvider: () -> Int
+    private let customRulesProvider: () -> [CustomCategoryRule]
     private let onSample: (LiveSampleSnapshot) -> Void
     private let onMorningWake: () -> Void
 
@@ -24,10 +27,12 @@ public final class ActivityMonitorService: TrackingControlling {
         deviceIdProvider: @escaping () -> String = { "" },
         idleThresholdProvider: @escaping () -> Int = { 180 },
         onSample: @escaping (LiveSampleSnapshot) -> Void = { _ in },
-        onMorningWake: @escaping () -> Void = {}
+        onMorningWake: @escaping () -> Void = {},
+        customRulesProvider: @escaping () -> [CustomCategoryRule] = { [] }
     ) {
         self.deviceIdProvider = deviceIdProvider
         self.idleThresholdProvider = idleThresholdProvider
+        self.customRulesProvider = customRulesProvider
         self.onSample = onSample
         self.onMorningWake = onMorningWake
         let deviceIdProvider = deviceIdProvider
@@ -35,6 +40,15 @@ public final class ActivityMonitorService: TrackingControlling {
             api: api,
             queue: queue,
             deviceIdProvider: { deviceIdProvider() }
+        )
+    }
+
+    public func diagnosticsInfo() -> (pendingCount: Int, lastUploadedAt: Date?, lastUploadError: String?, currentSample: LiveSampleSnapshot?) {
+        (
+            pendingCount: uploader.pendingCount,
+            lastUploadedAt: uploader.lastUploadedAt,
+            lastUploadError: uploader.lastUploadError,
+            currentSample: latestSample
         )
     }
 
@@ -103,8 +117,9 @@ public final class ActivityMonitorService: TrackingControlling {
         guard isRunning, !isPaused, !isSampling else { return }
         isSampling = true
         let idleThreshold = idleThresholdProvider()
+        let customRules = customRulesProvider()
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let collected = Self.collectSample(idleThreshold: idleThreshold)
+            let collected = Self.collectSample(idleThreshold: idleThreshold, customRules: customRules)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.handleCollectedSample(collected)
@@ -120,7 +135,9 @@ public final class ActivityMonitorService: TrackingControlling {
             queue.enqueue(closed)
             Task { await uploader.flush() }
         }
-        onSample(aggregator.snapshot(from: collected.asActivitySample()))
+        let snapshot = aggregator.snapshot(from: collected.asActivitySample())
+        latestSample = snapshot
+        onSample(snapshot)
     }
 
     private func ensureWakeObserver() {
@@ -157,7 +174,10 @@ public final class ActivityMonitorService: TrackingControlling {
         onMorningWake()
     }
 
-    nonisolated private static func collectSample(idleThreshold: Int) -> CollectedSensorSample {
+    nonisolated private static func collectSample(
+        idleThreshold: Int,
+        customRules: [CustomCategoryRule]
+    ) -> CollectedSensorSample {
         let frontmost = NSWorkspace.shared.frontmostApplication
         let appName = frontmost?.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let bundleId = frontmost?.bundleIdentifier
@@ -197,7 +217,8 @@ public final class ActivityMonitorService: TrackingControlling {
             domain: classifyDomain,
             isCall: isCall,
             isIdle: isIdle,
-            isPrivate: redacted
+            isPrivate: redacted,
+            customRules: customRules
         )
 
         let emitPrivate = redacted || category == .private

@@ -36,7 +36,7 @@ public struct WebNavigationPolicy: Equatable, Sendable {
             return .ignore
         }
 
-        if isConfiguredAppHost(host) || Self.isWhoopHost(host) {
+        if isConfiguredAppHost(host) || isSiblingProductionHost(host) || Self.isWhoopHost(host) {
             return .allowInApp
         }
 
@@ -48,6 +48,18 @@ public struct WebNavigationPolicy: Equatable, Sendable {
         guard !appHost.isEmpty, !candidate.isEmpty else { return false }
         return candidate == appHost
     }
+
+    /// Production aliases share WHOOP OAuth cookies. Keep sibling hosts inside WKWebView.
+    public func isSiblingProductionHost(_ host: String) -> Bool {
+        let candidate = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard Self.productionSiblingHosts.contains(appHost) else { return false }
+        return Self.productionSiblingHosts.contains(candidate)
+    }
+
+    public static let productionSiblingHosts: Set<String> = [
+        "malex-os.vercel.app",
+        "vitalis-hud.vercel.app"
+    ]
 
     public func isConfiguredAppURL(_ url: URL?) -> Bool {
         guard let host = url?.host else { return false }

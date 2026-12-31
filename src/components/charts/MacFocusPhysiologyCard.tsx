@@ -7,7 +7,9 @@ import { formatMinutes } from '@/lib/format';
 import type {
   DesktopActivityBlock,
   DesktopDayRollup,
+  DesktopHourlyFocusBucket,
   DesktopPhysiology,
+  DesktopTrendSummary,
   InsightReadiness,
   OSRange,
   WhoopDailyMetric,
@@ -22,6 +24,14 @@ const TEXT_LINK =
   'inline-flex items-center whitespace-nowrap rounded-lg font-body text-[13px] text-on-surface transition-opacity duration-100 hover:opacity-75';
 const VIEW_TOGGLE_WRAP =
   'inline-flex rounded-full border border-outline-subtle bg-surface-container-low p-0.5';
+
+const MAC_SURFACE = '#141313';
+const MAC_SURFACE_LOW = '#1C1B1C';
+const MAC_INK = '#E5E5E7';
+const MAC_MUTED = '#8E8D92';
+const MAC_HAIRLINE = '#2A292D';
+const PEAK_HOUR_START = 6;
+const PEAK_HOUR_END = 23;
 
 type SplitWindow = 'today' | '7d' | '14d';
 
@@ -294,6 +304,150 @@ function RecoveryFocusBlock({ physiology }: { physiology: DesktopPhysiology }) {
   );
 }
 
+function formatHourClock(hour: number | null | undefined): string {
+  if (hour == null || !Number.isFinite(hour)) return '—';
+  return `${String(hour).padStart(2, '0')}:00`;
+}
+
+function formatSharePct(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return '—';
+  return `${Math.round(value)}%`;
+}
+
+function RhythmPill({
+  label,
+  value,
+  delta,
+}: {
+  label: string;
+  value: string;
+  delta?: string | null;
+}) {
+  return (
+    <div
+      className="flex min-w-0 flex-col gap-1 rounded-lg border px-3 py-2.5"
+      style={{ borderColor: MAC_HAIRLINE, backgroundColor: MAC_SURFACE }}
+    >
+      <dt className="font-body text-[12px] leading-4" style={{ color: MAC_MUTED }}>
+        {label}
+      </dt>
+      <dd className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <span className="font-mono text-[12px] leading-4 tabular-nums" style={{ color: MAC_INK }}>
+          {value}
+        </span>
+        {delta ? (
+          <span className="font-mono text-[11px] leading-4 tabular-nums" style={{ color: MAC_MUTED }}>
+            {delta}
+          </span>
+        ) : null}
+      </dd>
+    </div>
+  );
+}
+
+function RhythmStrip({ trends }: { trends: DesktopTrendSummary | undefined }) {
+  const deepDelta =
+    trends?.deepWorkDeltaMin != null ? `${signedMinutes(trends.deepWorkDeltaMin)} vs prior 7d` : null;
+  const lateDelta =
+    trends?.lateNightDeltaMin != null ? `${signedMinutes(trends.lateNightDeltaMin)} vs prior 7d` : null;
+
+  return (
+    <div className="flex flex-col gap-3 border-t pt-4" style={{ borderColor: MAC_HAIRLINE }}>
+      <h3 className="font-body text-[14px] font-medium" style={{ color: MAC_INK }}>
+        7-Day Rhythm Strip
+      </h3>
+      <dl className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+        <RhythmPill
+          label="7d avg deep work"
+          value={trends?.deepWork7dAvgMin != null ? formatMinutes(trends.deepWork7dAvgMin) : '—'}
+          delta={deepDelta}
+        />
+        <RhythmPill label="Peak focus hour" value={formatHourClock(trends?.peakHour)} />
+        <RhythmPill label="Distraction share" value={formatSharePct(trends?.distractionShare7dPct)} />
+        <RhythmPill
+          label="7d late-night avg"
+          value={trends?.lateNight7dAvgMin != null ? formatMinutes(trends.lateNight7dAvgMin) : '—'}
+          delta={lateDelta}
+        />
+      </dl>
+    </div>
+  );
+}
+
+function hourBarFill(deepWorkMin: number, isPeak: boolean): string {
+  if (isPeak) return MAC_INK;
+  if (deepWorkMin <= 0) return MAC_HAIRLINE;
+  return MAC_MUTED;
+}
+
+function PeakDeepWorkHours({
+  hourlyDeepWork,
+  peakHour,
+}: {
+  hourlyDeepWork: DesktopHourlyFocusBucket[] | undefined;
+  peakHour: number | null | undefined;
+}) {
+  const buckets = (hourlyDeepWork ?? []).filter(
+    (bucket) => bucket.hour >= PEAK_HOUR_START && bucket.hour <= PEAK_HOUR_END,
+  );
+  const maxDeepWorkMin = buckets.reduce((max, bucket) => Math.max(max, bucket.deepWorkMin), 0);
+
+  return (
+    <div className="flex flex-col gap-3 border-t pt-4" style={{ borderColor: MAC_HAIRLINE }}>
+      <h3 className="font-body text-[14px] font-medium" style={{ color: MAC_INK }}>
+        Peak Deep Work Hours (06:00–23:00)
+      </h3>
+      {buckets.length === 0 ? (
+        <p className="font-body text-[12px] leading-4" style={{ color: MAC_MUTED }}>
+          No hourly Mac deep work in this range.
+        </p>
+      ) : (
+        <div
+          className="grid grid-cols-[repeat(18,minmax(0,1fr))] items-end gap-1"
+          role="group"
+          aria-label="Mac deep work density from 06:00 to 23:00"
+        >
+          {buckets.map((bucket) => {
+            const isPeak = peakHour != null && bucket.hour === peakHour;
+            const heightPct =
+              maxDeepWorkMin > 0 ? Math.max(8, Math.round((bucket.deepWorkMin / maxDeepWorkMin) * 100)) : 8;
+            const label = `${formatHourClock(bucket.hour)} · ${formatMinutes(bucket.deepWorkMin)} deep work · ${bucket.sharePct}% of active`;
+            return (
+              <div key={bucket.hour} className="flex min-w-0 flex-col items-center gap-1">
+                <div
+                  className="flex h-16 w-full items-end rounded-sm"
+                  style={{ backgroundColor: MAC_SURFACE_LOW }}
+                  title={label}
+                  aria-label={label}
+                >
+                  <span
+                    className="block w-full rounded-sm"
+                    style={{
+                      height: `${bucket.deepWorkMin > 0 ? heightPct : 4}%`,
+                      backgroundColor: hourBarFill(bucket.deepWorkMin, isPeak),
+                    }}
+                  />
+                </div>
+                <span
+                  className="font-mono text-[9px] leading-3 tabular-nums"
+                  style={{ color: isPeak ? MAC_INK : MAC_MUTED }}
+                >
+                  {bucket.hour === PEAK_HOUR_START ||
+                  bucket.hour === 12 ||
+                  bucket.hour === 18 ||
+                  bucket.hour === PEAK_HOUR_END
+                    ? String(bucket.hour).padStart(2, '0')
+                    : ''}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function LateNightSleepBlock({ physiology }: { physiology: DesktopPhysiology }) {
   const { lateNightSleep } = physiology;
   const pearsonHrv = formatPearson(lateNightSleep.pearsonLateNightVsNextHrv);
@@ -382,6 +536,11 @@ export function MacFocusPhysiologyCard({
         <p className={LABEL}>Focus categories and recovery correlations from MalexOS Desktop</p>
       </header>
       <CategorySplit physiology={physiology} />
+      <RhythmStrip trends={physiology.trends} />
+      <PeakDeepWorkHours
+        hourlyDeepWork={physiology.hourlyDeepWork}
+        peakHour={physiology.trends?.peakHour}
+      />
       <RecoveryFocusBlock physiology={physiology} />
       <LateNightSleepBlock physiology={physiology} />
     </section>

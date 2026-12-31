@@ -126,17 +126,29 @@ public final class ActivityBlockAggregator {
         let dominantDomain = privacyForced ? nil : bucket.dominantDomain(forApp: dominantApp)
 
         let clampedDuration = min(Self.bucketDurationSec, max(1, bucket.accumulatedSec))
-        let ended = bucket.start.addingTimeInterval(TimeInterval(clampedDuration))
+        let started = bucket.firstSampleAt ?? bucket.start
+        let lastSample = bucket.lastSampleAt ?? started
+        var ended = max(
+            started.addingTimeInterval(TimeInterval(clampedDuration)),
+            lastSample.addingTimeInterval(TimeInterval(Self.sampleIntervalSec))
+        )
+        if ended <= started {
+            ended = started.addingTimeInterval(TimeInterval(max(clampedDuration, 1)))
+        }
+        let maxEnded = started.addingTimeInterval(TimeInterval(Self.bucketDurationSec))
+        if ended > maxEnded {
+            ended = maxEnded
+        }
 
         return TelemetryBlock(
-            started_at: Self.isoString(bucket.start),
+            started_at: Self.isoString(started),
             ended_at: Self.isoString(ended),
             duration_sec: clampedDuration,
             category: dominantCategory,
             app_name: privacyForced ? "Private" : sanitizedAppName(dominantApp),
             domain: privacyForced ? nil : dominantDomain,
             context_switches: min(500, max(0, bucket.contextSwitches)),
-            is_late_night: Self.isLateNight(at: bucket.start, calendar: calendar)
+            is_late_night: Self.isLateNight(at: started, calendar: calendar)
         )
     }
 
@@ -168,11 +180,17 @@ private struct OpenBucket {
     var contextSwitches: Int = 0
     var lastNonIdleContext: (appName: String, domain: String?)?
     var lastTimestamp: Date?
+    var firstSampleAt: Date?
+    var lastSampleAt: Date?
 
     mutating func append(_ sample: ActivitySample, intervalSec: Int) {
         samples.append(sample)
         accumulatedSec += intervalSec
         lastTimestamp = sample.timestamp
+        if firstSampleAt == nil {
+            firstSampleAt = sample.timestamp
+        }
+        lastSampleAt = sample.timestamp
 
         let idle = sample.isIdle || sample.category == .idle
         if !idle {

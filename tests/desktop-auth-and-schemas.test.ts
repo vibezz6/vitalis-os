@@ -291,4 +291,14 @@ describe('proxy desktop allowlist', () => {
     expect(isDesktopAuthBypass('/api/os', 'GET', VALID_BEARER)).toBe(false);
     expect(isDesktopAuthBypass('/api/desktop/status/extra', 'GET', VALID_BEARER)).toBe(false);
   });
+
+  it('accepts whoop_sync with optional incremental mode and rejects backfill', () => {
+    expect(DesktopQuickActionSchema.safeParse({ action: 'whoop_sync' }).success).toBe(true);
+    expect(
+      DesktopQuickActionSchema.safeParse({ action: 'whoop_sync', mode: 'incremental' }).success,
+    ).toBe(true);
+    expect(
+      DesktopQuickActionSchema.safeParse({ action: 'whoop_sync', mode: 'backfill' }).success,
+    ).toBe(false);
+  });
 });

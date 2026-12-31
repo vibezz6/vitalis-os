@@ -27,7 +27,7 @@ public final class TelemetryQueueStore: @unchecked Sendable {
         return blocks
     }
 
-    public var count: Int {
+    public func count() -> Int {
         lock.lock()
         defer { lock.unlock() }
         return blocks.count

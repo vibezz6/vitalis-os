@@ -7,7 +7,8 @@ public enum ActivityClassifier {
         domain: String?,
         isCall: Bool,
         isIdle: Bool,
-        isPrivate: Bool
+        isPrivate: Bool,
+        customRules: [CustomCategoryRule] = []
     ) -> DesktopActivityCategory {
         if isCall { return .call }
         if isIdle { return .idle }
@@ -16,6 +17,10 @@ public enum ActivityClassifier {
         let app = appName.lowercased()
         let bundle = (bundleId ?? "").lowercased()
         let host = (domain ?? "").lowercased()
+
+        if let custom = matchingCustomRule(customRules, app: app, host: host) {
+            return custom
+        }
 
         if isDistraction(app: app, bundle: bundle, host: host) {
             return .distraction
@@ -89,7 +94,9 @@ public enum ActivityClassifier {
         let exactApps: Set<String> = [
             "cursor", "code", "visual studio code", "xcode", "terminal", "iterm2", "iterm",
             "warp", "ghostty", "zed", "figma", "linear", "notion", "obsidian",
-            "preview", "pages", "keynote", "numbers"
+            "preview", "pages", "keynote", "numbers",
+            "malexos", "claude", "antigravity", "opencode", "tableplus", "postman",
+            "insomnia", "raycast", "bear", "craft", "things", "ia writer"
         ]
         if exactApps.contains(app) { return true }
 
@@ -112,6 +119,21 @@ public enum ActivityClassifier {
             "com.apple.iwork.numbers"
         ]
         return bundles.contains(where: { bundle.contains($0) })
+    }
+
+    private static func matchingCustomRule(
+        _ rules: [CustomCategoryRule],
+        app: String,
+        host: String
+    ) -> DesktopActivityCategory? {
+        for rule in rules {
+            let pattern = rule.pattern.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !pattern.isEmpty else { continue }
+            if app.contains(pattern) || (!host.isEmpty && host.contains(pattern)) {
+                return rule.category
+            }
+        }
+        return nil
     }
 
     private static func domainMatches(_ host: String, _ domains: [String]) -> Bool {

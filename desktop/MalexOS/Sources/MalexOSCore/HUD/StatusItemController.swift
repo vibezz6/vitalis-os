@@ -12,6 +12,13 @@ public final class StatusItemController: NSObject, StatusPresenting {
     private let onOpenMain: () -> Void
     private let onOpenPreferences: () -> Void
     private let onQuit: () -> Void
+    private let onHydrateHalf: () -> Void
+    private let onToggleHabit: (String, Bool) -> Void
+    private let onStartFocusPreset: (String, String, Int?) -> Void
+    private let onPauseResumeFocus: () -> Void
+    private let onStopFocusWithRating: (Int?) -> Void
+    private let onSyncWhoop: () -> Void
+    private let onToggleFocusPill: () -> Void
 
     private let statusItem: NSStatusItem
     private let popover: NSPopover
@@ -31,7 +38,14 @@ public final class StatusItemController: NSObject, StatusPresenting {
         onToggleHologram: @escaping () -> Void = {},
         onOpenMain: @escaping () -> Void = {},
         onOpenPreferences: @escaping () -> Void = {},
-        onQuit: @escaping () -> Void = {}
+        onQuit: @escaping () -> Void = {},
+        onHydrateHalf: @escaping () -> Void = {},
+        onToggleHabit: @escaping (String, Bool) -> Void = { _, _ in },
+        onStartFocusPreset: @escaping (String, String, Int?) -> Void = { _, _, _ in },
+        onPauseResumeFocus: @escaping () -> Void = {},
+        onStopFocusWithRating: @escaping (Int?) -> Void = { _ in },
+        onSyncWhoop: @escaping () -> Void = {},
+        onToggleFocusPill: @escaping () -> Void = {}
     ) {
         self.onHydrateBottle = onHydrateBottle
         self.onToggleFocus = onToggleFocus
@@ -42,6 +56,13 @@ public final class StatusItemController: NSObject, StatusPresenting {
         self.onOpenMain = onOpenMain
         self.onOpenPreferences = onOpenPreferences
         self.onQuit = onQuit
+        self.onHydrateHalf = onHydrateHalf
+        self.onToggleHabit = onToggleHabit
+        self.onStartFocusPreset = onStartFocusPreset
+        self.onPauseResumeFocus = onPauseResumeFocus
+        self.onStopFocusWithRating = onStopFocusWithRating
+        self.onSyncWhoop = onSyncWhoop
+        self.onToggleFocusPill = onToggleFocusPill
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.popover = NSPopover()
         self.model = MenuBarPopoverModel()
@@ -116,6 +137,10 @@ public final class StatusItemController: NSObject, StatusPresenting {
         model.hologramVisible = visible
     }
 
+    public func applyFocusPillEnabled(_ enabled: Bool) {
+        model.focusPillEnabled = enabled
+    }
+
     public func showFeedback(_ message: String, isError: Bool = false) {
         model.feedback = message
         model.feedbackIsError = isError
@@ -140,12 +165,23 @@ public final class StatusItemController: NSObject, StatusPresenting {
         popover.behavior = .transient
         popover.animates = false
         popover.appearance = NSAppearance(named: .darkAqua)
-        popover.contentSize = NSSize(width: 312, height: 460)
+        popover.contentSize = NSSize(width: 336, height: 520)
 
         let view = MenuBarPopoverView(
             model: model,
             onHydrateBottle: { [weak self] in self?.handleHydrate() },
+            onHydrateHalf: { [weak self] in self?.handleHydrateHalf() },
             onToggleFocus: { [weak self] in self?.handleToggleFocus() },
+            onToggleHabit: { [weak self] habitId, completed in
+                self?.handleToggleHabit(habitId: habitId, completed: completed)
+            },
+            onStartFocusPreset: { [weak self] subject, mode, plannedMin in
+                self?.handleStartFocusPreset(subject: subject, mode: mode, plannedMin: plannedMin)
+            },
+            onPauseResumeFocus: { [weak self] in self?.handlePauseResumeFocus() },
+            onStopFocusWithRating: { [weak self] rating in self?.handleStopFocusWithRating(rating) },
+            onSyncWhoop: { [weak self] in self?.handleSyncWhoop() },
+            onToggleFocusPill: { [weak self] in self?.handleToggleFocusPill() },
             onOpenSpotlight: { [weak self] in self?.handleOpenSpotlight() },
             onScreenOCR: { [weak self] in self?.handleScreenOCR() },
             onTogglePause: { [weak self] in self?.handleTogglePause() },
@@ -182,10 +218,51 @@ public final class StatusItemController: NSObject, StatusPresenting {
         onHydrateBottle()
     }
 
+    private func handleHydrateHalf() {
+        showFeedback("Logging half bottle…")
+        onHydrateHalf()
+    }
+
     private func handleToggleFocus() {
         let starting = currentStatus?.focus.active == nil
         showFeedback(starting ? "Starting focus…" : "Stopping focus…")
         onToggleFocus()
+    }
+
+    private func handleToggleHabit(habitId: String, completed: Bool) {
+        showFeedback(completed ? "Checking habit…" : "Updating habit…")
+        onToggleHabit(habitId, completed)
+    }
+
+    private func handleStartFocusPreset(subject: String, mode: String, plannedMin: Int?) {
+        if let plannedMin {
+            showFeedback("Starting \(plannedMin)m focus…")
+        } else {
+            showFeedback("Starting focus…")
+        }
+        onStartFocusPreset(subject, mode, plannedMin)
+    }
+
+    private func handlePauseResumeFocus() {
+        let paused = currentStatus?.focus.active?.pausedAt != nil
+        showFeedback(paused ? "Resuming focus…" : "Pausing focus…")
+        onPauseResumeFocus()
+    }
+
+    private func handleStopFocusWithRating(_ rating: Int?) {
+        showFeedback("Finishing focus…")
+        onStopFocusWithRating(rating)
+    }
+
+    private func handleSyncWhoop() {
+        showFeedback("Syncing WHOOP…")
+        onSyncWhoop()
+    }
+
+    private func handleToggleFocusPill() {
+        model.focusPillEnabled.toggle()
+        onToggleFocusPill()
+        showFeedback(model.focusPillEnabled ? "Focus Pill on" : "Focus Pill off")
     }
 
     private func handleOpenSpotlight() {
@@ -282,7 +359,7 @@ public final class StatusItemController: NSObject, StatusPresenting {
         guard let hosting = hostingController else { return }
         hosting.view.layoutSubtreeIfNeeded()
         let fitting = hosting.view.fittingSize
-        let height = max(fitting.height, 360)
-        popover.contentSize = NSSize(width: 312, height: height)
+        let height = min(max(fitting.height, 360), 640)
+        popover.contentSize = NSSize(width: 336, height: height)
     }
 }

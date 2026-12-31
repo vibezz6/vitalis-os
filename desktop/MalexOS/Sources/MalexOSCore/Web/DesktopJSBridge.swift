@@ -109,12 +109,12 @@ public enum DesktopJSBridge {
     public static func desktopEventScript(name: String, payloadJSON: String) -> String {
         let nameLiteral = jsonString(name)
         let payload = payloadJSON.trimmingCharacters(in: .whitespacesAndNewlines)
-        let detail = payload.isEmpty ? "{}" : payload
+        let payloadExpr = payload.isEmpty ? "{}" : payload
         return """
         (function() {
           try {
-            var detail = \(detail);
-            window.dispatchEvent(new CustomEvent(\(nameLiteral), { detail: detail }));
+            var payload = \(payloadExpr);
+            window.dispatchEvent(new CustomEvent('malex-desktop', { detail: { name: \(nameLiteral), payload: payload } }));
           } catch (e) {}
         })();
         """

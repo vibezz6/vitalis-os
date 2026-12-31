@@ -694,6 +694,24 @@ export interface DesktopLateNightSleepCorrelation {
   summary: string;
 }
 
+export interface DesktopHourlyFocusBucket {
+  hour: number; // 0..23
+  deepWorkMin: number;
+  activeMin: number;
+  sharePct: number; // 0..100
+}
+
+export interface DesktopTrendSummary {
+  deepWork7dAvgMin: number | null;
+  deepWorkPrior7dAvgMin: number | null;
+  deepWorkDeltaMin: number | null;
+  lateNight7dAvgMin: number | null;
+  lateNightPrior7dAvgMin: number | null;
+  lateNightDeltaMin: number | null;
+  distractionShare7dPct: number | null;
+  peakHour: number | null; // 0..23 with highest deepWorkMin (>= 15 min)
+}
+
 export interface DesktopPhysiology {
   hasTelemetry: boolean;
   today: DesktopDayRollup | null;
@@ -701,6 +719,8 @@ export interface DesktopPhysiology {
   last14: DesktopDayRollup[];
   recoveryFocus: DesktopRecoveryFocusCorrelation;
   lateNightSleep: DesktopLateNightSleepCorrelation;
+  hourlyDeepWork?: DesktopHourlyFocusBucket[];
+  trends?: DesktopTrendSummary;
 }
 
 export interface DesktopStatusApiPayload {

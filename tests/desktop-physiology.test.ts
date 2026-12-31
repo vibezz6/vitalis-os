@@ -366,3 +366,217 @@ describe('late-night × next-day sleep/HRV gates', () => {
     expect(result.lateNightSleep.pearsonLateNightVsNextDeepMin).not.toBeNull();
   });
 });
+
+describe('hourlyDeepWork and peakHour', () => {
+  it('buckets local-timezone deep work hours and picks peakHour at >= 15 min', () => {
+    const dayDate = '2026-12-20';
+    const blocks = [
+      makeBlock({
+        id: 'utc-10-a',
+        day_date: dayDate,
+        started_at: '2026-12-20T15:00:00.000Z',
+        category: 'deep_work',
+        duration_sec: 300,
+      }),
+      makeBlock({
+        id: 'utc-10-b',
+        day_date: dayDate,
+        started_at: '2026-12-20T15:05:00.000Z',
+        category: 'deep_work',
+        duration_sec: 300,
+      }),
+      makeBlock({
+        id: 'utc-10-c',
+        day_date: dayDate,
+        started_at: '2026-12-20T15:10:00.000Z',
+        category: 'deep_work',
+        duration_sec: 300,
+      }),
+      makeBlock({
+        id: 'utc-10-d',
+        day_date: dayDate,
+        started_at: '2026-12-20T15:15:00.000Z',
+        category: 'deep_work',
+        duration_sec: 300,
+      }),
+      makeBlock({
+        id: 'ny-10-shallow',
+        day_date: dayDate,
+        started_at: nyIso(dayDate, 10, 20),
+        category: 'shallow',
+        app_name: 'Safari',
+        duration_sec: 300,
+      }),
+      makeBlock({
+        id: 'ny-14-a',
+        day_date: dayDate,
+        started_at: nyIso(dayDate, 14, 0),
+        category: 'deep_work',
+        duration_sec: 300,
+      }),
+      makeBlock({
+        id: 'ny-14-b',
+        day_date: dayDate,
+        started_at: nyIso(dayDate, 14, 5),
+        category: 'deep_work',
+        duration_sec: 300,
+      }),
+      makeBlock({
+        id: 'ny-10-idle',
+        day_date: dayDate,
+        started_at: nyIso(dayDate, 10, 25),
+        category: 'idle',
+        app_name: 'Idle',
+        duration_sec: 300,
+      }),
+    ];
+
+    const result = computeDesktopPhysiology({
+      todayDate: FIXTURE_TODAY,
+      timezone: FIXTURE_TZ,
+      range: 14,
+      blocks,
+      metrics: [],
+    });
+
+    expect(result.hourlyDeepWork).toHaveLength(24);
+    const hour10 = result.hourlyDeepWork?.find((bucket) => bucket.hour === 10);
+    const hour14 = result.hourlyDeepWork?.find((bucket) => bucket.hour === 14);
+    const hour15 = result.hourlyDeepWork?.find((bucket) => bucket.hour === 15);
+    expect(hour10?.deepWorkMin).toBe(20);
+    expect(hour10?.activeMin).toBe(25);
+    expect(hour10?.sharePct).toBe(80);
+    expect(hour14?.deepWorkMin).toBe(10);
+    expect(hour14?.activeMin).toBe(10);
+    expect(hour14?.sharePct).toBe(100);
+    expect(hour15?.deepWorkMin).toBe(0);
+    expect(result.trends?.peakHour).toBe(10);
+  });
+
+  it('returns peakHour null when no hour reaches 15 min of deep work', () => {
+    const dayDate = '2026-12-20';
+    const blocks = [
+      makeBlock({
+        id: 'short-a',
+        day_date: dayDate,
+        started_at: nyIso(dayDate, 10, 0),
+        duration_sec: 300,
+      }),
+      makeBlock({
+        id: 'short-b',
+        day_date: dayDate,
+        started_at: nyIso(dayDate, 10, 5),
+        duration_sec: 300,
+      }),
+    ];
+
+    const result = computeDesktopPhysiology({
+      todayDate: FIXTURE_TODAY,
+      timezone: FIXTURE_TZ,
+      range: 14,
+      blocks,
+      metrics: [],
+    });
+
+    expect(result.hourlyDeepWork?.find((bucket) => bucket.hour === 10)?.deepWorkMin).toBe(10);
+    expect(result.trends?.peakHour).toBeNull();
+  });
+});
+
+function deepWorkBlocks(dayDate: string, count: number, hour = 10): DesktopActivityBlock[] {
+  return Array.from({ length: count }, (_, index) =>
+    makeBlock({
+      id: `dw-${dayDate}-${hour}-${index}`,
+      day_date: dayDate,
+      started_at: nyIso(dayDate, hour, index * 5),
+      category: 'deep_work',
+      duration_sec: 300,
+    }),
+  );
+}
+
+function lateNightBlocks(dayDate: string, count: number): DesktopActivityBlock[] {
+  return Array.from({ length: count }, (_, index) =>
+    makeBlock({
+      id: `ln-${dayDate}-${index}`,
+      day_date: dayDate,
+      started_at: nyIso(dayDate, 22, index * 5),
+      category: 'shallow',
+      app_name: 'Safari',
+      is_late_night: true,
+      duration_sec: 300,
+    }),
+  );
+}
+
+describe('desktop trends 7d vs prior 7d', () => {
+  it('computes deep-work and late-night deltas plus distraction share, ignoring unsynced days', () => {
+    const last7Dates = ['2026-12-30', '2026-12-28', '2026-12-26'];
+    const prior7Dates = ['2026-12-23', '2026-12-21'];
+    const blocks: DesktopActivityBlock[] = [];
+
+    for (const dayDate of last7Dates) {
+      blocks.push(...deepWorkBlocks(dayDate, 6));
+      blocks.push(
+        makeBlock({
+          id: `dist-${dayDate}-0`,
+          day_date: dayDate,
+          started_at: nyIso(dayDate, 11, 0),
+          category: 'distraction',
+          app_name: 'Safari',
+          duration_sec: 300,
+        }),
+        makeBlock({
+          id: `dist-${dayDate}-1`,
+          day_date: dayDate,
+          started_at: nyIso(dayDate, 11, 5),
+          category: 'distraction',
+          app_name: 'Safari',
+          duration_sec: 300,
+        }),
+      );
+      blocks.push(...lateNightBlocks(dayDate, 4));
+    }
+
+    for (const dayDate of prior7Dates) {
+      blocks.push(...deepWorkBlocks(dayDate, 3));
+      blocks.push(...lateNightBlocks(dayDate, 2));
+    }
+
+    const result = computeDesktopPhysiology({
+      todayDate: FIXTURE_TODAY,
+      timezone: FIXTURE_TZ,
+      range: 14,
+      blocks,
+      metrics: [],
+    });
+
+    expect(result.last7.map((row) => row.dayDate).sort()).toEqual([...last7Dates].sort());
+    expect(result.trends?.deepWork7dAvgMin).toBe(30);
+    expect(result.trends?.deepWorkPrior7dAvgMin).toBe(15);
+    expect(result.trends?.deepWorkDeltaMin).toBe(15);
+    expect(result.trends?.lateNight7dAvgMin).toBe(20);
+    expect(result.trends?.lateNightPrior7dAvgMin).toBe(10);
+    expect(result.trends?.lateNightDeltaMin).toBe(10);
+    // Each last-7 telemetry day: 30 deep + 10 distraction + 20 late-night shallow = 60 active.
+    expect(result.trends?.distractionShare7dPct).toBe(17);
+    expect(result.trends?.peakHour).toBe(10);
+  });
+
+  it('returns null deltas when the prior 7d window has no telemetry days', () => {
+    const blocks = deepWorkBlocks('2026-12-30', 6);
+    const result = computeDesktopPhysiology({
+      todayDate: FIXTURE_TODAY,
+      timezone: FIXTURE_TZ,
+      range: 14,
+      blocks,
+      metrics: [],
+    });
+
+    expect(result.trends?.deepWork7dAvgMin).toBe(30);
+    expect(result.trends?.deepWorkPrior7dAvgMin).toBeNull();
+    expect(result.trends?.deepWorkDeltaMin).toBeNull();
+    expect(result.trends?.lateNightPrior7dAvgMin).toBeNull();
+    expect(result.trends?.lateNightDeltaMin).toBeNull();
+  });
+});

@@ -45,6 +45,13 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
         }
     }
 
+    public func updateHabits(_ items: [DesktopStatus.HabitItem]) {
+        model.habits = items
+        if let panel, panel.isVisible {
+            position(panel)
+        }
+    }
+
     public func windowDidResignKey(_ notification: Notification) {
         dismiss()
     }
@@ -101,7 +108,10 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
             onSubmit: { [weak self] in self?.submit() },
             onHydrate: { [weak self] in self?.hydrate() },
             onCancel: { [weak self] in self?.dismiss() },
-            onModeChange: { [weak self] mode in self?.changeMode(mode) }
+            onModeChange: { [weak self] mode in self?.changeMode(mode) },
+            onToggleHabit: { [weak self] habitId, completed in
+                self?.toggleHabit(habitId: habitId, completed: completed)
+            }
         )
         let hosting = NSHostingController(rootView: view)
         hosting.view.wantsLayer = true
@@ -192,13 +202,28 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
                     url: self.model.linkURL,
                     notes: self.model.linkNotes
                 )
+            case .focus:
+                let preset = self.model.focusPreset
+                result = await self.dispatcher.startFocus(
+                    subject: self.model.focusSubject,
+                    kind: "deep_work",
+                    mode: preset.mode,
+                    plannedMin: preset.plannedMin
+                )
             }
 
             switch result {
-            case .success:
+            case .success(let status):
+                if let items = status?.habits.items {
+                    self.model.habits = items
+                }
+                self.model.isSaving = false
+                if self.model.mode == .focus {
+                    self.dismiss()
+                    return
+                }
                 self.model.feedback = "Saved"
                 self.model.feedbackIsError = false
-                self.model.isSaving = false
                 let work = DispatchWorkItem { [weak self] in
                     self?.dismiss()
                 }
@@ -220,9 +245,42 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
             let result = await self.dispatcher.hydrateBottle()
             self.model.isSaving = false
             switch result {
-            case .success:
+            case .success(let status):
+                if let items = status?.habits.items {
+                    self.model.habits = items
+                }
                 self.model.feedback = "Saved"
                 self.model.feedbackIsError = false
+            case .failure(let error):
+                self.model.feedbackIsError = true
+                self.model.feedback = error.localizedDescription
+            }
+        }
+    }
+
+    private func toggleHabit(habitId: String, completed: Bool) {
+        guard !model.isSaving else { return }
+        model.isSaving = true
+        Task { [weak self] in
+            guard let self else { return }
+            let result = await self.dispatcher.toggleHabit(habitId: habitId, completed: completed)
+            self.model.isSaving = false
+            switch result {
+            case .success(let status):
+                if let items = status?.habits.items {
+                    self.model.habits = items
+                } else {
+                    self.model.habits = self.model.habits.map { item in
+                        item.id == habitId
+                            ? DesktopStatus.HabitItem(id: item.id, name: item.name, completed: completed)
+                            : item
+                    }
+                }
+                self.model.feedback = "Saved"
+                self.model.feedbackIsError = false
+                if let panel = self.panel {
+                    self.position(panel)
+                }
             case .failure(let error):
                 self.model.feedbackIsError = true
                 self.model.feedback = error.localizedDescription

@@ -26,6 +26,13 @@ public final class QuickActionDispatcher {
         ))
     }
 
+    public func hydrateHalf() async -> Result<DesktopStatus?, Error> {
+        await post(QuickActionRequest(
+            action: "hydrate_half",
+            id: UUID().uuidString
+        ))
+    }
+
     public func toggleFocus(currentStatus: DesktopStatus?) async -> Result<DesktopStatus?, Error> {
         if currentStatus?.focus.active != nil {
             let result = await post(QuickActionRequest(action: "focus_stop"))
@@ -45,6 +52,65 @@ public final class QuickActionDispatcher {
             onFocusStarted()
         }
         return result
+    }
+
+    public func startFocus(
+        subject: String,
+        kind: String = "deep_work",
+        mode: String = "stopwatch",
+        plannedMin: Int? = nil
+    ) async -> Result<DesktopStatus?, Error> {
+        let trimmed = String(subject.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+        let resolvedSubject = trimmed.isEmpty ? "Deep work" : trimmed
+        let resolvedKind = kind.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedMode = mode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let result = await post(QuickActionRequest(
+            action: "focus_start",
+            kind: resolvedKind.isEmpty ? "deep_work" : resolvedKind,
+            mode: resolvedMode.isEmpty ? "stopwatch" : resolvedMode,
+            subject: resolvedSubject,
+            plannedMin: plannedMin
+        ))
+        if case .success = result {
+            onFocusStarted()
+        }
+        return result
+    }
+
+    public func pauseOrResumeFocus(currentStatus: DesktopStatus?) async -> Result<DesktopStatus?, Error> {
+        guard let active = currentStatus?.focus.active else {
+            return .failure(DesktopAPIError.badRequest("No focus session is running."))
+        }
+        let action = active.pausedAt == nil ? "focus_pause" : "focus_resume"
+        return await post(QuickActionRequest(action: action))
+    }
+
+    public func stopFocus(rating: Int?) async -> Result<DesktopStatus?, Error> {
+        let clamped: Int?
+        if let rating {
+            clamped = min(5, max(1, rating))
+        } else {
+            clamped = nil
+        }
+        let result = await post(QuickActionRequest(
+            action: "focus_stop",
+            focusRating: clamped
+        ))
+        if case .success = result {
+            onFocusStopped()
+        }
+        return result
+    }
+
+    public func syncWhoop() async -> Result<DesktopStatus?, Error> {
+        do {
+            _ = try await api.postWhoopSync()
+            let fresh = try await api.fetchStatus()
+            onStatusUpdated(fresh)
+            return .success(fresh)
+        } catch {
+            return .failure(error)
+        }
     }
 
     public func captureNote(_ text: String) async -> Result<DesktopStatus?, Error> {

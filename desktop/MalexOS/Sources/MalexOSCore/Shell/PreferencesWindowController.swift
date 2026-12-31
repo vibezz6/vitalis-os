@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 @MainActor
-public final class PreferencesWindowController: NSWindowController {
+public final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
     private let config: AppConfig
     private let keychain: KeychainStore
     private let model = PreferencesViewModel()
@@ -11,7 +11,13 @@ public final class PreferencesWindowController: NSWindowController {
     private let webShell: WebShellControlling
     private let onTrackingChanged: (Bool) -> Void
     private let onHologramChanged: (Bool) -> Void
+    private let onFocusPillChanged: (Bool) -> Void
     private let onDisconnected: () -> Void
+    private let diagnosticsProvider: () -> DesktopDiagnosticsSnapshot
+    private let onFlushQueue: () -> Void
+    private let onSyncWhoopNow: () -> Void
+    private let onTestNotification: () -> Void
+    private var diagnosticsTimer: Timer?
 
     public init(
         config: AppConfig,
@@ -21,7 +27,24 @@ public final class PreferencesWindowController: NSWindowController {
         webShell: WebShellControlling,
         onTrackingChanged: @escaping (Bool) -> Void,
         onHologramChanged: @escaping (Bool) -> Void,
-        onDisconnected: @escaping () -> Void
+        onDisconnected: @escaping () -> Void,
+        onFocusPillChanged: @escaping (Bool) -> Void = { _ in },
+        diagnosticsProvider: @escaping () -> DesktopDiagnosticsSnapshot = {
+            DesktopDiagnosticsSnapshot(
+                paired: false,
+                deviceId: "",
+                deviceLabel: "",
+                trackingPaused: false,
+                pendingQueueCount: 0,
+                lastUploadedAt: nil,
+                lastUploadError: nil,
+                lastPolledAt: nil,
+                currentSample: nil
+            )
+        },
+        onFlushQueue: @escaping () -> Void = {},
+        onSyncWhoopNow: @escaping () -> Void = {},
+        onTestNotification: @escaping () -> Void = {}
     ) {
         self.config = config
         self.keychain = keychain
@@ -30,10 +53,15 @@ public final class PreferencesWindowController: NSWindowController {
         self.webShell = webShell
         self.onTrackingChanged = onTrackingChanged
         self.onHologramChanged = onHologramChanged
+        self.onFocusPillChanged = onFocusPillChanged
         self.onDisconnected = onDisconnected
+        self.diagnosticsProvider = diagnosticsProvider
+        self.onFlushQueue = onFlushQueue
+        self.onSyncWhoopNow = onSyncWhoopNow
+        self.onTestNotification = onTestNotification
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 580, height: 680),
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 720),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -46,6 +74,7 @@ public final class PreferencesWindowController: NSWindowController {
         window.center()
 
         super.init(window: window)
+        window.delegate = self
         refreshStatus()
         window.contentView = NSHostingView(rootView: makeRootView())
     }
@@ -57,7 +86,7 @@ public final class PreferencesWindowController: NSWindowController {
 
     public func showPreferences() {
         refreshStatus()
-        window?.contentView = NSHostingView(rootView: makeRootView())
+        startDiagnosticsTimer()
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -75,7 +104,32 @@ public final class PreferencesWindowController: NSWindowController {
         } else {
             model.mirrorFolderPath = "No folder chosen"
         }
+        model.diagnostics = diagnosticsProvider()
         config.refreshLaunchAtLoginFromSystem()
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        stopDiagnosticsTimer()
+    }
+
+    private func startDiagnosticsTimer() {
+        stopDiagnosticsTimer()
+        let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshDiagnostics()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        diagnosticsTimer = timer
+    }
+
+    private func stopDiagnosticsTimer() {
+        diagnosticsTimer?.invalidate()
+        diagnosticsTimer = nil
+    }
+
+    private func refreshDiagnostics() {
+        model.diagnostics = diagnosticsProvider()
     }
 
     private func makeRootView() -> PreferencesView {
@@ -93,23 +147,45 @@ public final class PreferencesWindowController: NSWindowController {
                 self.keychain.clear()
                 self.onDisconnected()
                 self.refreshStatus()
-                self.window?.contentView = NSHostingView(rootView: self.makeRootView())
             },
             onChooseMirrorFolder: { [weak self] in
                 self?.mirror.pickFolder()
                 self?.refreshStatus()
-                if let self {
-                    self.window?.contentView = NSHostingView(rootView: self.makeRootView())
-                }
             },
             onPermissions: { [weak self] in
                 self?.permissions.openOnboarding()
             },
             onTrackingChanged: { [weak self] enabled in
                 self?.onTrackingChanged(enabled)
+                self?.refreshDiagnostics()
             },
             onHologramChanged: { [weak self] visible in
                 self?.onHologramChanged(visible)
+            },
+            onFocusPillChanged: { [weak self] enabled in
+                self?.onFocusPillChanged(enabled)
+            },
+            onFlushQueue: { [weak self] in
+                guard let self else { return }
+                self.onFlushQueue()
+                self.model.diagnosticsMessage = "Flushing telemetry queue…"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                    self?.refreshDiagnostics()
+                    self?.model.diagnosticsMessage = "Queue flush requested"
+                }
+            },
+            onSyncWhoopNow: { [weak self] in
+                guard let self else { return }
+                self.onSyncWhoopNow()
+                self.model.diagnosticsMessage = "Syncing WHOOP…"
+            },
+            onTestNotification: { [weak self] in
+                self?.onTestNotification()
+                self?.model.diagnosticsMessage = "Test notification sent"
+            },
+            onRefreshDiagnostics: { [weak self] in
+                self?.refreshStatus()
+                self?.model.diagnosticsMessage = "Diagnostics refreshed"
             }
         )
     }

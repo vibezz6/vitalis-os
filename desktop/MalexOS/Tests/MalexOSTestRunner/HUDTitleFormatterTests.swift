@@ -153,6 +153,61 @@ enum HUDTitleFormatterTests {
                 "● 84% · 3.5/7"
             )
         }
+
+        t.test("QuickActionRequest encodes hydrate_half") {
+            let request = QuickActionRequest(
+                action: "hydrate_half",
+                id: "11111111-1111-4111-8111-111111111111"
+            )
+            let object = try encodeObject(request)
+            try t.expect(object["action"] as? String == "hydrate_half")
+            try t.expect(object["id"] as? String == "11111111-1111-4111-8111-111111111111")
+        }
+
+        t.test("QuickActionRequest encodes focus_start with plannedMin 50") {
+            let request = QuickActionRequest(
+                action: "focus_start",
+                kind: "deep_work",
+                mode: "countdown",
+                subject: "Deep work",
+                plannedMin: 50
+            )
+            let object = try encodeObject(request)
+            try t.expect(object["action"] as? String == "focus_start")
+            try t.expect(object["subject"] as? String == "Deep work")
+            try t.expect(object["mode"] as? String == "countdown")
+            try t.expect(
+                (object["plannedMin"] as? NSNumber)?.intValue == 50 || object["plannedMin"] as? Int == 50,
+                "plannedMin must encode as 50"
+            )
+            try t.expect(object["planned_min"] == nil, "plannedMin must stay camelCase")
+        }
+
+        t.test("QuickActionRequest encodes focus_stop with focusRating 5") {
+            let request = QuickActionRequest(action: "focus_stop", focusRating: 5)
+            let object = try encodeObject(request)
+            try t.expect(object["action"] as? String == "focus_stop")
+            try t.expect(
+                (object["focusRating"] as? NSNumber)?.intValue == 5 || object["focusRating"] as? Int == 5,
+                "focusRating must encode as 5"
+            )
+            try t.expect(object["focus_rating"] == nil, "focusRating must stay camelCase")
+        }
+
+        t.test("QuickActionRequest encodes whoop_sync with mode incremental") {
+            let request = QuickActionRequest(action: "whoop_sync", mode: "incremental")
+            let object = try encodeObject(request)
+            try t.expect(object["action"] as? String == "whoop_sync")
+            try t.expect(object["mode"] as? String == "incremental")
+        }
+    }
+
+    private static func encodeObject(_ request: QuickActionRequest) throws -> [String: Any] {
+        let data = try JSONEncoder().encode(request)
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw TestFailure(message: "QuickActionRequest should encode as a JSON object")
+        }
+        return object
     }
 
     private static func iso(_ date: Date) -> String {

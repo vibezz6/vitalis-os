@@ -19,6 +19,8 @@ public final class AppConfig: ObservableObject {
         nonisolated public static let circadianEnabled = "malexos.circadianEnabled"
         nonisolated public static let focusShortcutName = "malexos.focusShortcutName"
         nonisolated public static let launchAtLogin = "malexos.launchAtLogin"
+        nonisolated public static let customRules = "malexos.customRules"
+        nonisolated public static let focusPillEnabled = "malexos.focusPillEnabled"
     }
 
     private let defaults: UserDefaults
@@ -89,6 +91,14 @@ public final class AppConfig: ObservableObject {
         }
     }
 
+    @Published public var customRules: [CustomCategoryRule] {
+        didSet { persistCustomRules() }
+    }
+
+    @Published public var focusPillEnabled: Bool {
+        didSet { defaults.set(focusPillEnabled, forKey: Keys.focusPillEnabled) }
+    }
+
     private var isApplyingLaunchAtLogin = false
 
     public init(defaults: UserDefaults = .standard) {
@@ -139,6 +149,19 @@ public final class AppConfig: ObservableObject {
 
         self.focusShortcutName = defaults.string(forKey: Keys.focusShortcutName) ?? ""
 
+        if let data = defaults.data(forKey: Keys.customRules),
+           let decoded = try? JSONDecoder().decode([CustomCategoryRule].self, from: data) {
+            self.customRules = decoded
+        } else {
+            self.customRules = []
+        }
+
+        if defaults.object(forKey: Keys.focusPillEnabled) != nil {
+            self.focusPillEnabled = defaults.bool(forKey: Keys.focusPillEnabled)
+        } else {
+            self.focusPillEnabled = true
+        }
+
         let serviceEnabled = SMAppService.mainApp.status == .enabled
         if defaults.object(forKey: Keys.launchAtLogin) != nil {
             self.launchAtLogin = defaults.bool(forKey: Keys.launchAtLogin) || serviceEnabled
@@ -150,6 +173,16 @@ public final class AppConfig: ObservableObject {
     public func persistDeviceId(_ newId: String) {
         guard Self.isUUID(newId) else { return }
         deviceId = newId.lowercased()
+    }
+
+    public func addCustomRule(pattern: String, category: DesktopActivityCategory) {
+        let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        customRules.append(CustomCategoryRule(pattern: trimmed, category: category))
+    }
+
+    public func removeCustomRule(id: String) {
+        customRules.removeAll { $0.id == id }
     }
 
     /// Thread-safe URL snapshot for `DesktopAPIClient` (`@Sendable` provider).
@@ -196,6 +229,12 @@ public final class AppConfig: ObservableObject {
         launchAtLogin = SMAppService.mainApp.status == .enabled
         defaults.set(launchAtLogin, forKey: Keys.launchAtLogin)
         isApplyingLaunchAtLogin = false
+    }
+
+    private func persistCustomRules() {
+        if let data = try? JSONEncoder().encode(customRules) {
+            defaults.set(data, forKey: Keys.customRules)
+        }
     }
 
     private func applyLaunchAtLogin(_ enabled: Bool) {

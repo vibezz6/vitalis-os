@@ -12,6 +12,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var dispatcher: QuickActionDispatcher?
     private var statusItem: StatusItemController?
     private var spotlight: SpotlightHUDController?
+    private var focusPill: FloatingFocusPillController?
     private var activityMonitor: ActivityMonitorService?
     private var hotKeyCenter: HotKeyCenter?
     private var ocr: ScreenOCRService?
@@ -22,6 +23,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var webController: MalexWebViewController?
     private var mainWindow: MainWindowController?
     private var preferencesWindow: PreferencesWindowController?
+    private var lastPolledAt: Date?
 
     public override init() {
         super.init()
@@ -74,6 +76,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             api: api,
             onStatusUpdated: { [weak self] status in
                 self?.applyStatus(status)
+                self?.notifyWebActionCompleted()
             },
             onFocusStarted: { [weak self] in
                 self?.circadian?.notifyFocusStarted()
@@ -87,6 +90,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let poller = StatusPoller(
             api: api,
             onStatus: { [weak self] status in
+                self?.lastPolledAt = Date()
                 self?.applyStatus(status)
             },
             onOffline: { [weak self] lastError in
@@ -104,7 +108,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onMorningWake: { [weak self] in
                 self?.handleMorningWake()
-            }
+            },
+            customRulesProvider: { [weak self] in self?.config?.customRules ?? [] }
         )
         self.activityMonitor = activityMonitor
 
@@ -117,6 +122,24 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
         self.spotlight = spotlight
+
+        let focusPill = FloatingFocusPillController(
+            onPauseResume: { [weak self] in
+                Task { @MainActor in
+                    _ = await self?.dispatcher?.pauseOrResumeFocus(currentStatus: self?.poller?.latestStatus)
+                }
+            },
+            onStop: { [weak self] in
+                Task { @MainActor in
+                    _ = await self?.dispatcher?.stopFocus(rating: nil)
+                }
+            },
+            onOpenMain: { [weak self] in
+                self?.mainWindow?.showMainWindow()
+            }
+        )
+        focusPill.setEnabled(config.focusPillEnabled)
+        self.focusPill = focusPill
 
         let ocr = ScreenOCRService(
             api: api,
@@ -166,8 +189,51 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onQuit: {
                 NSApp.terminate(nil)
+            },
+            onHydrateHalf: { [weak self] in
+                Task { @MainActor in
+                    _ = await self?.dispatcher?.hydrateHalf()
+                }
+            },
+            onToggleHabit: { [weak self] habitId, completed in
+                Task { @MainActor in
+                    _ = await self?.dispatcher?.toggleHabit(habitId: habitId, completed: completed)
+                }
+            },
+            onStartFocusPreset: { [weak self] subject, mode, plannedMin in
+                Task { @MainActor in
+                    _ = await self?.dispatcher?.startFocus(
+                        subject: subject,
+                        kind: "deep_work",
+                        mode: mode,
+                        plannedMin: plannedMin
+                    )
+                }
+            },
+            onPauseResumeFocus: { [weak self] in
+                Task { @MainActor in
+                    _ = await self?.dispatcher?.pauseOrResumeFocus(currentStatus: self?.poller?.latestStatus)
+                }
+            },
+            onStopFocusWithRating: { [weak self] rating in
+                Task { @MainActor in
+                    _ = await self?.dispatcher?.stopFocus(rating: rating)
+                }
+            },
+            onSyncWhoop: { [weak self] in
+                Task { @MainActor in
+                    _ = await self?.dispatcher?.syncWhoop()
+                }
+            },
+            onToggleFocusPill: { [weak self] in
+                guard let self, let config = self.config else { return }
+                let next = !config.focusPillEnabled
+                config.focusPillEnabled = next
+                self.focusPill?.setEnabled(next)
+                self.statusItem?.applyFocusPillEnabled(next)
             }
         )
+        statusItem.applyFocusPillEnabled(config.focusPillEnabled)
         self.statusItem = statusItem
 
         let hotKeyCenter = HotKeyCenter(
@@ -206,6 +272,45 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onDisconnected: { [weak self] in
                 self?.statusItem?.applyOffline(lastError: DesktopAPIError.notAuthenticated.errorDescription)
+            },
+            onFocusPillChanged: { [weak self] enabled in
+                self?.focusPill?.setEnabled(enabled)
+                self?.statusItem?.applyFocusPillEnabled(enabled)
+            },
+            diagnosticsProvider: { [weak self] in
+                self?.makeDiagnosticsSnapshot() ?? DesktopDiagnosticsSnapshot(
+                    paired: false,
+                    deviceId: "",
+                    deviceLabel: "",
+                    trackingPaused: false,
+                    pendingQueueCount: 0,
+                    lastUploadedAt: nil,
+                    lastUploadError: nil,
+                    lastPolledAt: nil,
+                    currentSample: nil
+                )
+            },
+            onFlushQueue: { [weak self] in
+                self?.activityMonitor?.flushNow()
+            },
+            onSyncWhoopNow: { [weak self] in
+                Task { @MainActor in
+                    _ = await self?.dispatcher?.syncWhoop()
+                    self?.poller?.pollNow()
+                    self?.preferencesWindow?.refreshStatus()
+                }
+            },
+            onTestNotification: {
+                Task {
+                    let granted = await NotificationCenterClient.shared.authorizationGranted()
+                    if !granted {
+                        _ = await NotificationCenterClient.shared.requestAuthorization()
+                    }
+                    NotificationCenterClient.shared.post(
+                        title: "MalexOS",
+                        body: "Diagnostics test notification."
+                    )
+                }
             }
         )
         self.preferencesWindow = preferencesWindow
@@ -275,16 +380,38 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         hologram?.update(status: status)
         circadian?.handleStatus(status)
         mirror?.syncToday(dayDate: status.todayDate)
+        spotlight?.updateHabits(status.habits.items)
+        focusPill?.update(status: status)
         if status.desktop.trackingPaused {
             activityMonitor?.setPaused(true)
             statusItem?.applyTrackingPaused(true)
         }
     }
 
+    private func notifyWebActionCompleted() {
+        webController?.evaluateDesktopEvent("actionCompleted", payloadJSON: "{\"ok\":true}")
+    }
+
+    private func makeDiagnosticsSnapshot() -> DesktopDiagnosticsSnapshot {
+        let info = activityMonitor?.diagnosticsInfo()
+        return DesktopDiagnosticsSnapshot(
+            paired: keychain?.hasCredentials() ?? false,
+            deviceId: config?.deviceId ?? "",
+            deviceLabel: config?.deviceLabel ?? "",
+            trackingPaused: activityMonitor?.isPaused ?? !(config?.trackingEnabled ?? true),
+            pendingQueueCount: info?.pendingCount ?? 0,
+            lastUploadedAt: info?.lastUploadedAt,
+            lastUploadError: info?.lastUploadError,
+            lastPolledAt: lastPolledAt,
+            currentSample: info?.currentSample
+        )
+    }
+
     private func handleMorningWake() {
         Task { @MainActor [weak self] in
             guard let self, let api = self.api else { return }
             guard let fresh = try? await api.fetchStatus() else { return }
+            self.lastPolledAt = Date()
             self.poller?.applyExternalStatus(fresh)
             self.applyStatus(fresh)
             self.circadian?.handleMorningWake(status: fresh)
@@ -300,6 +427,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         for _ in 0..<12 {
             try? await Task.sleep(nanoseconds: 5_000_000_000)
             guard let updated = try? await api.fetchStatus() else { continue }
+            lastPolledAt = Date()
             applyStatus(updated)
             if updated.whoop.lastSyncedAt != previous.whoop.lastSyncedAt
                 || updated.vitals.recoveryScore != previous.vitals.recoveryScore

@@ -266,5 +266,44 @@ enum DesktopModelsTests {
             try t.expectEqual(policy.disposition(for: exampleURL), .openExternally)
             try t.expectEqual(policy.disposition(for: mailURL), .openExternally)
         }
+
+        t.test("WebNavigationPolicy keeps sibling production WHOOP callback in-app") {
+            let policy = WebNavigationPolicy(appHost: "malex-os.vercel.app")
+            let siblingCallback = URL(string: "https://vitalis-hud.vercel.app/api/whoop/callback")!
+            let exampleURL = URL(string: "https://example.com")!
+
+            try t.expectEqual(policy.disposition(for: siblingCallback), .allowInApp)
+            try t.expectEqual(policy.disposition(for: exampleURL), .openExternally)
+
+            let reverse = WebNavigationPolicy(appHost: "vitalis-hud.vercel.app")
+            let primaryCallback = URL(string: "https://malex-os.vercel.app/api/whoop/callback")!
+            try t.expectEqual(reverse.disposition(for: primaryCallback), .allowInApp)
+            try t.expectEqual(reverse.disposition(for: exampleURL), .openExternally)
+        }
+
+        t.test("CustomCategoryRule round-trips JSON encode and decode") {
+            let rule = CustomCategoryRule(
+                id: "rule-youtube",
+                pattern: "youtube.com",
+                category: .distraction
+            )
+            let data = try JSONEncoder().encode(rule)
+            let decoded = try JSONDecoder().decode(CustomCategoryRule.self, from: data)
+            try t.expectEqual(decoded, rule)
+            try t.expectEqual(decoded.id, "rule-youtube")
+            try t.expectEqual(decoded.pattern, "youtube.com")
+            try t.expectEqual(decoded.category, .distraction)
+
+            let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            try t.expect(object?["id"] as? String == "rule-youtube")
+            try t.expect(object?["pattern"] as? String == "youtube.com")
+            try t.expect(object?["category"] as? String == "distraction")
+        }
+
+        t.test("DesktopJSBridge desktopEventScript dispatches malex-desktop with detail.name") {
+            let script = DesktopJSBridge.desktopEventScript(name: "actionCompleted", payloadJSON: "{\"ok\":true}")
+            try t.expect(script.contains("new CustomEvent('malex-desktop'"))
+            try t.expect(script.contains("name: \"actionCompleted\""))
+        }
     }
 }

@@ -8,6 +8,7 @@ final class MenuBarPopoverModel: ObservableObject {
     @Published var lastError: String?
     @Published var trackingPaused: Bool = false
     @Published var hologramVisible: Bool = false
+    @Published var focusPillEnabled: Bool = true
     @Published var feedback: String?
     @Published var feedbackIsError: Bool = false
     @Published var now: Date = Date()
@@ -17,7 +18,14 @@ struct MenuBarPopoverView: View {
     @ObservedObject var model: MenuBarPopoverModel
 
     var onHydrateBottle: () -> Void
+    var onHydrateHalf: () -> Void
     var onToggleFocus: () -> Void
+    var onToggleHabit: (String, Bool) -> Void
+    var onStartFocusPreset: (String, String, Int?) -> Void
+    var onPauseResumeFocus: () -> Void
+    var onStopFocusWithRating: (Int?) -> Void
+    var onSyncWhoop: () -> Void
+    var onToggleFocusPill: () -> Void
     var onOpenSpotlight: () -> Void
     var onScreenOCR: () -> Void
     var onTogglePause: () -> Void
@@ -25,6 +33,8 @@ struct MenuBarPopoverView: View {
     var onOpenMain: () -> Void
     var onOpenPreferences: () -> Void
     var onQuit: () -> Void
+
+    @State private var showFocusRating = false
 
     private let surface = Color(nsColor: HUDTitleFormatter.color(hex: "#141313"))
     private let card = Color(nsColor: HUDTitleFormatter.color(hex: "#1C1B1C"))
@@ -36,28 +46,36 @@ struct MenuBarPopoverView: View {
     private let amber = Color(nsColor: HUDTitleFormatter.color(hex: HUDTitleFormatter.recoveryAmberHex))
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            biometricStrip
-            if model.status?.vitals.illnessActive == true {
-                illnessCallout
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 10) {
+                whoopStrip
+                if model.status?.vitals.illnessActive == true {
+                    illnessCallout
+                }
+                macSummaryLine
+                focusCard
+                hydrationRow
+                habitsSection
+                mitPreview
+                quickActionGrid
+                footerRow
+                feedbackLine
             }
-            macSummaryLine
-            focusCard
-            hydrationRow
-            quickActionGrid
-            footerRow
-            feedbackLine
+            .padding(14)
         }
-        .padding(14)
-        .frame(width: 312, alignment: .topLeading)
+        .frame(width: 336, alignment: .topLeading)
+        .frame(maxHeight: 640, alignment: .topLeading)
         .background(surface)
         .overlay(
             RoundedRectangle(cornerRadius: 0)
                 .stroke(hairline, lineWidth: 1)
         )
+        .onChange(of: model.status?.focus.active?.id) { _, _ in
+            showFocusRating = false
+        }
     }
 
-    private var biometricStrip: some View {
+    private var whoopStrip: some View {
         let vitals = model.status?.vitals
         let score = vitals?.recoveryScore
         let zone = vitals?.recoveryZone ?? .unknown
@@ -73,7 +91,7 @@ struct MenuBarPopoverView: View {
                     .foregroundStyle(onSurface)
                     .monospacedDigit()
                 Spacer(minLength: 0)
-                Text(model.offline ? "Offline" : "Recovery")
+                Text(model.offline ? "Offline" : "WHOOP")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(muted)
             }
@@ -83,6 +101,25 @@ struct MenuBarPopoverView: View {
                 metric(label: "RHR", value: formatRHR(vitals?.rhrBpm))
                 metric(label: "Sleep", value: formatSleep(vitals?.sleepMin))
             }
+
+            HStack(spacing: 8) {
+                Text(syncedAgoLabel)
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(muted)
+                    .monospacedDigit()
+                Spacer(minLength: 0)
+                Button(action: onSyncWhoop) {
+                    Text("Sync")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(muted)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .overlay(
+                            Capsule().stroke(hairline, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
         }
         .padding(10)
         .background(card)
@@ -91,6 +128,16 @@ struct MenuBarPopoverView: View {
                 .stroke(hairline, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var syncedAgoLabel: String {
+        guard let raw = model.status?.whoop.lastSyncedAt,
+              let date = HUDTitleFormatter.parseTimestamp(raw) else {
+            return "Synced —"
+        }
+        let minutes = max(0, Int(model.now.timeIntervalSince(date) / 60))
+        if minutes < 1 { return "Synced just now" }
+        return "Synced \(minutes)m ago"
     }
 
     @ViewBuilder
@@ -131,16 +178,38 @@ struct MenuBarPopoverView: View {
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(onSurface)
                     .lineLimit(1)
-                Text(HUDTitleFormatter.focusClockSegment(active, now: model.now))
+                Text(liveFocusClock(active))
                     .font(.system(size: 22, weight: .medium, design: .monospaced))
                     .foregroundStyle(onSurface)
                     .monospacedDigit()
-                actionButton("Stop Focus", emphasized: true, action: onToggleFocus)
+                HStack(spacing: 6) {
+                    actionButton(
+                        active.pausedAt == nil ? "Pause" : "Resume",
+                        emphasized: true,
+                        action: onPauseResumeFocus
+                    )
+                    actionButton("Finish + Rate (1–5)", emphasized: false) {
+                        showFocusRating.toggle()
+                    }
+                }
+                if showFocusRating {
+                    ratingRow
+                }
             } else {
                 Text("No session running")
                     .font(.system(size: 13))
                     .foregroundStyle(muted)
-                actionButton("Start Deep Work", emphasized: true, action: onToggleFocus)
+                HStack(spacing: 6) {
+                    presetChip("25m") {
+                        onStartFocusPreset("Deep work", "pomodoro", 25)
+                    }
+                    presetChip("50m") {
+                        onStartFocusPreset("Deep work", "countdown", 50)
+                    }
+                    presetChip("Stopwatch") {
+                        onStartFocusPreset("Deep work", "stopwatch", nil)
+                    }
+                }
             }
         }
         .padding(10)
@@ -151,6 +220,44 @@ struct MenuBarPopoverView: View {
                 .stroke(hairline, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var ratingRow: some View {
+        HStack(spacing: 4) {
+            ForEach(1...5, id: \.self) { rating in
+                Button {
+                    showFocusRating = false
+                    onStopFocusWithRating(rating)
+                } label: {
+                    Text("\(rating)")
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .foregroundStyle(onSurface)
+                        .monospacedDigit()
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(outline, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+            Button {
+                showFocusRating = false
+                onStopFocusWithRating(nil)
+            } label: {
+                Text("Skip")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(muted)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(hairline, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     private var hydrationRow: some View {
@@ -185,7 +292,10 @@ struct MenuBarPopoverView: View {
                 }
             }
             .frame(height: 4)
-            actionButton("+1 Bottle", emphasized: false, tint: water, action: onHydrateBottle)
+            HStack(spacing: 6) {
+                actionButton("+½", emphasized: false, tint: water, action: onHydrateHalf)
+                actionButton("+1 Bottle", emphasized: false, tint: water, action: onHydrateBottle)
+            }
         }
         .padding(10)
         .background(card)
@@ -196,9 +306,78 @@ struct MenuBarPopoverView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
+    @ViewBuilder
+    private var habitsSection: some View {
+        let items = Array((model.status?.habits.items ?? []).prefix(6))
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Today's Habits")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(muted)
+                    Spacer()
+                    if let remaining = model.status?.habits.remaining {
+                        Text("\(remaining) left")
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundStyle(muted)
+                            .monospacedDigit()
+                    }
+                }
+                ForEach(items) { habit in
+                    Button {
+                        onToggleHabit(habit.id, !habit.completed)
+                    } label: {
+                        HStack(spacing: 8) {
+                            RoundedRectangle(cornerRadius: 3)
+                                .stroke(habit.completed ? muted : outline, lineWidth: 1)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 3)
+                                        .fill(habit.completed ? muted.opacity(0.35) : Color.clear)
+                                )
+                                .frame(width: 12, height: 12)
+                            Text(habit.name)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(habit.completed ? muted : onSurface)
+                                .strikethrough(habit.completed, color: muted)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.vertical, 3)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(10)
+            .background(card)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(hairline, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    @ViewBuilder
+    private var mitPreview: some View {
+        let titles = Array((model.status?.tasks.openMitTitles ?? []).prefix(3))
+        if !titles.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Top MITs")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(muted)
+                Text(titles.joined(separator: "  ·  "))
+                    .font(.system(size: 12))
+                    .foregroundStyle(onSurface)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 2)
+        }
+    }
+
     private var quickActionGrid: some View {
         let pauseTitle = model.trackingPaused ? "Resume Tracking" : "Pause Tracking"
         let hologramTitle = model.hologramVisible ? "Hide Hologram" : "Ambient Hologram"
+        let pillTitle = model.focusPillEnabled ? "Hide Focus Pill" : "Focus Pill"
 
         return VStack(spacing: 6) {
             HStack(spacing: 6) {
@@ -207,8 +386,9 @@ struct MenuBarPopoverView: View {
             }
             HStack(spacing: 6) {
                 gridButton(pauseTitle, hint: nil, action: onTogglePause)
-                gridButton(hologramTitle, hint: nil, action: onToggleHologram)
+                gridButton(pillTitle, hint: nil, action: onToggleFocusPill)
             }
+            gridButton(hologramTitle, hint: nil, action: onToggleHologram)
         }
     }
 
@@ -235,6 +415,12 @@ struct MenuBarPopoverView: View {
                 .foregroundStyle(muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func liveFocusClock(_ active: DesktopStatus.ActiveFocus) -> String {
+        HUDTitleFormatter.formatFocusClock(
+            elapsedSec: HUDTitleFormatter.elapsedSeconds(focus: active, now: model.now)
+        )
     }
 
     private func metric(label: String, value: String) -> some View {
@@ -268,6 +454,22 @@ struct MenuBarPopoverView: View {
                         .stroke(tint ?? outline, lineWidth: 1)
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func presetChip(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(onSurface)
+                .monospacedDigit()
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 7)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(outline, lineWidth: 1)
+                )
         }
         .buttonStyle(.plain)
     }

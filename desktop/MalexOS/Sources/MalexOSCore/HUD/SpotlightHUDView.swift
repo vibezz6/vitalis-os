@@ -5,6 +5,7 @@ enum SpotlightHUDMode: String, CaseIterable, Identifiable {
     case note
     case task
     case link
+    case focus
 
     var id: String { rawValue }
 
@@ -13,6 +14,39 @@ enum SpotlightHUDMode: String, CaseIterable, Identifiable {
         case .note: return "Note"
         case .task: return "Task"
         case .link: return "Link"
+        case .focus: return "Focus"
+        }
+    }
+}
+
+enum SpotlightFocusPreset: String, CaseIterable, Identifiable {
+    case stopwatch
+    case twentyFive
+    case fifty
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .stopwatch: return "Stopwatch"
+        case .twentyFive: return "25m"
+        case .fifty: return "50m"
+        }
+    }
+
+    var mode: String {
+        switch self {
+        case .stopwatch: return "stopwatch"
+        case .twentyFive: return "pomodoro"
+        case .fifty: return "countdown"
+        }
+    }
+
+    var plannedMin: Int? {
+        switch self {
+        case .stopwatch: return nil
+        case .twentyFive: return 25
+        case .fifty: return 50
         }
     }
 }
@@ -24,11 +58,18 @@ final class SpotlightHUDModel: ObservableObject {
     @Published var linkTitle: String = ""
     @Published var linkURL: String = ""
     @Published var linkNotes: String = ""
+    @Published var focusSubject: String = "Deep work"
+    @Published var focusPreset: SpotlightFocusPreset = .stopwatch
+    @Published var habits: [DesktopStatus.HabitItem] = []
     @Published var feedback: String?
     @Published var feedbackIsError: Bool = false
     @Published var isSaving: Bool = false
     @Published var contextTitle: String?
     @Published var contextURL: String?
+
+    var uncheckedHabitChips: [DesktopStatus.HabitItem] {
+        Array(habits.filter { !$0.completed }.prefix(3))
+    }
 
     func resetForOpen(title: String?, url: String?) {
         mode = .note
@@ -36,6 +77,8 @@ final class SpotlightHUDModel: ObservableObject {
         linkTitle = ""
         linkURL = ""
         linkNotes = ""
+        focusSubject = "Deep work"
+        focusPreset = .stopwatch
         feedback = nil
         feedbackIsError = false
         isSaving = false
@@ -61,6 +104,7 @@ struct SpotlightHUDView: View {
     var onHydrate: () -> Void
     var onCancel: () -> Void
     var onModeChange: (SpotlightHUDMode) -> Void
+    var onToggleHabit: (String, Bool) -> Void
 
     @FocusState private var focusedField: Field?
 
@@ -69,6 +113,7 @@ struct SpotlightHUDView: View {
         case linkTitle
         case linkURL
         case linkNotes
+        case focusSubject
     }
 
     private let surface = Color(nsColor: HUDTitleFormatter.color(hex: "#141313"))
@@ -121,6 +166,42 @@ struct SpotlightHUDView: View {
                         editor(placeholder: "https://", text: $model.linkURL, field: .linkURL)
                         editor(placeholder: "Notes (optional)", text: $model.linkNotes, field: .linkNotes)
                     }
+                case .focus:
+                    VStack(alignment: .leading, spacing: 8) {
+                        editor(
+                            placeholder: "Deep work",
+                            text: $model.focusSubject,
+                            field: .focusSubject
+                        )
+                        HStack(spacing: 6) {
+                            ForEach(SpotlightFocusPreset.allCases) { preset in
+                                durationPill(preset)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !model.uncheckedHabitChips.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(model.uncheckedHabitChips) { habit in
+                        Button {
+                            onToggleHabit(habit.id, true)
+                        } label: {
+                            Text(habit.name)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(onSurface)
+                                .lineLimit(1)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .overlay(
+                                    Capsule().stroke(hairline, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(model.isSaving)
+                    }
+                    Spacer(minLength: 0)
                 }
             }
 
@@ -145,10 +226,10 @@ struct SpotlightHUDView: View {
         )
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .onAppear {
-            focusedField = model.mode == .link ? .linkTitle : .primary
+            focusedField = preferredField(for: model.mode)
         }
         .onChange(of: model.mode) { _, newMode in
-            focusedField = newMode == .link ? .linkTitle : .primary
+            focusedField = preferredField(for: newMode)
         }
         .onExitCommand(perform: onCancel)
     }
@@ -158,6 +239,15 @@ struct SpotlightHUDView: View {
         case .note: return "Return saves · Esc closes"
         case .task: return "Return saves · Esc closes"
         case .link: return "Return saves link · Esc closes"
+        case .focus: return "Return starts focus · Esc closes"
+        }
+    }
+
+    private func preferredField(for mode: SpotlightHUDMode) -> Field {
+        switch mode {
+        case .link: return .linkTitle
+        case .focus: return .focusSubject
+        case .note, .task: return .primary
         }
     }
 
@@ -177,6 +267,26 @@ struct SpotlightHUDView: View {
                 )
         }
         .buttonStyle(.plain)
+    }
+
+    private func durationPill(_ preset: SpotlightFocusPreset) -> some View {
+        let selected = model.focusPreset == preset
+        return Button {
+            model.focusPreset = preset
+        } label: {
+            Text(preset.title)
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(selected ? onSurface : muted)
+                .monospacedDigit()
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(selected ? card : Color.clear)
+                .overlay(
+                    Capsule().stroke(selected ? outline : hairline, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(model.isSaving)
     }
 
     private func editor(placeholder: String, text: Binding<String>, field: Field) -> some View {
