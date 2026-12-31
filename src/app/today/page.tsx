@@ -11,6 +11,7 @@ import { HorizonsPanel } from '@/components/today/HorizonsPanel';
 import { ScratchpadPanel } from '@/components/today/ScratchpadPanel';
 import { TodayTasksPanel } from '@/components/today/TodayTasksPanel';
 import { VaultPanel } from '@/components/today/VaultPanel';
+import { computeExperimentReport } from '@/lib/analytics/insights';
 import {
   formatDateLong,
   formatMinutes,
@@ -19,7 +20,7 @@ import {
   getRecoveryColorClass,
   getTimeOfDayNow,
 } from '@/lib/format';
-import type { OSPayload, TimeOfDay } from '@/types/os';
+import type { Experiment, ExperimentReport, OSPayload, TimeOfDay } from '@/types/os';
 
 const GRID_CLASS = 'mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start';
 const CARD_CLASS = 'rounded-2xl bg-surface/85 border border-outline-subtle p-6 flex flex-col gap-3.5';
@@ -98,6 +99,95 @@ function TodaySkeleton() {
       </div>
       <span className="sr-only">Loading today’s workbench…</span>
     </div>
+  );
+}
+
+function experimentPillClass(active: boolean): string {
+  return `inline-flex min-h-9 items-center justify-center rounded-full border px-3 font-body text-[12px] transition-colors duration-100 ${FOCUS_CLASS} ${
+    active
+      ? 'border-outline bg-surface-container-high text-on-surface'
+      : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
+  }`;
+}
+
+function ActiveExperimentStrip({ data }: { data: OSPayload }) {
+  const { logExperimentDay } = useOS();
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const running = (data.experiments ?? [])
+    .filter((experiment) => experiment.status === 'active')
+    .map((experiment) => ({
+      experiment,
+      report: computeExperimentReport(experiment, data.experimentDays ?? [], data),
+    }))
+    .filter(
+      ({ experiment, report }) =>
+        experiment.start_date <= data.todayDate && data.todayDate <= report.interventionEnd,
+    );
+
+  if (running.length === 0) return null;
+
+  async function logDay(experiment: Experiment, adhered: boolean) {
+    setBusyId(experiment.id);
+    setError(null);
+    const result = await logExperimentDay(experiment.id, data.todayDate, adhered);
+    setBusyId(null);
+    if (!result.ok) setError(result.error || 'Could not log experiment day.');
+  }
+
+  return (
+    <section
+      aria-label="Active experiments"
+      className="mt-4 flex flex-col gap-2 rounded-2xl border border-outline-subtle bg-surface/85 px-4 py-2.5"
+    >
+      {running.map(({ experiment, report }: { experiment: Experiment; report: ExperimentReport }) => {
+        const todayLog = (data.experimentDays ?? []).find(
+          (day) => day.experiment_id === experiment.id && day.day_date === data.todayDate,
+        );
+        return (
+          <div
+            key={experiment.id}
+            className="flex flex-wrap items-center justify-between gap-2"
+          >
+            <p className="min-w-0 font-body text-[13px] text-on-surface-variant">
+              Experiment · {experiment.title} (Day {report.dayNumber}/{experiment.duration_days})
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                aria-pressed={todayLog?.adhered === true}
+                disabled={busyId === experiment.id}
+                className={experimentPillClass(todayLog?.adhered === true)}
+                onClick={() => void logDay(experiment, true)}
+              >
+                Adhered
+              </button>
+              <button
+                type="button"
+                aria-pressed={todayLog != null && todayLog.adhered === false}
+                disabled={busyId === experiment.id}
+                className={experimentPillClass(todayLog != null && todayLog.adhered === false)}
+                onClick={() => void logDay(experiment, false)}
+              >
+                Skipped
+              </button>
+              <Link
+                href="/charts?view=lab"
+                className={`inline-flex min-h-9 items-center font-body text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+              >
+                Lab →
+              </Link>
+            </div>
+          </div>
+        );
+      })}
+      {error ? (
+        <p role="alert" className="font-body text-[12px] text-on-surface-variant">
+          {error}
+        </p>
+      ) : null}
+    </section>
   );
 }
 
@@ -266,6 +356,7 @@ function TodayWorkbench({ data, view }: { data: OSPayload; view: TodayView }) {
   return (
     <>
       {header}
+      <ActiveExperimentStrip data={data} />
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
         <div className={VIEW_TOGGLE_WRAP} role="group" aria-label="Today view">
           <button

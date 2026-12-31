@@ -1,9 +1,11 @@
 'use client';
 
 import Link from 'next/link';
-import { useMemo, useState, type MouseEvent, type ReactNode } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useMemo, useState, type MouseEvent, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
+import { ExperimentsPanel } from '@/components/charts/ExperimentsPanel';
 import { useOS } from '@/components/OSProvider';
 import {
   computeHorizonExecution,
@@ -27,18 +29,24 @@ import type {
   BaselineMetric,
   CalibrationProgress,
   CircadianFocusWindow,
+  ConsistencyExecutionCoupling,
   ExecutionConsistency,
+  Exercise1RMTrajectory,
   ExerciseGhost,
   HabitRecoveryImpact,
   HydrationCorrelation,
   InsightReadiness,
+  LagDiscovery,
   OSPayload,
   OSRange,
   PersonalInsights,
   PersonalRecord,
   RecoveryZoneExecution,
   SleepStudyCorrelation,
+  StrainExecutionCoupling,
   StrainLoadSummary,
+  StrengthAnalytics,
+  SubjectMasteryRow,
   WhoopDailyMetric,
   WhoopWorkout,
   WorkoutSession,
@@ -73,6 +81,10 @@ const TEXT_LINK =
   'inline-flex items-center whitespace-nowrap rounded-lg font-body text-[13px] text-on-surface transition-opacity duration-100 hover:opacity-75';
 const TH = 'px-3 py-2.5 font-body text-[12px] font-medium text-on-surface-muted';
 const TD = 'px-3 py-2.5 font-mono text-[12px] tabular-nums';
+const FOCUS =
+  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
+const VIEW_TOGGLE_WRAP =
+  'inline-flex rounded-full border border-outline-subtle bg-surface-container-low p-0.5';
 
 const SLEEP_STAGES = {
   deep: { label: 'Deep', text: 'text-sleep-indigo', bg: 'bg-sleep-indigo' },
@@ -438,53 +450,113 @@ function windowLabel(days: CalendarDay[]): string {
 /* Page                                                                */
 /* ------------------------------------------------------------------ */
 
-export default function ChartsPage() {
+function ChartsFallback() {
+  return (
+    <div role="status" className="mt-6">
+      <span className="sr-only">Loading charts</span>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch" aria-hidden="true">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className={`${PANEL} h-[340px] animate-pulse`} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function viewToggleClass(active: boolean): string {
+  return `inline-flex min-h-11 items-center gap-1.5 rounded-full px-3.5 font-body text-[13px] transition-colors duration-100 ${FOCUS} ${
+    active ? 'bg-surface-container-high text-on-surface' : 'text-on-surface-muted hover:text-on-surface'
+  }`;
+}
+
+function ChartsRoute() {
   const { data, insights, loading, error, range, setRange, refresh } = useOS();
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const view = searchParams.get('view') === 'lab' ? 'lab' : 'overview';
   const early =
     data != null && data.allHistoryMetrics.filter(isSubstantiveWhoopDay).length < EARLY_HISTORY_DAYS;
+  const activeExperimentCount =
+    data?.experiments.filter((experiment) => experiment.status === 'active').length ?? 0;
+
+  function setView(next: 'overview' | 'lab') {
+    if (next === view) return;
+    router.replace(next === 'lab' ? '/charts?view=lab' : '/charts', { scroll: false });
+  }
 
   return (
-    <AppShell>
+    <>
       <header className="flex flex-wrap items-baseline justify-between gap-4 border-b border-outline-subtle pb-4">
         <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
           <h1 className="font-headline text-[28px] leading-[34px] text-on-surface">Charts</h1>
           <p className={`${METRIC_SM} text-on-surface-variant`} aria-live="polite">
-            {range}-Day Window
-            {insights
-              ? ` · ${insights.syncedDaysInRange} scored ${plural(insights.syncedDaysInRange, 'day', 'days')}`
-              : ''}
+            {view === 'lab'
+              ? 'N-of-1 Lab'
+              : `${range}-Day Window${
+                  insights
+                    ? ` · ${insights.syncedDaysInRange} scored ${plural(insights.syncedDaysInRange, 'day', 'days')}`
+                    : ''
+                }`}
           </p>
         </div>
 
-        <div
-          role="group"
-          aria-label="Analysis window"
-          className="inline-flex items-center gap-1 self-center rounded-full border border-outline bg-surface p-1"
-        >
-          {RANGES.map((r) => {
-            const active = r === range;
-            const dimmed = early && r !== 14;
-            return (
-              <button
-                key={r}
-                type="button"
-                aria-pressed={active}
-                title={dimmed ? EARLY_RANGE_HINT : undefined}
-                onClick={() => setRange(r)}
-                className={`rounded-full px-3 py-1 font-mono text-[12px] leading-4 tabular-nums transition-colors duration-100 ${
-                  active
-                    ? dimmed
-                      ? 'bg-surface-container-highest text-on-surface'
-                      : 'bg-primary text-on-primary'
-                    : dimmed
-                      ? 'text-on-surface-muted opacity-50 hover:opacity-90'
-                      : 'text-on-surface-muted hover:text-on-surface'
-                }`}
-              >
-                {r}D
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center gap-2 self-center">
+          <div role="group" aria-label="Charts view" className={VIEW_TOGGLE_WRAP}>
+            <button
+              type="button"
+              aria-pressed={view === 'overview'}
+              onClick={() => setView('overview')}
+              className={viewToggleClass(view === 'overview')}
+            >
+              Overview
+            </button>
+            <button
+              type="button"
+              aria-pressed={view === 'lab'}
+              onClick={() => setView('lab')}
+              className={viewToggleClass(view === 'lab')}
+            >
+              Lab
+              {activeExperimentCount > 0 ? (
+                <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-on-surface px-1 font-mono text-[10px] leading-4 text-surface tabular-nums">
+                  {activeExperimentCount}
+                </span>
+              ) : null}
+            </button>
+          </div>
+
+          {view === 'overview' ? (
+            <div
+              role="group"
+              aria-label="Analysis window"
+              className="inline-flex items-center gap-1 rounded-full border border-outline bg-surface p-1"
+            >
+              {RANGES.map((r) => {
+                const active = r === range;
+                const dimmed = early && r !== 14;
+                return (
+                  <button
+                    key={r}
+                    type="button"
+                    aria-pressed={active}
+                    title={dimmed ? EARLY_RANGE_HINT : undefined}
+                    onClick={() => setRange(r)}
+                    className={`min-h-11 rounded-full px-3 py-1 font-mono text-[12px] leading-4 tabular-nums transition-colors duration-100 ${FOCUS} ${
+                      active
+                        ? dimmed
+                          ? 'bg-surface-container-highest text-on-surface'
+                          : 'bg-primary text-on-primary'
+                        : dimmed
+                          ? 'text-on-surface-muted opacity-50 hover:opacity-90'
+                          : 'text-on-surface-muted hover:text-on-surface'
+                    }`}
+                  >
+                    {r}D
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
         </div>
       </header>
 
@@ -497,7 +569,7 @@ export default function ChartsPage() {
           <button
             type="button"
             onClick={() => void refresh()}
-            className="rounded-lg border border-outline px-3 py-1.5 text-[13px] text-on-surface transition-colors duration-100 hover:bg-surface-container-low"
+            className={`min-h-11 rounded-lg border border-outline px-3 py-1.5 text-[13px] text-on-surface transition-colors duration-100 hover:bg-surface-container-low ${FOCUS}`}
           >
             Retry
           </button>
@@ -505,17 +577,26 @@ export default function ChartsPage() {
       ) : null}
 
       {data && insights ? (
-        <ChartsContent data={data} insights={insights} range={range} />
-      ) : loading ? (
-        <div role="status" className="mt-6">
-          <span className="sr-only">Loading charts</span>
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch" aria-hidden="true">
-            {[0, 1, 2, 3].map((i) => (
-              <div key={i} className={`${PANEL} h-[340px] animate-pulse`} />
-            ))}
+        view === 'lab' ? (
+          <div className="mt-6">
+            <ExperimentsPanel />
           </div>
-        </div>
+        ) : (
+          <ChartsContent data={data} insights={insights} range={range} />
+        )
+      ) : loading ? (
+        <ChartsFallback />
       ) : null}
+    </>
+  );
+}
+
+export default function ChartsPage() {
+  return (
+    <AppShell>
+      <Suspense fallback={<ChartsFallback />}>
+        <ChartsRoute />
+      </Suspense>
     </AppShell>
   );
 }
@@ -727,6 +808,7 @@ function SelectedDayBar({
   const sleep = num(m?.sleep_duration_min);
   const strain = num(m?.strain);
   const steps = num(m?.step_count);
+  const napMin = num(m?.nap_total_min);
   const { byDay, goalBottles, bottleSizeMl } = data.hydration;
   const waterMl = byDay[selectedDate] ?? 0;
   const showWater = waterMl > 0 || selectedDate === data.todayDate;
@@ -781,6 +863,9 @@ function SelectedDayBar({
         {hrv != null ? <Readout label="HRV" value={fmt(hrv, 0, ' ms')} /> : null}
         {rhr != null ? <Readout label="RHR" value={fmt(rhr, 0, ' bpm')} tone="text-on-surface-variant" /> : null}
         {sleep != null ? <Readout label="Sleep" value={formatMinutes(sleep)} tone="text-sleep-indigo" /> : null}
+        {napMin != null && napMin > 0 ? (
+          <Readout label="Nap" value={`+${Math.round(napMin)}m`} tone="text-on-surface-variant" />
+        ) : null}
         {strain != null ? <Readout label="Strain" value={fmt(strain, 1)} tone="text-on-surface-variant" /> : null}
         {steps != null && steps > 0 ? (
           <Readout label="Steps" value={`${Math.round(steps).toLocaleString()} steps`} />
@@ -1935,6 +2020,19 @@ function PersonalIntelligence({ insights }: { insights: PersonalInsights }) {
         </div>
       ) : null}
 
+      <LagDiscoveryPanel lag={insights.lagDiscovery} />
+
+      <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-2">
+        <ConsistencyExecutionPanel coupling={insights.consistencyExecution} />
+        <StrainExecutionPanel coupling={insights.strainExecution} />
+      </div>
+
+      <StrengthAnalyticsPanel analytics={insights.strengthAnalytics} />
+
+      {insights.subjectMastery.length > 0 ? (
+        <SubjectMasteryPanel rows={insights.subjectMastery} />
+      ) : null}
+
       {nextUnlocks.length > 0 ? (
         <footer className={`${PANEL} flex flex-col gap-2 px-5 py-3 sm:px-6`}>
           <p className="font-body text-[12px] leading-4 text-on-surface-muted">What unlocks next</p>
@@ -2622,6 +2720,374 @@ function UnlockingPanel({ insights }: { insights: PersonalInsights }) {
         summary="Each comparison opens once both sides have enough paired days in this window."
       />
       {list}
+    </section>
+  );
+}
+
+function lagRecoveryCell(value: number | null, delta: number | null): ReactNode {
+  return (
+    <span className="inline-flex flex-col gap-0.5">
+      <span className={getRecoveryColorClass(value)}>{fmt(value, 0, '%')}</span>
+      {delta != null ? (
+        <span className="text-on-surface-muted">{signed(delta, 0, '%')} vs non</span>
+      ) : null}
+    </span>
+  );
+}
+
+function confounderCopy(row: LagDiscovery['rows'][number]): string {
+  const sleep =
+    row.confounders.avgSleepMin != null ? formatMinutes(row.confounders.avgSleepMin) : '—';
+  const strain = row.confounders.avgStrain != null ? fmt(row.confounders.avgStrain, 1) : '—';
+  const water =
+    row.confounders.avgHydrationMl != null
+      ? `${Math.round(row.confounders.avgHydrationMl)} ml`
+      : '—';
+  return `Avg sleep ${sleep} · strain ${strain} · water ${water}`;
+}
+
+function LagDiscoveryPanel({ lag }: { lag: LagDiscovery }) {
+  return (
+    <section aria-labelledby="intel-lag" className={INTEL_PANEL}>
+      <PanelHeader
+        id="intel-lag"
+        title="0 / 1 / 2-Day Lag & Confounders"
+        summary={lag.summary}
+        state={lag.state}
+      />
+      {lag.state === 'locked' ? (
+        <p className={`${METRIC_SM} text-on-surface-variant`}>
+          {lag.rows.length > 0
+            ? lag.rows
+                .map(
+                  (row) =>
+                    `${row.label}: n=${row.lag1Samples} lag-1 · n=${row.lag2Samples} lag-2 (need 5+ paired lag-1 and lag-2 recovery days)`,
+                )
+                .join(' · ')
+            : 'Need 5+ paired lag-1 and lag-2 recovery days after a repeated exposure.'}
+        </p>
+      ) : null}
+      {lag.rows.length > 0 ? (
+        <div
+          className="overflow-x-auto rounded-lg border border-outline-subtle"
+          role="region"
+          aria-labelledby="intel-lag-caption"
+          tabIndex={0}
+        >
+          <table className="w-full min-w-[760px] border-collapse text-left">
+            <caption id="intel-lag-caption" className="sr-only">
+              Recovery and focus after hydration, workout, and habit exposures at 0, 1, and 2 day lags
+            </caption>
+            <thead className="bg-surface">
+              <tr className="border-b border-outline-subtle">
+                {['Exposure', '+0d', '+1d', '+2d', '+1d Focus', 'n'].map((col) => (
+                  <th key={col} scope="col" className={`${TH} whitespace-nowrap`}>
+                    {col}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {lag.rows.map((row) => (
+                <tr key={row.id} className="border-b border-outline-subtle last:border-b-0">
+                  <th scope="row" className="px-3 py-3 text-left font-normal">
+                    <div className="flex flex-col gap-1">
+                      <span className="font-body text-[14px] text-on-surface">{row.label}</span>
+                      <span className="font-mono text-[11px] text-on-surface-muted tabular-nums">
+                        {confounderCopy(row)}
+                      </span>
+                    </div>
+                  </th>
+                  <td className={`${TD} ${getRecoveryColorClass(row.lag0Recovery)}`}>
+                    {fmt(row.lag0Recovery, 0, '%')}
+                  </td>
+                  <td className={TD}>{lagRecoveryCell(row.lag1Recovery, row.lag1DeltaVsNon)}</td>
+                  <td className={TD}>{lagRecoveryCell(row.lag2Recovery, row.lag2DeltaVsNon)}</td>
+                  <td className={`${TD} text-on-surface-variant`}>
+                    {row.lag1FocusMin != null ? formatMinutes(row.lag1FocusMin) : '—'}
+                  </td>
+                  <td className={`${TD} text-on-surface-muted`}>
+                    n={row.lag1Samples}/{row.lag2Samples}
+                    <span className="ml-1.5">exp {row.exposureDays}</span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="font-body text-[13px] leading-5 text-on-surface-muted">
+          Need 5+ paired lag-1 and lag-2 recovery days after a repeated exposure.
+        </p>
+      )}
+    </section>
+  );
+}
+
+function ConsistencyExecutionPanel({ coupling }: { coupling: ConsistencyExecutionCoupling }) {
+  return (
+    <section aria-labelledby="intel-consistency-exec" className={INTEL_PANEL}>
+      <PanelHeader
+        id="intel-consistency-exec"
+        title="Sleep Consistency × Execution"
+        summary={coupling.summary}
+        state={coupling.state}
+        meta={
+          <span className={`${METRIC_SM} text-on-surface-muted`}>
+            n={coupling.highConsistencyDays}/{coupling.lowConsistencyDays}
+          </span>
+        }
+      />
+      {coupling.state === 'locked' ? (
+        <p className={`${METRIC_SM} text-on-surface-variant`}>
+          Need 5+ high-consistency and 5+ lower-consistency nights (have n=
+          {coupling.highConsistencyDays}/{coupling.lowConsistencyDays}).
+        </p>
+      ) : (
+        <dl className="grid grid-cols-2 gap-3">
+          <div className={`${INNER} flex flex-col gap-1 px-3 py-3`}>
+            <dt className={LABEL}>Higher consistency</dt>
+            <dd className={`${METRIC_LG} text-on-surface`}>
+              {coupling.highAvgFocusMin != null ? formatMinutes(coupling.highAvgFocusMin) : '—'}
+            </dd>
+            <p className={`${METRIC_SM} text-on-surface-muted`}>
+              focus · MIT {coupling.highMitRate != null ? `${Math.round(coupling.highMitRate * 100)}%` : '—'} · n=
+              {coupling.highConsistencyDays}
+            </p>
+          </div>
+          <div className={`${INNER} flex flex-col gap-1 px-3 py-3`}>
+            <dt className={LABEL}>Lower consistency</dt>
+            <dd className={`${METRIC_LG} text-on-surface`}>
+              {coupling.lowAvgFocusMin != null ? formatMinutes(coupling.lowAvgFocusMin) : '—'}
+            </dd>
+            <p className={`${METRIC_SM} text-on-surface-muted`}>
+              focus · MIT {coupling.lowMitRate != null ? `${Math.round(coupling.lowMitRate * 100)}%` : '—'} · n=
+              {coupling.lowConsistencyDays}
+            </p>
+          </div>
+        </dl>
+      )}
+    </section>
+  );
+}
+
+function StrainExecutionPanel({ coupling }: { coupling: StrainExecutionCoupling }) {
+  return (
+    <section aria-labelledby="intel-strain-exec" className={INTEL_PANEL}>
+      <PanelHeader
+        id="intel-strain-exec"
+        title="Strain × Execution"
+        summary={coupling.summary}
+        state={coupling.state}
+        meta={
+          <span className={`${METRIC_SM} text-on-surface-muted`}>
+            n={coupling.highStrainDays}/{coupling.baselineStrainDays}
+          </span>
+        }
+      />
+      {coupling.state === 'locked' ? (
+        <p className={`${METRIC_SM} text-on-surface-variant`}>
+          Need 5+ high-strain and 5+ baseline-strain days (have n={coupling.highStrainDays}/
+          {coupling.baselineStrainDays}).
+        </p>
+      ) : (
+        <dl className="grid grid-cols-2 gap-3">
+          <div className={`${INNER} flex flex-col gap-1 px-3 py-3`}>
+            <dt className={LABEL}>High strain</dt>
+            <dd className={`${METRIC_LG} text-on-surface`}>
+              {coupling.highStrainAvgFocusMin != null
+                ? formatMinutes(coupling.highStrainAvgFocusMin)
+                : '—'}
+            </dd>
+            <p className={`${METRIC_SM} text-on-surface-muted`}>
+              focus · next rec{' '}
+              <span className={getRecoveryColorClass(coupling.highStrainNextRecovery)}>
+                {fmt(coupling.highStrainNextRecovery, 0, '%')}
+              </span>{' '}
+              · n={coupling.highStrainDays}
+            </p>
+          </div>
+          <div className={`${INNER} flex flex-col gap-1 px-3 py-3`}>
+            <dt className={LABEL}>Baseline strain</dt>
+            <dd className={`${METRIC_LG} text-on-surface`}>
+              {coupling.baselineStrainAvgFocusMin != null
+                ? formatMinutes(coupling.baselineStrainAvgFocusMin)
+                : '—'}
+            </dd>
+            <p className={`${METRIC_SM} text-on-surface-muted`}>
+              focus · next rec{' '}
+              <span className={getRecoveryColorClass(coupling.baselineStrainNextRecovery)}>
+                {fmt(coupling.baselineStrainNextRecovery, 0, '%')}
+              </span>{' '}
+              · n={coupling.baselineStrainDays}
+            </p>
+          </div>
+        </dl>
+      )}
+    </section>
+  );
+}
+
+function Est1rmSparkline({ points }: { points: Exercise1RMTrajectory['points'] }) {
+  const values = points.map((point) => point.est1rm);
+  if (values.length === 0) return null;
+  const width = 112;
+  const height = 28;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = max - min || 1;
+  const coords = values.map((value, index) => {
+    const x = values.length === 1 ? width / 2 : (index / (values.length - 1)) * width;
+    const y = height - ((value - min) / span) * (height - 6) - 3;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  return (
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      className="h-7 w-28 text-on-surface"
+      aria-hidden="true"
+    >
+      <polyline
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.5}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        points={coords.join(' ')}
+      />
+    </svg>
+  );
+}
+
+function formatEst1rmDelta(delta: number | null): string {
+  if (delta == null) return '—';
+  const rounded = Math.round(delta);
+  if (rounded === 0) return '0 lb';
+  return `${rounded > 0 ? '+' : '−'}${Math.abs(rounded)} lb`;
+}
+
+function StrengthAnalyticsPanel({ analytics }: { analytics: StrengthAnalytics }) {
+  const [expanded, setExpanded] = useState(false);
+  const visible = expanded ? analytics.trajectories : analytics.trajectories.slice(0, 6);
+  const bridge = analytics.strainBridge;
+
+  return (
+    <section aria-labelledby="intel-strength" className={INTEL_PANEL}>
+      <PanelHeader
+        id="intel-strength"
+        title="Estimated 1RM Trajectories"
+        summary="WHOOP strain paired with lifting volume, plus estimated 1RM from working sets."
+        state={bridge.state}
+      />
+
+      {analytics.trajectories.length === 0 ? (
+        <p className="font-body text-[13px] leading-5 text-on-surface-muted">
+          Log weighted working sets to estimate 1RM trajectories.
+        </p>
+      ) : (
+        <ul className="flex flex-col divide-y divide-outline-subtle">
+          {visible.map((trajectory) => (
+            <li
+              key={trajectory.exerciseSlug}
+              className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
+            >
+              <div className="min-w-0 flex flex-col gap-0.5">
+                <span className="truncate font-body text-[14px] text-on-surface" title={trajectory.exerciseName}>
+                  {trajectory.exerciseName}
+                </span>
+                <span className={`${METRIC_SM} text-on-surface-muted`}>
+                  Latest {formatWeight(Math.round(trajectory.latestEst1rm))} lb · Peak{' '}
+                  {formatWeight(Math.round(trajectory.bestEst1rm))} lb ·{' '}
+                  {formatEst1rmDelta(trajectory.deltaVsFirst)} vs first
+                </span>
+              </div>
+              <Est1rmSparkline points={trajectory.points} />
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {analytics.trajectories.length > 6 ? (
+        <button
+          type="button"
+          onClick={() => setExpanded((open) => !open)}
+          className={`inline-flex min-h-11 items-center self-start font-body text-[13px] text-on-surface-variant hover:text-on-surface ${FOCUS}`}
+        >
+          {expanded ? 'Show top 6' : `Show all ${analytics.trajectories.length}`}
+        </button>
+      ) : null}
+
+      <div className={`${INNER} flex flex-col gap-2 px-4 py-3`}>
+        <p className="font-body text-[13px] font-medium text-on-surface">WHOOP Strain ↔ Lifting Volume</p>
+        <p className={`${METRIC_SM} text-on-surface-variant`}>
+          Paired sessions {bridge.pairedSessions} · avg volume{' '}
+          {bridge.avgSessionVolumeLb != null
+            ? `${Math.round(bridge.avgSessionVolumeLb).toLocaleString()} lb`
+            : '—'}{' '}
+          · avg strain {fmt(bridge.avgWhoopStrain, 1)} · high vs low volume next-day recovery{' '}
+          <span className={getRecoveryColorClass(bridge.highVolNextRecovery)}>
+            {fmt(bridge.highVolNextRecovery, 0, '%')}
+          </span>
+          {' vs '}
+          <span className={getRecoveryColorClass(bridge.lowVolNextRecovery)}>
+            {fmt(bridge.lowVolNextRecovery, 0, '%')}
+          </span>
+        </p>
+        <p className="font-body text-[13px] leading-5 text-on-surface-muted">{bridge.summary}</p>
+      </div>
+    </section>
+  );
+}
+
+function SubjectMasteryPanel({ rows }: { rows: SubjectMasteryRow[] }) {
+  return (
+    <section aria-labelledby="intel-mastery" className={INTEL_PANEL}>
+      <PanelHeader
+        id="intel-mastery"
+        title="Subject Mastery Hours"
+        summary="Focus time by subject over the last 30 and 90 days."
+      />
+      <div
+        className="overflow-x-auto rounded-lg border border-outline-subtle"
+        role="region"
+        aria-labelledby="intel-mastery-caption"
+        tabIndex={0}
+      >
+        <table className="w-full min-w-[560px] border-collapse text-left">
+          <caption id="intel-mastery-caption" className="sr-only">
+            Subject mastery hours, focus rating, linked horizon, and last session
+          </caption>
+          <thead className="bg-surface">
+            <tr className="border-b border-outline-subtle">
+              {['Subject', '30D', '90D', 'Avg focus', 'Horizon', 'Last session'].map((col) => (
+                <th key={col} scope="col" className={`${TH} whitespace-nowrap`}>
+                  {col}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.subject} className="border-b border-outline-subtle last:border-b-0">
+                <th scope="row" className="px-3 py-3 text-left font-body text-[14px] font-normal text-on-surface">
+                  {row.subject}
+                </th>
+                <td className={`${TD} text-on-surface`}>{formatMinutes(row.minutes30d)}</td>
+                <td className={`${TD} text-on-surface-variant`}>{formatMinutes(row.minutes90d)}</td>
+                <td className={`${TD} text-on-surface-variant`}>{rating(row.avgFocus)}</td>
+                <td className="px-3 py-2.5">
+                  {row.linkedGoalTitle ? (
+                    <span className={CHIP}>{row.linkedGoalTitle}</span>
+                  ) : (
+                    <span className={`${METRIC_SM} text-on-surface-muted`}>—</span>
+                  )}
+                </td>
+                <td className={`${TD} text-on-surface-muted`}>{formatDateShort(row.lastDate)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }

@@ -36,6 +36,10 @@ import {
 import type {
   ActiveFocusSession,
   DailyEntry,
+  ExerciseUnit,
+  Experiment,
+  ExperimentDay,
+  ExperimentStatus,
   FocusKind,
   FocusMode,
   Goal,
@@ -46,6 +50,8 @@ import type {
   HabitLog,
   HabitTimeOfDay,
   HydrationLog,
+  LoadType,
+  MuscleGroup,
   OSPayload,
   OSRange,
   PersonalInsights,
@@ -62,6 +68,8 @@ import type {
   WeeklyReviewMetrics,
   WeeklyReviewRow,
   WhoopErrorCode,
+  WorkoutSession,
+  WorkoutSet,
 } from '@/types/os';
 
 export interface SyncResult {
@@ -201,6 +209,43 @@ export interface SaveWeeklyReviewInput {
   nextFocus: string | null;
 }
 
+export interface CreateExperimentInput {
+  title: string;
+  hypothesis?: string | null;
+  protocol?: string | null;
+  start_date: string;
+  duration_days?: number;
+  baseline_days?: number;
+  washout_days?: number;
+}
+
+export interface UpdateExperimentPatch {
+  title?: string;
+  hypothesis?: string | null;
+  protocol?: string | null;
+  status?: ExperimentStatus;
+  conclusion?: string | null;
+}
+
+export interface UpdateWorkoutSessionInput {
+  id: string;
+  title: string;
+  notes?: string | null;
+  sets: Array<{
+    exercise_slug: string;
+    exercise_name: string;
+    equipment: string;
+    muscle_group: MuscleGroup;
+    load_type: LoadType;
+    unit: ExerciseUnit;
+    set_number: number;
+    reps: number;
+    weight_lb: number;
+    rpe?: number | null;
+    is_warmup?: boolean;
+  }>;
+}
+
 interface OSContextValue {
   data: OSPayload | null;
   insights: PersonalInsights | null;
@@ -319,6 +364,23 @@ interface OSContextValue {
   saveWeeklyReview: (
     input: SaveWeeklyReviewInput,
   ) => Promise<{ ok: boolean; review?: WeeklyReview; error?: string }>;
+  createExperiment: (
+    input: CreateExperimentInput,
+  ) => Promise<{ ok: boolean; experiment?: Experiment; error?: string }>;
+  updateExperiment: (
+    id: string,
+    patch: UpdateExperimentPatch,
+  ) => Promise<{ ok: boolean; experiment?: Experiment; error?: string }>;
+  logExperimentDay: (
+    experimentId: string,
+    dayDate: string,
+    adhered: boolean,
+    notes?: string | null,
+  ) => Promise<{ ok: boolean; day?: ExperimentDay; error?: string }>;
+  deleteExperiment: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  updateWorkoutSession: (
+    input: UpdateWorkoutSessionInput,
+  ) => Promise<{ ok: boolean; session?: WorkoutSession & { sets: WorkoutSet[] }; error?: string }>;
   activeFocus: ActiveFocusSession | null;
   startFocus: (input: StartFocusInput) => void;
   pauseFocus: () => void;
@@ -633,6 +695,8 @@ export function OSProvider({ children }: { children: ReactNode }) {
   const goalQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const vaultQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const reviewsQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const experimentQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
+  const workoutQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const scratchpadQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const scratchpadSeqRef = useRef(0);
   const focusQueueRef = useRef<Promise<unknown>>(Promise.resolve());
@@ -806,6 +870,8 @@ export function OSProvider({ children }: { children: ReactNode }) {
         scratchpad: pendingScratchpad ?? serverData.scratchpad ?? null,
         vaultItems: mergedVault,
         weeklyReviews: serverData.weeklyReviews ?? [],
+        experiments: serverData.experiments ?? [],
+        experimentDays: serverData.experimentDays ?? [],
       },
       activeFocus,
     );
@@ -861,6 +927,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       tasks: data.tasks,
       habits: data.habits,
       habitLogs: data.habitLogs,
+      goals: data.goals,
     });
   }, [data, range]);
 
@@ -3104,6 +3171,239 @@ export function OSProvider({ children }: { children: ReactNode }) {
     [router],
   );
 
+  const createExperiment = useCallback(
+    async (input: CreateExperimentInput) => {
+      const title = input.title.trim();
+      if (!title) return { ok: false, error: 'Enter an experiment title.' };
+
+      return enqueueKeyed(experimentQueuesRef.current, 'experiments', async () => {
+        try {
+          const res = await fetch('/api/experiments', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...input, title }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as {
+            experiment?: Experiment;
+            error?: string;
+          };
+          if (!res.ok || !json.experiment) {
+            return { ok: false, error: json.error || 'Could not create experiment.' };
+          }
+          const saved = json.experiment;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  experiments: [
+                    saved,
+                    ...(prev.experiments ?? []).filter((experiment) => experiment.id !== saved.id),
+                  ].sort((a, b) => (a.start_date < b.start_date ? 1 : -1)),
+                }
+              : prev,
+          );
+          lastMutationAtRef.current = Date.now();
+          return { ok: true, experiment: saved };
+        } catch {
+          return { ok: false, error: 'Network error creating experiment.' };
+        }
+      });
+    },
+    [router],
+  );
+
+  const updateExperiment = useCallback(
+    async (id: string, patch: UpdateExperimentPatch) => {
+      return enqueueKeyed(experimentQueuesRef.current, `experiment:${id}`, async () => {
+        try {
+          const res = await fetch('/api/experiments', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'update', id, ...patch }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as {
+            experiment?: Experiment;
+            error?: string;
+          };
+          if (!res.ok || !json.experiment) {
+            return { ok: false, error: json.error || 'Could not update experiment.' };
+          }
+          const saved = json.experiment;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  experiments: (prev.experiments ?? []).map((experiment) =>
+                    experiment.id === saved.id ? saved : experiment,
+                  ),
+                }
+              : prev,
+          );
+          lastMutationAtRef.current = Date.now();
+          return { ok: true, experiment: saved };
+        } catch {
+          return { ok: false, error: 'Network error updating experiment.' };
+        }
+      });
+    },
+    [router],
+  );
+
+  const logExperimentDay = useCallback(
+    async (experimentId: string, dayDate: string, adhered: boolean, notes?: string | null) => {
+      return enqueueKeyed(experimentQueuesRef.current, `experiment:${experimentId}`, async () => {
+        try {
+          const res = await fetch('/api/experiments', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'log_day',
+              experiment_id: experimentId,
+              day_date: dayDate,
+              adhered,
+              notes: notes ?? null,
+            }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as {
+            day?: ExperimentDay;
+            error?: string;
+          };
+          if (!res.ok || !json.day) {
+            return { ok: false, error: json.error || 'Could not log experiment day.' };
+          }
+          const saved = json.day;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  experimentDays: [
+                    saved,
+                    ...(prev.experimentDays ?? []).filter(
+                      (day) =>
+                        day.id !== saved.id &&
+                        !(
+                          day.experiment_id === saved.experiment_id && day.day_date === saved.day_date
+                        ),
+                    ),
+                  ].sort((a, b) => (a.day_date < b.day_date ? 1 : -1)),
+                }
+              : prev,
+          );
+          lastMutationAtRef.current = Date.now();
+          return { ok: true, day: saved };
+        } catch {
+          return { ok: false, error: 'Network error logging experiment day.' };
+        }
+      });
+    },
+    [router],
+  );
+
+  const deleteExperiment = useCallback(
+    async (id: string) => {
+      return enqueueKeyed(experimentQueuesRef.current, `experiment:${id}`, async () => {
+        try {
+          const res = await fetch(`/api/experiments?id=${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            return { ok: false, error: 'Session expired.' };
+          }
+          if (!res.ok) {
+            const json = (await res.json().catch(() => ({}))) as { error?: string };
+            return { ok: false, error: json.error || 'Could not delete experiment.' };
+          }
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  experiments: (prev.experiments ?? []).filter((experiment) => experiment.id !== id),
+                  experimentDays: (prev.experimentDays ?? []).filter(
+                    (day) => day.experiment_id !== id,
+                  ),
+                }
+              : prev,
+          );
+          lastMutationAtRef.current = Date.now();
+          return { ok: true };
+        } catch {
+          return { ok: false, error: 'Network error deleting experiment.' };
+        }
+      });
+    },
+    [router],
+  );
+
+  const updateWorkoutSession = useCallback(
+    async (input: UpdateWorkoutSessionInput) => {
+      const title = input.title.trim();
+      if (!title) return { ok: false, error: 'Enter a session title.' };
+      if (input.sets.length === 0) {
+        return { ok: false, error: 'Keep at least one set before saving.' };
+      }
+
+      const run = async () => {
+        try {
+          const res = await fetch('/api/workouts', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              id: input.id,
+              title,
+              ...(input.notes !== undefined ? { notes: input.notes } : {}),
+              sets: input.sets,
+            }),
+          });
+          if (res.status === 401) {
+            router.push('/login');
+            return { ok: false, error: 'Session expired.' };
+          }
+          const json = (await res.json().catch(() => ({}))) as {
+            session?: WorkoutSession & { sets: WorkoutSet[] };
+            error?: string;
+          };
+          if (!res.ok || !json.session) {
+            return { ok: false, error: json.error || 'Could not update workout session.' };
+          }
+          const saved = json.session;
+          setServerData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  workoutSessions: prev.workoutSessions.map((session) =>
+                    session.id === saved.id ? saved : session,
+                  ),
+                }
+              : prev,
+          );
+          lastMutationAtRef.current = Date.now();
+          await fetchOSRef.current(true);
+          return { ok: true, session: saved };
+        } catch {
+          return { ok: false, error: 'Network error updating workout session.' };
+        }
+      };
+
+      const next = workoutQueueRef.current.then(run, run);
+      workoutQueueRef.current = next;
+      return next;
+    },
+    [router],
+  );
+
   const startFocus = useCallback(
     (input: StartFocusInput) => {
       const subject = input.subject.trim().slice(0, 80);
@@ -3272,6 +3572,11 @@ export function OSProvider({ children }: { children: ReactNode }) {
       setVaultItemStatus,
       deleteVaultItem,
       saveWeeklyReview,
+      createExperiment,
+      updateExperiment,
+      logExperimentDay,
+      deleteExperiment,
+      updateWorkoutSession,
       activeFocus,
       startFocus,
       pauseFocus,
@@ -3327,6 +3632,11 @@ export function OSProvider({ children }: { children: ReactNode }) {
       setVaultItemStatus,
       deleteVaultItem,
       saveWeeklyReview,
+      createExperiment,
+      updateExperiment,
+      logExperimentDay,
+      deleteExperiment,
+      updateWorkoutSession,
       activeFocus,
       startFocus,
       pauseFocus,

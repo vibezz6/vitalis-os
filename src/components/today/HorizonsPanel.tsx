@@ -51,6 +51,28 @@ function compoundingCopy(exec: HorizonExecutionSummary | undefined): string {
   return parts.length > 0 ? parts.join(' · ') : 'No linked focus or tasks yet';
 }
 
+function isImeSafeEnter(event: KeyboardEvent<HTMLInputElement>): boolean {
+  return event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229;
+}
+
+type HorizonsView = 'list' | 'quarter';
+
+const QUARTER_DOMAINS: ReadonlyArray<{ match: readonly string[]; label: string }> = [
+  { match: ['health'], label: 'Health' },
+  { match: ['learning'], label: 'Study' },
+  { match: ['work'], label: 'Career' },
+  { match: ['finance'], label: 'Finance' },
+  { match: ['craft'], label: 'Craft' },
+  { match: ['personal'], label: 'Life' },
+];
+
+function quarterExecutionCopy(exec: HorizonExecutionSummary | undefined): string {
+  const focus = exec?.focusMinutes ?? 0;
+  const done = exec?.tasksDone ?? 0;
+  const open = exec?.tasksOpen ?? 0;
+  return `${formatMinutes(focus)} focus · ${done} done · ${open} open`;
+}
+
 function CheckMark({ checked }: { checked: boolean }) {
   return (
     <span
@@ -117,7 +139,7 @@ function GoalForm({
   }
 
   function onEnter(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+    if (isImeSafeEnter(event)) {
       event.preventDefault();
       void submit();
     }
@@ -205,6 +227,7 @@ export function HorizonsPanel() {
   } = useOS();
 
   const [addOpen, setAddOpen] = useState(false);
+  const [view, setView] = useState<HorizonsView>('list');
   const [showInactive, setShowInactive] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [milestoneDrafts, setMilestoneDrafts] = useState<Record<string, string>>({});
@@ -320,7 +343,7 @@ export function HorizonsPanel() {
   }
 
   function onGoalEditKey(event: KeyboardEvent<HTMLInputElement>, goal: Goal) {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+    if (isImeSafeEnter(event)) {
       event.preventDefault();
       void saveGoalEdit(goal);
     }
@@ -346,7 +369,7 @@ export function HorizonsPanel() {
   }
 
   function onMilestoneEditKey(event: KeyboardEvent<HTMLInputElement>, milestone: GoalMilestone) {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+    if (isImeSafeEnter(event)) {
       event.preventDefault();
       void saveMilestoneEdit(milestone);
     }
@@ -369,34 +392,82 @@ export function HorizonsPanel() {
   }
 
   function onMilestoneEnter(event: KeyboardEvent<HTMLInputElement>, goalId: string) {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+    if (isImeSafeEnter(event)) {
       event.preventDefault();
       void addMilestone(goalId);
     }
   }
 
   const visibleGoals = showInactive ? [...activeGoals, ...inactiveGoals] : activeGoals;
+  const quarterGroups = QUARTER_DOMAINS.map((domain) => ({
+    label: domain.label,
+    goals: activeGoals.filter((goal) => domain.match.includes(goal.domain)),
+  })).filter((group) => group.goals.length > 0);
+  const quarterFocusMinutes = activeGoals.reduce(
+    (acc, goal) => acc + (execution[goal.id]?.focusMinutes ?? 0),
+    0,
+  );
+  const nextMilestoneDate = payload.goalMilestones
+    .filter((milestone) => {
+      if (milestone.done || !milestone.target_date) return false;
+      return activeGoals.some((goal) => goal.id === milestone.goal_id);
+    })
+    .map((milestone) => milestone.target_date)
+    .filter((date): date is string => date != null && date >= payload.todayDate)
+    .sort()[0];
 
   return (
     <section className="rounded-2xl border border-outline-subtle bg-surface/85 p-4 sm:p-5">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-baseline gap-2">
           <h2 className="font-headline text-[20px] leading-6 text-on-surface">Horizons</h2>
           <span className="font-mono text-[12px] tabular-nums text-on-surface-muted">
             {activeGoals.length}
           </span>
         </div>
-        <button
-          type="button"
-          className={QUIET_PILL_CLASS}
-          aria-expanded={addOpen}
-          onClick={() => setAddOpen((open) => !open)}
-        >
-          + Add
-        </button>
+        <div className="flex items-center gap-2">
+          <div
+            className="inline-flex rounded-full border border-outline-subtle bg-surface-container-low p-0.5"
+            role="group"
+            aria-label="Horizons view"
+          >
+            <button
+              type="button"
+              aria-pressed={view === 'list'}
+              className={`inline-flex min-h-11 items-center rounded-full px-3 font-body text-[13px] transition-colors duration-100 ${FOCUS_CLASS} ${
+                view === 'list'
+                  ? 'bg-surface-container-high text-on-surface'
+                  : 'text-on-surface-muted hover:text-on-surface'
+              }`}
+              onClick={() => setView('list')}
+            >
+              List
+            </button>
+            <button
+              type="button"
+              aria-pressed={view === 'quarter'}
+              className={`inline-flex min-h-11 items-center rounded-full px-3 font-body text-[13px] transition-colors duration-100 ${FOCUS_CLASS} ${
+                view === 'quarter'
+                  ? 'bg-surface-container-high text-on-surface'
+                  : 'text-on-surface-muted hover:text-on-surface'
+              }`}
+              onClick={() => setView('quarter')}
+            >
+              Quarter
+            </button>
+          </div>
+          <button
+            type="button"
+            className={QUIET_PILL_CLASS}
+            aria-expanded={addOpen}
+            onClick={() => setAddOpen((open) => !open)}
+          >
+            + Add
+          </button>
+        </div>
       </div>
 
-      {inactiveGoals.length > 0 ? (
+      {view === 'list' && inactiveGoals.length > 0 ? (
         <button
           type="button"
           className={`mt-2 inline-flex min-h-11 items-center font-body text-[13px] text-on-surface-muted hover:text-on-surface ${FOCUS_CLASS}`}
@@ -427,7 +498,69 @@ export function HorizonsPanel() {
         </div>
       ) : null}
 
-      {visibleGoals.length > 0 ? (
+      {view === 'quarter' && activeGoals.length > 0 ? (
+        <div className="mt-4 flex flex-col gap-4">
+          {quarterGroups.map((group) => (
+            <section key={group.label} className="flex flex-col gap-2">
+              <h3 className="font-body text-[12px] text-on-surface-muted">{group.label}</h3>
+              <ul className="flex flex-col gap-2">
+                {group.goals.map((goal) => {
+                  const milestones = payload.goalMilestones.filter(
+                    (milestone) => milestone.goal_id === goal.id,
+                  );
+                  const doneCount = milestones.filter((milestone) => milestone.done).length;
+                  const hasTarget = goal.target_value != null && goal.target_value > 0;
+                  const progress = hasTarget
+                    ? clampPercent((Number(goal.current_value) / Number(goal.target_value)) * 100)
+                    : 0;
+                  const exec = execution[goal.id];
+                  return (
+                    <li
+                      key={goal.id}
+                      className="rounded-xl border border-outline-subtle bg-surface-container-low px-3 py-2.5"
+                    >
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <p className="min-w-0 font-body text-[14px] text-on-surface">{goal.title}</p>
+                        <p className="font-mono text-[11px] tabular-nums text-on-surface-muted">
+                          {goal.target_date ? formatDateShort(goal.target_date) : 'No target date'}
+                        </p>
+                      </div>
+                      <p className="mt-1 font-mono text-[11px] tabular-nums text-on-surface-muted">
+                        {doneCount}/{milestones.length} milestones
+                      </p>
+                      {hasTarget ? (
+                        <div
+                          role="progressbar"
+                          aria-label={`${goal.title} progress`}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={Math.round(progress)}
+                          className="mt-2 h-1 w-full overflow-hidden rounded-full bg-surface-container-high"
+                        >
+                          <div
+                            className="h-full rounded-full bg-on-surface"
+                            style={{ width: `${progress}%` }}
+                          />
+                        </div>
+                      ) : null}
+                      <p className="mt-1.5 font-body text-[12px] text-on-surface-muted">
+                        {quarterExecutionCopy(exec)}
+                      </p>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ))}
+          <p className="border-t border-outline-subtle pt-3 font-body text-[12px] text-on-surface-muted">
+            {activeGoals.length} active {activeGoals.length === 1 ? 'Horizon' : 'Horizons'} ·{' '}
+            {formatMinutes(quarterFocusMinutes)} linked focus · Next milestone{' '}
+            {nextMilestoneDate ? formatDateShort(nextMilestoneDate) : 'none'}
+          </p>
+        </div>
+      ) : null}
+
+      {view === 'list' && visibleGoals.length > 0 ? (
         <ul className="mt-4 flex flex-col gap-3">
           {visibleGoals.map((goal) => {
             const milestones = payload.goalMilestones.filter(

@@ -40,11 +40,13 @@ import {
 import type {
   CustomExerciseRow,
   EquipmentType,
+  Exercise1RMTrajectory,
   ExerciseGhost,
   ExerciseUnit,
   LoadType,
   MuscleGroup,
   OSPayload,
+  PersonalInsights,
   PersonalRecord,
   TemplateExerciseItem,
   TimeOfDay,
@@ -65,6 +67,7 @@ interface DraftSet {
   done: boolean;
   hintWeight: string;
   hintReps: string;
+  isWarmup?: boolean;
 }
 
 interface DraftExercise {
@@ -124,6 +127,22 @@ interface SetPayload {
   reps: number;
   weight_lb: number;
   rpe?: number | null;
+  is_warmup?: boolean;
+}
+
+interface EditSetDraft {
+  key: string;
+  exercise_slug: string;
+  exercise_name: string;
+  equipment: string;
+  muscle_group: MuscleGroup;
+  load_type: LoadType;
+  unit: ExerciseUnit;
+  set_number: number;
+  reps: string;
+  weight_lb: string;
+  rpe: number | null;
+  isWarmup: boolean;
 }
 
 interface SetHints {
@@ -135,7 +154,8 @@ interface SetHints {
 type PendingAction =
   | { kind: 'discard' }
   | { kind: 'switch' }
-  | { kind: 'repeat'; session: SessionWithSets };
+  | { kind: 'repeat'; session: SessionWithSets }
+  | { kind: 'whoop'; workout: WhoopWorkout };
 
 const STRAIN_CIRCUMFERENCE = 144.51;
 const FEED_PAGE_SIZE = 12;
@@ -171,17 +191,20 @@ const DEFAULT_REST_TARGET_SEC = 90;
 const EQUIPMENT_OPTIONS = Object.keys(EQUIPMENT_LABELS) as EquipmentType[];
 const MUSCLE_OPTIONS = Object.keys(MUSCLE_LABELS) as MuscleGroup[];
 
+const FOCUS_CLASS =
+  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
 const inputClass =
-  'min-h-11 w-full rounded-lg border border-outline-subtle bg-surface-container-low px-3 py-2 font-body text-[16px] sm:text-[14px] text-on-surface placeholder:text-on-surface-muted focus:border-outline';
+  `min-h-11 w-full rounded-lg border border-outline-subtle bg-surface-container-low px-3 py-2 font-body text-[16px] sm:text-[14px] text-on-surface placeholder:text-on-surface-muted focus:border-outline ${FOCUS_CLASS}`;
 const labelClass = 'font-body text-xs text-on-surface-muted';
 const quietButtonClass =
-  'inline-flex min-h-9 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3.5 py-1.5 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-50';
+  `inline-flex min-h-11 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3.5 py-1.5 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-50 ${FOCUS_CLASS}`;
 const textButtonClass =
-  'inline-flex min-h-9 items-center justify-center rounded-full px-2.5 font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:opacity-50';
+  `inline-flex min-h-11 items-center justify-center rounded-full px-2.5 font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:opacity-50 ${FOCUS_CLASS}`;
 const primaryButtonClass =
-  'inline-flex min-h-11 items-center justify-center rounded-full bg-primary px-5 py-2 font-body text-sm font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:opacity-50';
+  `inline-flex min-h-11 items-center justify-center rounded-full bg-primary px-5 py-2 font-body text-sm font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:opacity-50 ${FOCUS_CLASS}`;
 const setInputClass =
-  'h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-lowest px-2 text-center font-mono text-[16px] sm:text-[14px] tabular-nums text-on-surface placeholder:text-on-surface-muted/70 focus:border-outline';
+  `h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-lowest px-2 text-center font-mono text-[16px] sm:text-[14px] tabular-nums text-on-surface placeholder:text-on-surface-muted/70 focus:border-outline ${FOCUS_CLASS}`;
+const STRENGTH_SPORT_RE = /weight|strength|functional|crossfit|powerlift|bodybuild|calisthenic/i;
 
 function createId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -377,8 +400,35 @@ function repRangeLabel(range: string, unit: ExerciseUnit): string {
   return clean;
 }
 
-function blankSet(hintWeight = '', hintReps = ''): DraftSet {
-  return { key: createId(), weight: '', reps: '', done: false, hintWeight, hintReps };
+function blankSet(hintWeight = '', hintReps = '', isWarmup = false): DraftSet {
+  return { key: createId(), weight: '', reps: '', done: false, hintWeight, hintReps, isWarmup };
+}
+
+function isWarmupSet(set: { isWarmup?: boolean; is_warmup?: boolean }): boolean {
+  return set.isWarmup === true || set.is_warmup === true;
+}
+
+function isStrengthSport(sportName: string | null | undefined): boolean {
+  return Boolean(sportName && STRENGTH_SPORT_RE.test(sportName));
+}
+
+function findTrajectory(
+  insights: PersonalInsights | null | undefined,
+  slug: string,
+): Exercise1RMTrajectory | undefined {
+  const traj = insights?.strengthAnalytics.trajectories.find((item) => item.exerciseSlug === slug);
+  return traj && traj.points.length >= 2 ? traj : undefined;
+}
+
+function formatEst1rmCaption(traj: Exercise1RMTrajectory): string {
+  const latest = formatWeight(traj.latestEst1rm);
+  if (!traj.deltaVsFirst) return `Est 1RM ${latest} lb`;
+  const sign = traj.deltaVsFirst > 0 ? '+' : '−';
+  return `Est 1RM ${latest} lb (${sign}${formatWeight(Math.abs(traj.deltaVsFirst))} lb)`;
+}
+
+function warmupBadgeClass(): string {
+  return 'rounded-full border border-outline-subtle px-1.5 py-0.5 font-body text-[10px] text-on-surface-muted';
 }
 
 function buildExercise(
@@ -458,13 +508,15 @@ function sessionVolume(session: SessionWithSets): number {
   return Math.round(
     session.sets.reduce(
       (acc, set) =>
-        acc +
-        computeSetVolumeLb({
-          reps: set.reps,
-          weightLb: toNumber(set.weight_lb) ?? 0,
-          loadType: storedLoadType(set),
-          unit: safeUnit(set.unit),
-        }),
+        set.is_warmup === true
+          ? acc
+          : acc +
+            computeSetVolumeLb({
+              reps: set.reps,
+              weightLb: toNumber(set.weight_lb) ?? 0,
+              loadType: storedLoadType(set),
+              unit: safeUnit(set.unit),
+            }),
       0,
     ),
   );
@@ -605,6 +657,7 @@ function readDraft(userId: string, sessions: SessionWithSets[]): WorkoutDraft | 
             done: set.done === true,
             hintWeight: typeof set.hintWeight === 'string' ? set.hintWeight : '',
             hintReps: typeof set.hintReps === 'string' ? set.hintReps : '',
+            isWarmup: set.isWarmup === true,
           })),
       }));
     return {
@@ -701,10 +754,12 @@ export default function WorkoutPage() {
 }
 
 function WorkoutWorkspace({ data }: { data: OSPayload }) {
+  const { insights } = useOS();
   const userId = data.user.id;
   const recovery = toNumber(data.currentVitals.primary?.recovery_score);
   const noWhoopWorkouts = data.whoopWorkouts.length === 0;
   const logRef = useRef<HTMLDivElement>(null);
+  const deloadSignal = insights?.strengthAnalytics.deloadSignal;
 
   const catalog = useMemo(() => mergeExerciseCatalog(data.customExercises), [data.customExercises]);
   const pairings = useMemo(
@@ -725,12 +780,19 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
     setDraftState(resolved);
   }
 
-  function startSession(title: string, focus: string | null, exercises: DraftExercise[]) {
+  function startSession(
+    title: string,
+    focus: string | null,
+    exercises: DraftExercise[],
+    startedAt?: string,
+  ) {
     setSummary(null);
     setPending(null);
+    const started =
+      startedAt && Number.isFinite(Date.parse(startedAt)) ? startedAt : new Date().toISOString();
     updateDraft({
       sessionId: createId(),
-      startedAt: new Date().toISOString(),
+      startedAt: started,
       title,
       focus,
       recoveryAtStart: recovery,
@@ -783,7 +845,11 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
         addWeight: baseLoad === 'bodyweight' && usedWeight,
         sets: group.sets.slice(0, MAX_SETS_PER_EXERCISE).map((set) => {
           const weight = toNumber(set.weight_lb) ?? 0;
-          return blankSet(weight > 0 ? formatWeight(weight) : '', String(set.reps));
+          return blankSet(
+            weight > 0 ? formatWeight(weight) : '',
+            String(set.reps),
+            set.is_warmup === true,
+          );
         }),
       };
     });
@@ -798,6 +864,20 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
       return;
     }
     repeatSession(session);
+  }
+
+  function startFromWhoop(workout: WhoopWorkout) {
+    startSession(workout.sport_name || 'Strength Session', null, [], workout.start_time);
+    logRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function requestLogWhoop(workout: WhoopWorkout) {
+    if (draft && hasProgress(draft)) {
+      setPending({ kind: 'whoop', workout });
+      logRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    startFromWhoop(workout);
   }
 
   return (
@@ -827,11 +907,21 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
         ) : null}
       </header>
 
+      {!draft && deloadSignal?.active ? (
+        <p className="mt-3 font-body text-[13px] text-on-surface-variant">
+          Deload signal · {deloadSignal.reason}
+        </p>
+      ) : null}
+
       <ReadinessStrip data={data} />
 
       <div className="mt-6 grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
         <div className={`min-w-0 ${noWhoopWorkouts ? 'order-2 lg:order-1' : ''}`}>
-          <WhoopFeed data={data} whoopToSession={pairings.whoopToSession} />
+          <WhoopFeed
+            data={data}
+            whoopToSession={pairings.whoopToSession}
+            onLogStrength={requestLogWhoop}
+          />
         </div>
         <div
           ref={logRef}
@@ -849,6 +939,7 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
             onStartTemplate={startFromTemplate}
             onStartBlank={startBlank}
             onRepeat={repeatSession}
+            onStartWhoop={startFromWhoop}
             onFinished={(next) => {
               updateDraft(null);
               setPending(null);
@@ -856,7 +947,12 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
             }}
             onDismissSummary={() => setSummary(null)}
           />
-          <RecentSessions data={data} sessionToWhoop={pairings.sessionToWhoop} onRepeat={requestRepeat} />
+          <RecentSessions
+            data={data}
+            insights={insights}
+            sessionToWhoop={pairings.sessionToWhoop}
+            onRepeat={requestRepeat}
+          />
         </div>
       </div>
     </>
@@ -927,9 +1023,11 @@ function ReadinessStrip({ data }: { data: OSPayload }) {
 function WhoopFeed({
   data,
   whoopToSession,
+  onLogStrength,
 }: {
   data: OSPayload;
   whoopToSession: Map<string, SessionWithSets>;
+  onLogStrength: (workout: WhoopWorkout) => void;
 }) {
   const { syncWhoop, syncing } = useOS();
   const [filter, setFilter] = useState<FeedFilter>('all');
@@ -982,7 +1080,7 @@ function WhoopFeed({
                   setFilter(option.value);
                   setVisibleCount(FEED_PAGE_SIZE);
                 }}
-                className={`min-h-8 rounded-full border px-3 py-1 font-body text-xs transition-colors duration-100 ${
+                className={`min-h-11 rounded-full border px-3 py-1 font-body text-xs transition-colors duration-100 ${FOCUS_CLASS} ${
                   active
                     ? 'border-outline bg-surface-container-high text-on-surface'
                     : 'border-outline-subtle bg-surface text-on-surface-muted hover:text-on-surface'
@@ -1031,6 +1129,7 @@ function WhoopFeed({
               todayDate={data.todayDate}
               timeZone={data.timezone}
               pairedSession={whoopToSession.get(w.id)}
+              onLogStrength={onLogStrength}
             />
           ))}
           {workouts.length > visible.length ? (
@@ -1058,11 +1157,13 @@ function WhoopWorkoutCard({
   todayDate,
   timeZone,
   pairedSession,
+  onLogStrength,
 }: {
   workout: WhoopWorkout;
   todayDate: string;
   timeZone: string;
   pairedSession?: SessionWithSets;
+  onLogStrength: (workout: WhoopWorkout) => void;
 }) {
   const strain = toNumber(w.strain);
   const progress = strain == null ? 0 : Math.min(1, Math.max(0, strain / 21));
@@ -1212,6 +1313,16 @@ function WhoopWorkoutCard({
       ) : (
         <p className="font-mono text-[11px] text-on-surface-muted">No heart-rate zone data recorded.</p>
       )}
+
+      {!pairedSession && isStrengthSport(w.sport_name) ? (
+        <button
+          type="button"
+          className={`${quietButtonClass} self-start`}
+          onClick={() => onLogStrength(w)}
+        >
+          Log this session
+        </button>
+      ) : null}
     </article>
   );
 }
@@ -1242,7 +1353,7 @@ function TemplateGrid({
                   <button
                     type="button"
                     onClick={() => onPick(template)}
-                    className="flex h-full w-full flex-col gap-1 rounded-xl border border-outline-subtle bg-surface-container-low p-4 text-left transition-colors duration-100 hover:border-outline hover:bg-surface-container"
+                    className={`flex h-full min-h-11 w-full flex-col gap-1 rounded-xl border border-outline-subtle bg-surface-container-low p-4 text-left transition-colors duration-100 hover:border-outline hover:bg-surface-container ${FOCUS_CLASS}`}
                   >
                     <span className="font-body text-sm font-medium text-on-surface">{template.name}</span>
                     <span className="font-body text-xs text-on-surface-variant">
@@ -1362,6 +1473,7 @@ function TrainingLog({
   onStartTemplate,
   onStartBlank,
   onRepeat,
+  onStartWhoop,
   onFinished,
   onDismissSummary,
 }: {
@@ -1377,10 +1489,11 @@ function TrainingLog({
   onStartTemplate: (template: WorkoutTemplate) => void;
   onStartBlank: () => void;
   onRepeat: (session: SessionWithSets) => void;
+  onStartWhoop: (workout: WhoopWorkout) => void;
   onFinished: (summary: SessionSummary) => void;
   onDismissSummary: () => void;
 }) {
-  const { refresh } = useOS();
+  const { refresh, insights } = useOS();
   const uid = useId();
 
   const prBySlug = useMemo(
@@ -1519,6 +1632,9 @@ function TrainingLog({
     } else if (pending.kind === 'switch') {
       setPending(null);
       setSwitching(true);
+    } else if (pending.kind === 'whoop') {
+      resetTransient();
+      onStartWhoop(pending.workout);
     } else {
       resetTransient();
       onRepeat(pending.session);
@@ -1585,6 +1701,7 @@ function TrainingLog({
           set_number: setNumber,
           reps: Number(resolved.reps),
           weight_lb: loadType === 'bodyweight' ? 0 : (toNumber(resolved.weight) ?? 0),
+          is_warmup: Boolean(ex.sets[i].isWarmup),
           ...(sessionRpe != null ? { rpe: sessionRpe } : {}),
         });
       }
@@ -1633,13 +1750,15 @@ function TrainingLog({
         : Math.round(
             sets.reduce(
               (acc, s) =>
-                acc +
-                computeSetVolumeLb({
-                  reps: s.reps,
-                  weightLb: s.weight_lb,
-                  loadType: s.load_type,
-                  unit: s.unit,
-                }),
+                s.is_warmup
+                  ? acc
+                  : acc +
+                    computeSetVolumeLb({
+                      reps: s.reps,
+                      weightLb: s.weight_lb,
+                      loadType: s.load_type,
+                      unit: s.unit,
+                    }),
               0,
             ),
           );
@@ -1789,7 +1908,12 @@ function TrainingLog({
   const uncheckedSets = allSets.length - doneSets;
   const weightedVolumeLb = Math.round(
     draft.exercises.reduce(
-      (acc, ex) => acc + ex.sets.reduce((sum, set) => sum + (set.done ? setVolume(ex, set) : 0), 0),
+      (acc, ex) =>
+        acc +
+        ex.sets.reduce(
+          (sum, set) => sum + (set.done && !isWarmupSet(set) ? setVolume(ex, set) : 0),
+          0,
+        ),
       0,
     ),
   );
@@ -1861,7 +1985,9 @@ function TrainingLog({
               ? 'Discard this session and its logged sets?'
               : pending.kind === 'switch'
                 ? 'Switching templates will replace this session and its logged sets.'
-                : `Replace this session with ${pending.session.title}?`}
+                : pending.kind === 'whoop'
+                  ? `Replace this session with ${pending.workout.sport_name || 'Strength Session'}?`
+                  : `Replace this session with ${pending.session.title}?`}
           </p>
           <div className="flex items-center gap-1.5">
             <button type="button" className={quietButtonClass} onClick={confirmPending}>
@@ -1903,6 +2029,12 @@ function TrainingLog({
               exercise={ex}
               pr={prBySlug.get(ex.slug)}
               ghost={data.exerciseGhosts[ex.slug]}
+              trajectory={findTrajectory(insights, ex.slug)}
+              onToggleWarmup={(setKey) =>
+                updateSet(ex.key, setKey, {
+                  isWarmup: !ex.sets.find((set) => set.key === setKey)?.isWarmup,
+                })
+              }
               onRemove={() =>
                 patchDraft((prev) => ({
                   ...prev,
@@ -1964,7 +2096,7 @@ function TrainingLog({
                 templateName: prev.templateName || prev.title,
               }))
             }
-            className={`inline-flex min-h-11 items-center gap-2 rounded-full border px-3.5 font-body text-[13px] transition-colors duration-100 ${
+            className={`inline-flex min-h-11 items-center gap-2 rounded-full border px-3.5 font-body text-[13px] transition-colors duration-100 ${FOCUS_CLASS} ${
               draft.saveAsTemplate
                 ? 'border-outline bg-surface-container-high text-on-surface'
                 : 'border-outline-subtle bg-surface-container-low text-on-surface-variant hover:text-on-surface'
@@ -2046,7 +2178,7 @@ function TrainingLog({
                         type="button"
                         disabled={added}
                         onClick={() => addExercise(def)}
-                        className="flex min-h-11 w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left transition-colors duration-100 hover:bg-surface-container-high disabled:opacity-40 disabled:hover:bg-transparent"
+                        className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left transition-colors duration-100 hover:bg-surface-container-high disabled:opacity-40 disabled:hover:bg-transparent ${FOCUS_CLASS}`}
                       >
                         <span className="flex min-w-0 flex-col">
                           <span className="font-body text-sm text-on-surface">{def.name}</span>
@@ -2171,7 +2303,7 @@ function TrainingLog({
                 aria-label={`Session RPE ${n}`}
                 disabled={busy !== null}
                 onClick={() => setSessionRpe((current) => (current === n ? null : n))}
-                className={`inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border px-2 font-mono text-[12px] tabular-nums transition-colors duration-100 ${
+                className={`inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border px-2 font-mono text-[12px] tabular-nums transition-colors duration-100 ${FOCUS_CLASS} ${
                   active
                     ? 'border-outline bg-surface-container-high text-on-surface'
                     : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
@@ -2251,11 +2383,13 @@ function ExerciseCard({
   exercise: ex,
   pr,
   ghost,
+  trajectory,
   onRemove,
   onToggleWeight,
   onWeight,
   onReps,
   onToggleSet,
+  onToggleWarmup,
   onAddSet,
   onRemoveSet,
 }: {
@@ -2263,20 +2397,23 @@ function ExerciseCard({
   exercise: DraftExercise;
   pr: PersonalRecord | undefined;
   ghost: ExerciseGhost | undefined;
+  trajectory: Exercise1RMTrajectory | undefined;
   onRemove: () => void;
   onToggleWeight: () => void;
   onWeight: (setKey: string, weight: string) => void;
   onReps: (setKey: string, reps: string) => void;
   onToggleSet: (index: number) => void;
+  onToggleWarmup: (setKey: string) => void;
   onAddSet: () => void;
   onRemoveSet: (setKey: string) => void;
 }) {
   const loadType = effectiveLoadType(ex);
   const withWeight = showsWeight(ex);
   const rowGrid = withWeight
-    ? 'grid grid-cols-[2rem_minmax(0,1fr)_minmax(0,1fr)_2.75rem_1.75rem] items-center gap-1.5 sm:gap-2'
-    : 'grid grid-cols-[2rem_minmax(0,1fr)_2.75rem_1.75rem] items-center gap-1.5 sm:gap-2';
+    ? 'grid grid-cols-[2rem_minmax(0,1fr)_minmax(0,1fr)_2.75rem_2.75rem_2.75rem] items-center gap-1.5 sm:gap-2'
+    : 'grid grid-cols-[2rem_minmax(0,1fr)_2.75rem_2.75rem_2.75rem] items-center gap-1.5 sm:gap-2';
   const amountLabel = ex.unit === 'sec' ? 'Sec' : 'Reps';
+  const workingPr = pr;
 
   return (
     <article className="flex flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-low p-3 sm:p-4">
@@ -2284,9 +2421,9 @@ function ExerciseCard({
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="font-body text-[15px] font-medium text-on-surface">{ex.name}</h3>
-            {pr ? (
+            {workingPr && ex.sets.some((set) => !isWarmupSet(set)) ? (
               <span className="inline-flex items-center rounded-full border border-outline bg-primary/10 px-2 py-0.5 font-mono text-[11px] tabular-nums text-on-surface">
-                {prLabel(pr, ex.unit)}
+                {prLabel(workingPr, ex.unit)}
               </span>
             ) : null}
           </div>
@@ -2294,9 +2431,12 @@ function ExerciseCard({
             {EQUIPMENT_LABELS[ex.equipment]} · {getLoadTypeUnitLabel(loadType)}
           </p>
           {ex.cue ? <p className="font-body text-xs leading-5 text-on-surface-muted">{ex.cue}</p> : null}
-          {ghost ? (
-            <p className="font-mono text-[12px] tabular-nums text-on-surface-variant">
-              Last: {ghost.setsSummary}
+          {ghost || trajectory ? (
+            <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 font-mono text-[12px] tabular-nums text-on-surface-variant">
+              {ghost ? <span>Last: {ghost.setsSummary}</span> : null}
+              {trajectory ? (
+                <span className="text-on-surface-muted">{formatEst1rmCaption(trajectory)}</span>
+              ) : null}
             </p>
           ) : null}
         </div>
@@ -2304,7 +2444,7 @@ function ExerciseCard({
           type="button"
           onClick={onRemove}
           aria-label={`Remove ${ex.name}`}
-          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-on-surface-muted transition-colors duration-100 hover:bg-surface-container-high hover:text-on-surface"
+          className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-on-surface-muted transition-colors duration-100 hover:bg-surface-container-high hover:text-on-surface ${FOCUS_CLASS}`}
         >
           <X className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
@@ -2327,6 +2467,7 @@ function ExerciseCard({
             <span className="text-center">Set</span>
             {withWeight ? <span className="text-center">{getLoadTypeUnitLabel(loadType)}</span> : null}
             <span className="text-center">{amountLabel}</span>
+            <span className="text-center">W</span>
             <span className="text-center">Done</span>
             <span />
           </div>
@@ -2334,12 +2475,13 @@ function ExerciseCard({
             const hints = hintsFor(ex, i, ghost);
             const weightId = `${idPrefix}-${set.key}-weight`;
             const repsId = `${idPrefix}-${set.key}-reps`;
+            const warmup = isWarmupSet(set);
             return (
               <div
                 key={set.key}
                 className={`${rowGrid} rounded-xl border p-1.5 transition-colors duration-100 ${
                   set.done ? 'border-outline bg-surface-container-high' : 'border-transparent'
-                }`}
+                } ${warmup ? 'opacity-70' : ''}`}
               >
                 <span className="text-center font-mono text-[12px] tabular-nums text-on-surface-variant">
                   {i + 1}
@@ -2386,11 +2528,25 @@ function ExerciseCard({
                 />
                 <button
                   type="button"
+                  aria-pressed={Boolean(set.isWarmup)}
+                  title="Mark as warm-up set"
+                  aria-label={`${ex.name} set ${i + 1} warm-up`}
+                  onClick={() => onToggleWarmup(set.key)}
+                  className={`inline-flex h-11 w-11 items-center justify-center rounded-lg border font-mono text-[12px] transition-colors duration-100 ${FOCUS_CLASS} ${
+                    warmup
+                      ? 'border-outline bg-surface-container-high text-on-surface'
+                      : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
+                  }`}
+                >
+                  W
+                </button>
+                <button
+                  type="button"
                   role="checkbox"
                   aria-checked={set.done}
                   aria-label={`${ex.name} set ${i + 1} done`}
                   onClick={() => onToggleSet(i)}
-                  className={`inline-flex h-11 w-11 items-center justify-center rounded-lg border font-body text-[16px] transition-colors duration-100 ${
+                  className={`inline-flex h-11 w-11 items-center justify-center rounded-lg border font-body text-[16px] transition-colors duration-100 ${FOCUS_CLASS} ${
                     set.done
                       ? 'border-primary bg-primary text-on-primary'
                       : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
@@ -2402,10 +2558,15 @@ function ExerciseCard({
                   type="button"
                   onClick={() => onRemoveSet(set.key)}
                   aria-label={`Remove ${ex.name} set ${i + 1}`}
-                  className="inline-flex h-11 w-7 items-center justify-center rounded-lg font-body text-[16px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface"
+                  className={`inline-flex h-11 min-w-11 items-center justify-center rounded-lg font-body text-[16px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
                 >
                   <span aria-hidden="true">×</span>
                 </button>
+                {warmup ? (
+                  <span className={`${warmupBadgeClass()} col-span-full justify-self-start`}>
+                    Warm-up
+                  </span>
+                ) : null}
               </div>
             );
           })}
@@ -2417,7 +2578,7 @@ function ExerciseCard({
         onClick={onAddSet}
         disabled={ex.sets.length >= MAX_SETS_PER_EXERCISE}
         aria-label={`Add a set to ${ex.name}`}
-        className="inline-flex min-h-11 w-full items-center justify-center rounded-lg border border-dashed border-outline-subtle font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-40"
+        className={`inline-flex min-h-11 w-full items-center justify-center rounded-lg border border-dashed border-outline-subtle font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-40 ${FOCUS_CLASS}`}
       >
         + Add set
       </button>
@@ -2497,16 +2658,47 @@ function SummaryCard({
   );
 }
 
+function groupEditSets(sets: EditSetDraft[]): Array<{ slug: string; name: string; sets: EditSetDraft[] }> {
+  const groups = new Map<string, { slug: string; name: string; sets: EditSetDraft[] }>();
+  for (const set of sets) {
+    const existing = groups.get(set.exercise_slug);
+    if (existing) existing.sets.push(set);
+    else groups.set(set.exercise_slug, { slug: set.exercise_slug, name: set.exercise_name, sets: [set] });
+  }
+  return Array.from(groups.values());
+}
+
+function toEditSets(session: SessionWithSets): EditSetDraft[] {
+  return [...session.sets]
+    .sort((a, b) => a.set_number - b.set_number || a.exercise_slug.localeCompare(b.exercise_slug))
+    .map((set) => ({
+      key: set.id || createId(),
+      exercise_slug: set.exercise_slug,
+      exercise_name: set.exercise_name,
+      equipment: set.equipment,
+      muscle_group: safeMuscle(set.muscle_group),
+      load_type: storedLoadType(set),
+      unit: safeUnit(set.unit),
+      set_number: set.set_number,
+      reps: String(set.reps),
+      weight_lb: formatWeight(toNumber(set.weight_lb) ?? 0),
+      rpe: set.rpe,
+      isWarmup: set.is_warmup === true,
+    }));
+}
+
 function RecentSessions({
   data,
+  insights,
   sessionToWhoop,
   onRepeat,
 }: {
   data: OSPayload;
+  insights: PersonalInsights | null;
   sessionToWhoop: Map<string, WhoopWorkout>;
   onRepeat: (session: SessionWithSets) => void;
 }) {
-  const { refresh } = useOS();
+  const { refresh, updateWorkoutSession } = useOS();
   const uid = useId();
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
@@ -2514,6 +2706,11 @@ function RecentSessions({
   const [visibleCount, setVisibleCount] = useState(8);
   const [status, setStatus] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [editSets, setEditSets] = useState<EditSetDraft[]>([]);
+  const [savingId, setSavingId] = useState<string | null>(null);
 
   async function deleteSession(session: SessionWithSets) {
     setDeletingId(session.id);
@@ -2523,12 +2720,104 @@ function RecentSessions({
       await requestJson(`/api/workouts?id=${encodeURIComponent(session.id)}`, { method: 'DELETE' });
       await refresh();
       setStatus(`Deleted ${session.title}.`);
+      if (editingId === session.id) setEditingId(null);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
       setDeletingId(null);
       setConfirmId(null);
     }
+  }
+
+  function beginEdit(session: SessionWithSets) {
+    setEditingId(session.id);
+    setEditTitle(session.title);
+    setEditNotes(session.notes ?? '');
+    setEditSets(toEditSets(session));
+    setExpandedId(session.id);
+    setConfirmId(null);
+    setError(null);
+    setStatus('');
+  }
+
+  function updateEditSet(key: string, patch: Partial<EditSetDraft>) {
+    setEditSets((prev) => prev.map((set) => (set.key === key ? { ...set, ...patch } : set)));
+  }
+
+  function removeEditSet(key: string) {
+    setEditSets((prev) => (prev.length <= 1 ? prev : prev.filter((set) => set.key !== key)));
+  }
+
+  async function saveEdit(session: SessionWithSets) {
+    const title = editTitle.trim();
+    if (!title) {
+      setError('Enter a session title.');
+      return;
+    }
+    if (editSets.length === 0) {
+      setError('Keep at least one set.');
+      return;
+    }
+
+    const counters = new Map<string, number>();
+    const sets: Array<{
+      exercise_slug: string;
+      exercise_name: string;
+      equipment: string;
+      muscle_group: MuscleGroup;
+      load_type: LoadType;
+      unit: ExerciseUnit;
+      set_number: number;
+      reps: number;
+      weight_lb: number;
+      rpe?: number | null;
+      is_warmup?: boolean;
+    }> = [];
+
+    for (const set of editSets) {
+      const reps = Number(set.reps);
+      if (!Number.isInteger(reps) || reps < 1 || reps > 1800) {
+        setError(`${set.exercise_name} needs a whole number of reps from 1 to 1800.`);
+        return;
+      }
+      const weight = set.weight_lb.trim() === '' ? 0 : Number(set.weight_lb);
+      if (!Number.isFinite(weight) || weight < 0 || weight > 2000) {
+        setError(`${set.exercise_name} weight must be between 0 and 2000 lb.`);
+        return;
+      }
+      const nextNumber = (counters.get(set.exercise_slug) ?? 0) + 1;
+      counters.set(set.exercise_slug, nextNumber);
+      sets.push({
+        exercise_slug: set.exercise_slug,
+        exercise_name: set.exercise_name,
+        equipment: set.equipment,
+        muscle_group: set.muscle_group,
+        load_type: set.load_type,
+        unit: set.unit,
+        set_number: nextNumber,
+        reps,
+        weight_lb: set.load_type === 'bodyweight' ? 0 : weight,
+        rpe: set.rpe,
+        is_warmup: set.isWarmup,
+      });
+    }
+
+    setSavingId(session.id);
+    setError(null);
+    setStatus('');
+    const result = await updateWorkoutSession({
+      id: session.id,
+      title,
+      notes: editNotes.trim() || null,
+      sets,
+    });
+    setSavingId(null);
+    if (!result.ok) {
+      setError(result.error || 'Could not save session changes.');
+      return;
+    }
+    setEditingId(null);
+    setStatus('Saved · PRs refreshed');
   }
 
   const sessions = data.workoutSessions.slice(0, visibleCount);
@@ -2563,10 +2852,11 @@ function RecentSessions({
       ) : (
         <ul className="flex flex-col gap-2">
           {sessions.map((session) => {
-            const hasPr = session.sets.some((s) => s.is_pr);
+            const hasPr = session.sets.some((s) => s.is_pr && s.is_warmup !== true);
             const volume = sessionVolume(session);
             const confirming = confirmId === session.id;
             const expanded = expandedId === session.id;
+            const editing = editingId === session.id;
             const breakdownId = `${uid}-${session.id}`;
             const pairedWhoop = sessionToWhoop.get(session.id);
             const pairedStrain = pairedWhoop ? toNumber(pairedWhoop.strain) : null;
@@ -2604,6 +2894,9 @@ function RecentSessions({
                     <p className="font-body text-xs text-on-surface-muted">
                       {session.muscles_worked.map(muscleLabel).join(' · ')}
                     </p>
+                  ) : null}
+                  {session.notes ? (
+                    <p className="font-body text-xs text-on-surface-muted">{session.notes}</p>
                   ) : null}
                 </div>
 
@@ -2654,6 +2947,14 @@ function RecentSessions({
                         </button>
                         <button
                           type="button"
+                          aria-label={`Edit ${session.title}`}
+                          className={textButtonClass}
+                          onClick={() => (editing ? setEditingId(null) : beginEdit(session))}
+                        >
+                          {editing ? 'Cancel' : 'Edit'}
+                        </button>
+                        <button
+                          type="button"
                           aria-label={`Delete ${session.title}`}
                           className={textButtonClass}
                           onClick={() => setConfirmId(session.id)}
@@ -2665,27 +2966,168 @@ function RecentSessions({
                   </div>
                 </div>
 
-                <div id={breakdownId} hidden={!expanded}>
-                  <ul className="flex flex-col gap-3 border-t border-outline-subtle pt-3">
-                    {groupSets(session.sets).map((group) => (
-                      <li key={group.slug} className="flex flex-col gap-1">
-                        <p className="font-body text-[13px] font-medium text-on-surface">{group.name}</p>
-                        <ol className="flex flex-col gap-0.5">
+                {editing ? (
+                  <div className="flex flex-col gap-3 border-t border-outline-subtle pt-3">
+                    <label className="flex flex-col gap-1.5">
+                      <span className={labelClass}>Title</span>
+                      <input
+                        value={editTitle}
+                        maxLength={120}
+                        onChange={(e) => setEditTitle(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (isImeSafeEnter(e)) {
+                            e.preventDefault();
+                            void saveEdit(session);
+                          }
+                        }}
+                        className={inputClass}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1.5">
+                      <span className={labelClass}>Notes</span>
+                      <textarea
+                        value={editNotes}
+                        maxLength={2000}
+                        rows={3}
+                        onChange={(e) => setEditNotes(e.target.value)}
+                        className={`${inputClass} min-h-[5.5rem] resize-y`}
+                      />
+                    </label>
+                    <ul className="flex flex-col gap-3">
+                      {groupEditSets(editSets).map((group) => (
+                        <li key={group.slug} className="flex flex-col gap-2">
+                          <p className="font-body text-[13px] font-medium text-on-surface">
+                            {group.name}
+                          </p>
                           {group.sets.map((set, i) => (
-                            <li
-                              key={`${group.slug}-${set.set_number}-${i}`}
-                              className="flex items-baseline gap-2 font-mono text-[12px] tabular-nums text-on-surface-variant"
-                            >
-                              <span className="w-5 text-on-surface-muted">{i + 1}</span>
-                              <span>{describeSet(set)}</span>
-                              {set.is_pr ? <span className="text-on-surface">PR</span> : null}
-                            </li>
+                              <div
+                                key={set.key}
+                                className={`flex flex-wrap items-center gap-2 ${
+                                  set.isWarmup ? 'opacity-70' : ''
+                                }`}
+                              >
+                                <span className="w-5 font-mono text-[12px] tabular-nums text-on-surface-muted">
+                                  {i + 1}
+                                </span>
+                                <input
+                                  value={set.weight_lb}
+                                  inputMode="decimal"
+                                  aria-label={`${set.exercise_name} set ${i + 1} weight`}
+                                  onChange={(e) =>
+                                    updateEditSet(set.key, { weight_lb: sanitizeWeight(e.target.value) })
+                                  }
+                                  className={`${setInputClass} w-20`}
+                                />
+                                <input
+                                  value={set.reps}
+                                  inputMode="numeric"
+                                  aria-label={`${set.exercise_name} set ${i + 1} reps`}
+                                  onChange={(e) =>
+                                    updateEditSet(set.key, { reps: sanitizeReps(e.target.value) })
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (isImeSafeEnter(e)) {
+                                      e.preventDefault();
+                                      void saveEdit(session);
+                                    }
+                                  }}
+                                  className={`${setInputClass} w-20`}
+                                />
+                                <button
+                                  type="button"
+                                  aria-pressed={set.isWarmup}
+                                  title="Mark as warm-up set"
+                                  aria-label={`${set.exercise_name} set ${i + 1} warm-up`}
+                                  onClick={() => updateEditSet(set.key, { isWarmup: !set.isWarmup })}
+                                  className={`inline-flex h-11 w-11 items-center justify-center rounded-lg border font-mono text-[12px] transition-colors duration-100 ${FOCUS_CLASS} ${
+                                    set.isWarmup
+                                      ? 'border-outline bg-surface-container-high text-on-surface'
+                                      : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
+                                  }`}
+                                >
+                                  W
+                                </button>
+                                {set.isWarmup ? (
+                                  <span className={warmupBadgeClass()}>Warm-up</span>
+                                ) : null}
+                                <button
+                                  type="button"
+                                  aria-label={`Remove ${set.exercise_name} set ${i + 1}`}
+                                  disabled={editSets.length <= 1}
+                                  onClick={() => removeEditSet(set.key)}
+                                  className={`${textButtonClass} disabled:opacity-40`}
+                                >
+                                  Remove
+                                </button>
+                              </div>
                           ))}
-                        </ol>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
+                        </li>
+                      ))}
+                    </ul>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        className={quietButtonClass}
+                        disabled={savingId === session.id}
+                        onClick={() => void saveEdit(session)}
+                      >
+                        {savingId === session.id ? 'Saving…' : 'Save changes'}
+                      </button>
+                      <button
+                        type="button"
+                        className={textButtonClass}
+                        disabled={savingId === session.id}
+                        onClick={() => setEditingId(null)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div id={breakdownId} hidden={!expanded}>
+                    <ul className="flex flex-col gap-3 border-t border-outline-subtle pt-3">
+                      {groupSets(session.sets).map((group) => {
+                        const trajectory = findTrajectory(insights, group.slug);
+                        return (
+                          <li key={group.slug} className="flex flex-col gap-1">
+                            <p className="flex flex-wrap items-baseline gap-x-2 font-body text-[13px] font-medium text-on-surface">
+                              <span>{group.name}</span>
+                              {trajectory ? (
+                                <span className="font-mono text-[12px] font-normal tabular-nums text-on-surface-muted">
+                                  {formatEst1rmCaption(trajectory)}
+                                </span>
+                              ) : null}
+                            </p>
+                            <ol className="flex flex-col gap-0.5">
+                              {group.sets.map((set, i) => {
+                                const warmup = set.is_warmup === true;
+                                return (
+                                  <li
+                                    key={`${group.slug}-${set.set_number}-${i}`}
+                                    className={`flex items-baseline gap-2 font-mono text-[12px] tabular-nums ${
+                                      warmup
+                                        ? 'text-on-surface-muted'
+                                        : 'text-on-surface-variant'
+                                    }`}
+                                  >
+                                    <span className="w-5 text-on-surface-muted">{i + 1}</span>
+                                    <span>{describeSet(set)}</span>
+                                    {warmup ? (
+                                      <span className={warmupBadgeClass()}>Warm-up</span>
+                                    ) : null}
+                                    {set.is_pr && !warmup ? (
+                                      <span className="text-on-surface">PR</span>
+                                    ) : null}
+                                  </li>
+                                );
+                              })}
+                            </ol>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
               </li>
             );
           })}

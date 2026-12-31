@@ -109,6 +109,97 @@ export type Database = {
         }
         Relationships: []
       }
+      experiment_days: {
+        Row: {
+          adhered: boolean
+          created_at: string
+          day_date: string
+          experiment_id: string
+          id: string
+          notes: string | null
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          adhered?: boolean
+          created_at?: string
+          day_date: string
+          experiment_id: string
+          id?: string
+          notes?: string | null
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          adhered?: boolean
+          created_at?: string
+          day_date?: string
+          experiment_id?: string
+          id?: string
+          notes?: string | null
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "experiment_days_experiment_id_user_id_fkey"
+            columns: ["experiment_id", "user_id"]
+            isOneToOne: false
+            referencedRelation: "experiments"
+            referencedColumns: ["id", "user_id"]
+          },
+        ]
+      }
+      experiments: {
+        Row: {
+          baseline_days: number
+          conclusion: string | null
+          created_at: string
+          duration_days: number
+          hypothesis: string | null
+          id: string
+          protocol: string | null
+          start_date: string
+          status: string
+          title: string
+          updated_at: string
+          user_id: string
+          washout_days: number
+        }
+        ComputedFields: never
+        Insert: {
+          baseline_days?: number
+          conclusion?: string | null
+          created_at?: string
+          duration_days?: number
+          hypothesis?: string | null
+          id?: string
+          protocol?: string | null
+          start_date: string
+          status?: string
+          title: string
+          updated_at?: string
+          user_id: string
+          washout_days?: number
+        }
+        Update: {
+          baseline_days?: number
+          conclusion?: string | null
+          created_at?: string
+          duration_days?: number
+          hypothesis?: string | null
+          id?: string
+          protocol?: string | null
+          start_date?: string
+          status?: string
+          title?: string
+          updated_at?: string
+          user_id?: string
+          washout_days?: number
+        }
+        Relationships: []
+      }
       goal_milestones: {
         Row: {
           created_at: string
@@ -806,6 +897,8 @@ export type Database = {
           kilojoule: number | null
           light_min: number | null
           max_hr: number | null
+          nap_count: number
+          nap_total_min: number
           recovery_score: number | null
           recovery_score_state: string | null
           rem_min: number | null
@@ -821,6 +914,7 @@ export type Database = {
           sleep_end: string | null
           sleep_id: string | null
           sleep_need_baseline_min: number | null
+          sleep_need_nap_min: number | null
           sleep_need_strain_min: number | null
           sleep_performance: number | null
           sleep_score_state: string | null
@@ -849,6 +943,8 @@ export type Database = {
           kilojoule?: number | null
           light_min?: number | null
           max_hr?: number | null
+          nap_count?: number
+          nap_total_min?: number
           recovery_score?: number | null
           recovery_score_state?: string | null
           rem_min?: number | null
@@ -864,6 +960,7 @@ export type Database = {
           sleep_end?: string | null
           sleep_id?: string | null
           sleep_need_baseline_min?: number | null
+          sleep_need_nap_min?: number | null
           sleep_need_strain_min?: number | null
           sleep_performance?: number | null
           sleep_score_state?: string | null
@@ -891,6 +988,8 @@ export type Database = {
           kilojoule?: number | null
           light_min?: number | null
           max_hr?: number | null
+          nap_count?: number
+          nap_total_min?: number
           recovery_score?: number | null
           recovery_score_state?: string | null
           rem_min?: number | null
@@ -906,6 +1005,7 @@ export type Database = {
           sleep_end?: string | null
           sleep_id?: string | null
           sleep_need_baseline_min?: number | null
+          sleep_need_nap_min?: number | null
           sleep_need_strain_min?: number | null
           sleep_performance?: number | null
           sleep_score_state?: string | null
@@ -1073,6 +1173,7 @@ export type Database = {
           exercise_slug: string
           id: string
           is_pr: boolean
+          is_warmup: boolean
           load_type: string
           muscle_group: string
           peak_hr: number | null
@@ -1094,6 +1195,7 @@ export type Database = {
           exercise_slug: string
           id?: string
           is_pr?: boolean
+          is_warmup?: boolean
           load_type?: string
           muscle_group: string
           peak_hr?: number | null
@@ -1114,6 +1216,7 @@ export type Database = {
           exercise_slug?: string
           id?: string
           is_pr?: boolean
+          is_warmup?: boolean
           load_type?: string
           muscle_group?: string
           peak_hr?: number | null
@@ -1286,6 +1389,30 @@ export type Database = {
         SetofOptions: {
           from: "*"
           to: "goals"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      log_experiment_day: {
+        Args: {
+          p_adhered: boolean
+          p_day_date: string
+          p_experiment_id: string
+          p_notes?: string
+        }
+        Returns: {
+          adhered: boolean
+          created_at: string
+          day_date: string
+          experiment_id: string
+          id: string
+          notes: string | null
+          updated_at: string
+          user_id: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "experiment_days"
           isOneToOne: true
           isSetofReturn: false
         }

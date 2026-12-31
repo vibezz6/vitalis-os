@@ -526,8 +526,35 @@ export function toLocalDateAndHour(
   return { dayDate, hour, timeOfDay: getTimeOfDayFromHour(hour) };
 }
 
+function dayDateForRecord(
+  iso?: string | null,
+  tzOffset?: string | null,
+  fallbackTimeZone = 'America/New_York',
+): string {
+  return toLocalDateAndHour(iso, tzOffset, fallbackTimeZone).dayDate;
+}
+
 const msToMin = (ms?: number | null) =>
   typeof ms === 'number' && Number.isFinite(ms) ? Math.round(ms / 60000) : null;
+
+function napAsleepMinutes(nap: WhoopSleepRecord): number | null {
+  const stages = nap.score?.stage_summary;
+  if (stages) {
+    const light = msToMin(stages.total_light_sleep_time_milli) ?? 0;
+    const deep = msToMin(stages.total_slow_wave_sleep_time_milli) ?? 0;
+    const rem = msToMin(stages.total_rem_sleep_time_milli) ?? 0;
+    const asleep = light + deep + rem;
+    return asleep >= 1 ? asleep : null;
+  }
+
+  const startMs = Date.parse(nap.start);
+  const endMs = nap.end ? Date.parse(nap.end) : NaN;
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return null;
+  const durationMin = Math.round((endMs - startMs) / 60_000);
+  const awakeMin = msToMin(nap.score?.stage_summary?.total_awake_time_milli) ?? 0;
+  const asleep = durationMin - awakeMin;
+  return asleep >= 1 ? asleep : null;
+}
 
 type DailyInsert = Database['public']['Tables']['whoop_daily_metrics']['Insert'];
 type DailyRow = Database['public']['Tables']['whoop_daily_metrics']['Row'];
@@ -563,6 +590,9 @@ function makeBaseDailyRow(userId: string, dayDate: string, existing?: DailyRow):
     total_in_bed_min: existing?.total_in_bed_min ?? null,
     sleep_need_baseline_min: existing?.sleep_need_baseline_min ?? null,
     sleep_need_strain_min: existing?.sleep_need_strain_min ?? null,
+    sleep_need_nap_min: existing?.sleep_need_nap_min ?? null,
+    nap_count: existing?.nap_count ?? 0,
+    nap_total_min: existing?.nap_total_min ?? 0,
     step_count: existing?.step_count ?? null,
     respiratory_rate: existing?.respiratory_rate ?? null,
     strain: existing?.strain ?? null,
@@ -862,6 +892,7 @@ export async function syncWhoopDataForUser(
     const cycles = sortAsc(cyclesRaw);
     const recoveries = sortAsc(recoveriesRaw);
     const primarySleeps = sortAsc(sleepsRaw.filter((s) => !s.nap));
+    const naps = sortAsc(sleepsRaw.filter((s) => s.nap === true && Boolean(s.end)));
 
     // Link main sleeps & recoveries to cycles deterministically
     const sleepById = new Map<string, WhoopSleepRecord>();
@@ -1150,7 +1181,36 @@ export async function syncWhoopDataForUser(
           if (needed.need_from_recent_strain_milli != null) {
             row.sleep_need_strain_min = msToMin(needed.need_from_recent_strain_milli);
           }
+          if (
+            typeof needed.need_from_recent_nap_milli === 'number' &&
+            Number.isFinite(needed.need_from_recent_nap_milli)
+          ) {
+            row.sleep_need_nap_min = Math.round(needed.need_from_recent_nap_milli / 60_000);
+          }
         }
+      }
+    }
+
+    const napCountByDay = new Map<string, number>();
+    const napTotalMinByDay = new Map<string, number>();
+    for (const nap of naps) {
+      const asleepMin = napAsleepMinutes(nap);
+      if (asleepMin == null) continue;
+      const dayDate = dayDateForRecord(nap.end || nap.start, nap.timezone_offset, fallbackTimeZone);
+      napCountByDay.set(dayDate, (napCountByDay.get(dayDate) ?? 0) + 1);
+      napTotalMinByDay.set(dayDate, (napTotalMinByDay.get(dayDate) ?? 0) + asleepMin);
+      ensureDay(dayDate);
+    }
+
+    // Overwrite nap totals only for days covered by this sync window so partial
+    // syncs never wipe older nap history that was not re-fetched.
+    const napOverwriteFromDay = new Date(Date.now() - (daysBack + 1) * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    for (const [dayDate, row] of dayMap) {
+      if (dayDate >= napOverwriteFromDay || napCountByDay.has(dayDate)) {
+        row.nap_count = napCountByDay.get(dayDate) ?? 0;
+        row.nap_total_min = napTotalMinByDay.get(dayDate) ?? 0;
       }
     }
 
@@ -1199,6 +1259,7 @@ export async function syncWhoopDataForUser(
       .is('sleep_id', null)
       .is('recovery_score', null)
       .is('sleep_duration_min', null)
+      .eq('nap_count', 0)
       .or('strain.is.null,strain.lte.0');
 
     const workoutRows: Database['public']['Tables']['whoop_workouts']['Insert'][] = workouts.map(

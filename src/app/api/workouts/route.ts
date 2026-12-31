@@ -8,7 +8,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@/types/database';
 import type { ExerciseUnit, LoadType } from '@/types/os';
 
-const SetInputSchema = z.object({
+const SetInputFields = {
   exercise_slug: z.string().min(1).max(64),
   exercise_name: z.string().min(1).max(120),
   equipment: z.string().min(1).max(64),
@@ -19,6 +19,16 @@ const SetInputSchema = z.object({
   reps: z.number().int().min(1).max(1800),
   weight_lb: z.number().min(0).max(2000),
   rpe: z.number().min(1).max(10).optional().nullable(),
+};
+
+const SetInputSchema = z.object({
+  ...SetInputFields,
+  is_warmup: z.boolean().optional().default(false),
+});
+
+const PatchSetInputSchema = z.object({
+  ...SetInputFields,
+  is_warmup: z.boolean().optional(),
 });
 
 const CreateWorkoutSchema = z.object({
@@ -31,6 +41,13 @@ const CreateWorkoutSchema = z.object({
   recovery_at_start: z.number().optional().nullable(),
   notes: z.string().trim().max(2000).optional().nullable(),
   sets: z.array(SetInputSchema).min(1).max(150),
+});
+
+const PatchWorkoutSchema = z.object({
+  id: z.string().uuid(),
+  title: z.string().trim().min(1).max(120),
+  notes: z.string().trim().max(2000).optional().nullable(),
+  sets: z.array(PatchSetInputSchema).min(1).max(150),
 });
 
 async function recomputePrsForSlugs(
@@ -48,6 +65,7 @@ async function recomputePrsForSlugs(
 
   const bySlug = new Map<string, Database['public']['Tables']['workout_sets']['Row'][]>();
   for (const row of remainingSets ?? []) {
+    if (row.is_warmup === true) continue;
     const arr = bySlug.get(row.exercise_slug) ?? [];
     arr.push(row);
     bySlug.set(row.exercise_slug, arr);
@@ -191,6 +209,10 @@ export async function POST(request: Request) {
   );
 
   const annotatedSets = sets.map((s) => {
+    if (s.is_warmup === true) {
+      return { ...s, is_pr: false, is_warmup: true };
+    }
+
     const est1rm = s.unit === 'sec' ? 0 : estimate1RM(s.weight_lb, s.reps);
     const setVol = computeSetVolumeLb({
       reps: s.reps,
@@ -248,7 +270,7 @@ export async function POST(request: Request) {
       }
     }
 
-    return { ...s, is_pr: isPr };
+    return { ...s, is_pr: isPr, is_warmup: Boolean(s.is_warmup) };
   });
 
   // Include both primary and catalog secondary muscles in muscles_worked
@@ -267,13 +289,15 @@ export async function POST(request: Request) {
   const totalVolumeLb = Math.round(
     sets.reduce(
       (acc, s) =>
-        acc +
-        computeSetVolumeLb({
-          reps: s.reps,
-          weightLb: s.weight_lb,
-          loadType: s.load_type,
-          unit: s.unit,
-        }),
+        s.is_warmup === true
+          ? acc
+          : acc +
+            computeSetVolumeLb({
+              reps: s.reps,
+              weightLb: s.weight_lb,
+              loadType: s.load_type,
+              unit: s.unit,
+            }),
       0,
     ),
   );
@@ -312,6 +336,7 @@ export async function POST(request: Request) {
         user_id: user.id,
         session_id: session.id,
         ...s,
+        is_warmup: Boolean(s.is_warmup),
       })),
     )
     .select('*');
@@ -358,6 +383,152 @@ export async function POST(request: Request) {
     { session: { ...session, sets: insertedSets ?? [] }, newPrs },
     { status: 201 },
   );
+}
+
+export async function PATCH(request: Request) {
+  const { supabase, user } = await getAuthenticatedOwner();
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+  const body = await request.json().catch(() => null);
+  const parsed = PatchWorkoutSchema.safeParse(body);
+  if (!parsed.success) {
+    metric('workouts.updated', 1, { outcome: 'error' });
+    return NextResponse.json({ error: 'Invalid workout edit payload' }, { status: 400 });
+  }
+
+  const { id, title, notes, sets } = parsed.data;
+
+  const { data: existingSession, error: sessionLookupErr } = await supabase
+    .from('workout_sessions')
+    .select('*')
+    .eq('id', id)
+    .eq('user_id', user.id)
+    .maybeSingle();
+
+  if (sessionLookupErr) {
+    metric('workouts.updated', 1, { outcome: 'error' });
+    return NextResponse.json({ error: sessionLookupErr.message }, { status: 500 });
+  }
+  if (!existingSession) {
+    metric('workouts.updated', 1, { outcome: 'error' });
+    return NextResponse.json({ error: 'Workout session not found' }, { status: 404 });
+  }
+
+  const { data: oldSets, error: oldSetsErr } = await supabase
+    .from('workout_sets')
+    .select('*')
+    .eq('session_id', id)
+    .eq('user_id', user.id);
+
+  if (oldSetsErr) {
+    metric('workouts.updated', 1, { outcome: 'error' });
+    return NextResponse.json({ error: oldSetsErr.message }, { status: 500 });
+  }
+
+  const preservedSets = oldSets ?? [];
+  const oldSlugs = preservedSets.map((s) => s.exercise_slug);
+  const newSlugs = sets.map((s) => s.exercise_slug);
+  const allAffectedSlugs = Array.from(new Set([...oldSlugs, ...newSlugs]));
+
+  const catalogBySlug = new Map(EXERCISE_CATALOG.map((e) => [e.slug, e]));
+  const muscleSet = new Set<string>();
+  for (const s of sets) {
+    muscleSet.add(s.muscle_group);
+    const def = catalogBySlug.get(s.exercise_slug);
+    for (const sec of def?.secondaryMuscles ?? []) {
+      muscleSet.add(sec);
+    }
+  }
+  const musclesWorked = Array.from(muscleSet);
+
+  const totalVolumeLb = Math.round(
+    sets.reduce(
+      (acc, s) =>
+        s.is_warmup === true
+          ? acc
+          : acc +
+            computeSetVolumeLb({
+              reps: s.reps,
+              weightLb: s.weight_lb,
+              loadType: s.load_type,
+              unit: s.unit,
+            }),
+      0,
+    ),
+  );
+
+  const sessionPatch: Database['public']['Tables']['workout_sessions']['Update'] = {
+    title,
+    total_volume_lb: totalVolumeLb,
+    muscles_worked: musclesWorked,
+  };
+  if (notes !== undefined) {
+    sessionPatch.notes = notes;
+  }
+
+  const { data: updatedSession, error: updateErr } = await supabase
+    .from('workout_sessions')
+    .update(sessionPatch)
+    .eq('id', id)
+    .eq('user_id', user.id)
+    .select('*')
+    .maybeSingle();
+
+  if (updateErr || !updatedSession) {
+    metric('workouts.updated', 1, { outcome: 'error' });
+    return NextResponse.json(
+      { error: updateErr?.message || 'Failed to update session' },
+      { status: 500 },
+    );
+  }
+
+  const { error: deleteSetsErr } = await supabase
+    .from('workout_sets')
+    .delete()
+    .eq('session_id', id)
+    .eq('user_id', user.id);
+
+  if (deleteSetsErr) {
+    metric('workouts.updated', 1, { outcome: 'error' });
+    return NextResponse.json({ error: deleteSetsErr.message }, { status: 500 });
+  }
+
+  const { data: insertedSets, error: insertSetsErr } = await supabase
+    .from('workout_sets')
+    .insert(
+      sets.map((s) => ({
+        user_id: user.id,
+        session_id: id,
+        exercise_slug: s.exercise_slug,
+        exercise_name: s.exercise_name,
+        equipment: s.equipment,
+        muscle_group: s.muscle_group,
+        load_type: s.load_type,
+        unit: s.unit,
+        set_number: s.set_number,
+        reps: s.reps,
+        weight_lb: s.weight_lb,
+        rpe: s.rpe ?? null,
+        is_warmup: Boolean(s.is_warmup),
+        is_pr: false,
+      })),
+    )
+    .select('*');
+
+  if (insertSetsErr) {
+    if (preservedSets.length > 0) {
+      await supabase.from('workout_sets').insert(preservedSets);
+    }
+    metric('workouts.updated', 1, { outcome: 'error' });
+    return NextResponse.json({ error: insertSetsErr.message }, { status: 500 });
+  }
+
+  await recomputePrsForSlugs(supabase, user.id, allAffectedSlugs);
+
+  metric('workouts.updated', 1, { outcome: 'success' });
+  return NextResponse.json({
+    session: { ...updatedSession, sets: insertedSets ?? [] },
+  });
 }
 
 export async function DELETE(request: Request) {

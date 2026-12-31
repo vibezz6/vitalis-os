@@ -41,6 +41,8 @@ import {
 import type {
   DailyEntry,
   DaySummary,
+  Experiment,
+  ExperimentDay,
   OSPayload,
   QuickNoteItem,
   TimeOfDay,
@@ -163,6 +165,47 @@ function isComposing(e: KeyboardEvent<HTMLElement>): boolean {
 
 function isImeSafeEnter(e: KeyboardEvent<HTMLInputElement>): boolean {
   return e.key === 'Enter' && !isComposing(e);
+}
+
+function experimentInterventionEnd(experiment: Experiment): string {
+  return shiftDayDate(experiment.start_date, experiment.duration_days - 1);
+}
+
+function collectExperimentDates(
+  experiments: Experiment[],
+  experimentDays: ExperimentDay[],
+): Set<string> {
+  const dates = new Set<string>();
+  for (const experiment of experiments) {
+    const end = experimentInterventionEnd(experiment);
+    let cursor = experiment.start_date;
+    let guard = 0;
+    while (cursor <= end && guard < 400) {
+      dates.add(cursor);
+      cursor = shiftDayDate(cursor, 1);
+      guard += 1;
+    }
+  }
+  for (const day of experimentDays) dates.add(day.day_date);
+  return dates;
+}
+
+function experimentsCoveringDate(experiments: Experiment[], dayDate: string): Experiment[] {
+  return experiments.filter((experiment) => {
+    const end = experimentInterventionEnd(experiment);
+    return dayDate >= experiment.start_date && dayDate <= end;
+  });
+}
+
+function experimentDayLog(
+  experimentDays: ExperimentDay[],
+  experimentId: string,
+  dayDate: string,
+): ExperimentDay | null {
+  return (
+    experimentDays.find((day) => day.experiment_id === experimentId && day.day_date === dayDate) ??
+    null
+  );
 }
 
 async function journalRequest<T>(
@@ -726,6 +769,10 @@ function JournalArchive({
   }, [needsRemote, selectedDate, remoteAttempt, applyEntryUpdate]);
 
   const activeQuery = showSearch ? query.trim().toLowerCase() : '';
+  const experimentDates = useMemo(
+    () => collectExperimentDates(data.experiments ?? [], data.experimentDays ?? []),
+    [data.experiments, data.experimentDays],
+  );
   const allTags = useMemo(() => {
     const frequency = new Map<string, number>();
     for (const item of dayArchive) {
@@ -964,6 +1011,7 @@ function JournalArchive({
                     todayDate={todayDate}
                     bottleSizeMl={data.hydration.bottleSizeMl}
                     goalBottles={data.hydration.goalBottles}
+                    inExperiment={experimentDates.has(item.dayDate)}
                     active={item.dayDate === selectedDate}
                     onSelect={() => pickFromArchive(item.dayDate)}
                   />
@@ -1018,6 +1066,7 @@ function ArchiveRow({
   todayDate,
   bottleSizeMl,
   goalBottles,
+  inExperiment,
   active,
   onSelect,
 }: {
@@ -1025,6 +1074,7 @@ function ArchiveRow({
   todayDate: string;
   bottleSizeMl: number;
   goalBottles: number;
+  inExperiment: boolean;
   active: boolean;
   onSelect: () => void;
 }) {
@@ -1075,8 +1125,17 @@ function ArchiveRow({
       day.focusMinutes > 0 ||
       day.tasksCompletedCount > 0 ||
       day.habitCompletedCount > 0 ||
-      hasWorkout ? (
+      hasWorkout ||
+      inExperiment ? (
         <span className="flex flex-wrap items-center gap-1">
+          {inExperiment ? (
+            <span
+              className={`${archivePillClass} border border-outline-subtle text-on-surface-variant`}
+              title="Experiment intervention day"
+            >
+              <span className="sr-only">Experiment </span>E
+            </span>
+          ) : null}
           {recovery != null ? (
             <span className={`${archivePillClass} ${getRecoveryColorClass(recovery)}`}>
               Rec {Math.round(recovery)}%
@@ -1145,7 +1204,8 @@ function DayWorkspace({
   onSelectTag?: (tag: string) => void;
 }) {
   const uid = useId();
-  const { applyEntryUpdate, appendQuickBullet, enqueueJournalDay, createTask } = useOS();
+  const { applyEntryUpdate, appendQuickBullet, enqueueJournalDay, createTask, logExperimentDay } =
+    useOS();
   const todayDate = data.todayDate;
   const storageKey = backupKey(data.user.id, selectedDate);
   const editorRef = useRef<HTMLTextAreaElement>(null);
@@ -1724,6 +1784,8 @@ function DayWorkspace({
   const strain = toNumber(metrics?.strain);
   const steps = toNumber(metrics?.step_count);
   const consistency = toNumber(metrics?.sleep_consistency);
+  const napMin = toNumber(metrics?.nap_total_min);
+  const coveringExperiments = experimentsCoveringDate(data.experiments ?? [], selectedDate);
   const bullets = entry?.quick_notes ?? [];
   const locked = (busy?.startsWith('promote-') ?? false) || busy === 'undo';
   const moods = draft.mood && !MOODS.includes(draft.mood) ? [...MOODS, draft.mood] : MOODS;
@@ -1835,6 +1897,54 @@ function DayWorkspace({
         </p>
       ) : null}
 
+      {coveringExperiments.length > 0 ? (
+        <div className="flex flex-col gap-2">
+          {coveringExperiments.map((experiment) => {
+            const log = experimentDayLog(data.experimentDays ?? [], experiment.id, selectedDate);
+            return (
+              <div
+                key={experiment.id}
+                className="flex flex-wrap items-center gap-2 rounded-xl border border-outline-subtle bg-surface-container-low px-3 py-2"
+              >
+                <p className="min-w-0 flex-1 font-mono text-[12px] leading-4 text-on-surface-variant tabular-nums">
+                  Experiment · {experiment.title}
+                </p>
+                <div
+                  role="group"
+                  aria-label={`Adherence for ${experiment.title}`}
+                  className="flex flex-wrap gap-1.5"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={log?.adhered === true}
+                    onClick={() => void logExperimentDay(experiment.id, selectedDate, true)}
+                    className={`inline-flex min-h-11 items-center rounded-full border px-3 font-body text-[13px] transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface ${
+                      log?.adhered === true
+                        ? 'border-outline bg-surface-container-high text-on-surface'
+                        : 'border-outline-subtle text-on-surface-muted hover:text-on-surface'
+                    }`}
+                  >
+                    Adhered
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={log?.adhered === false}
+                    onClick={() => void logExperimentDay(experiment.id, selectedDate, false)}
+                    className={`inline-flex min-h-11 items-center rounded-full border px-3 font-body text-[13px] transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface ${
+                      log?.adhered === false
+                        ? 'border-outline bg-surface-container-high text-on-surface'
+                        : 'border-outline-subtle text-on-surface-muted hover:text-on-surface'
+                    }`}
+                  >
+                    Skipped
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
       {dayView === 'timeline' ? (
         <DayTimeline
           data={data}
@@ -1871,6 +1981,9 @@ function DayWorkspace({
             <Metric label="Sleep consistency" tone="text-sleep-indigo">
               {`${Math.round(consistency)}% consistency`}
             </Metric>
+          ) : null}
+          {day.whoop && napMin != null && napMin > 0 ? (
+            <Metric label="Nap">{`+${Math.round(napMin)}m nap`}</Metric>
           ) : null}
         </dl>
 

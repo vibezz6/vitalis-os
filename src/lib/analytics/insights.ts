@@ -1,14 +1,23 @@
 import { formatDateInTimeZone, getHourInTimeZone, getTimeOfDayFromHour } from '@/lib/format';
+import { estimate1RM } from '@/lib/gym/catalog';
 import type {
   ActiveFocusSession,
   BaselineMetric,
   CalibrationProgress,
   CircadianFocusWindow,
+  ConsistencyExecutionCoupling,
   CurrentVitals,
   DailyEntry,
   DailyEntryRow,
   DaySummary,
+  DeloadSignal,
   ExecutionConsistency,
+  Exercise1RMPoint,
+  Exercise1RMTrajectory,
+  Experiment,
+  ExperimentDay,
+  ExperimentPhaseStats,
+  ExperimentReport,
   FocusKind,
   FocusMode,
   Goal,
@@ -21,6 +30,10 @@ import type {
   HydrationLog,
   InsightReadiness,
   InsightUnlockHint,
+  LagDiscovery,
+  LagDiscoveryRow,
+  MuscleGroup,
+  OSPayload,
   OSRange,
   PersonalBaselines,
   PersonalInsights,
@@ -29,10 +42,14 @@ import type {
   RecoveryZoneExecutionRow,
   SleepArchitectureSummary,
   SleepStudyCorrelation,
+  StrainExecutionCoupling,
   StrainLoadSummary,
+  StrengthAnalytics,
+  StrengthStrainBridge,
   StudySession,
   StudySubjectStat,
   StudyTimeOfDayStat,
+  SubjectMasteryRow,
   Task,
   TimeOfDay,
   VaultItem,
@@ -844,6 +861,909 @@ export function resolveCurrentVitals(
   return { primary, pendingCycle, isHistorical, isOpenCycle };
 }
 
+const MUSCLE_GROUPS: MuscleGroup[] = ['chest', 'back', 'shoulders', 'arms', 'core', 'legs'];
+const CONSISTENCY_HIGH_PCT = 75;
+const DELOAD_STRAIN_RATIO = 1.15;
+const DELOAD_1RM_DROP = 0.05;
+const STRENGTH_TRAJECTORY_CAP = 12;
+const SUBJECT_MASTERY_CAP = 12;
+
+function asMuscleGroup(value: string | null | undefined): MuscleGroup {
+  return MUSCLE_GROUPS.includes(value as MuscleGroup) ? (value as MuscleGroup) : 'core';
+}
+
+function emptyPhaseStats(): ExperimentPhaseStats {
+  return {
+    days: 0,
+    adheredDays: 0,
+    avgRecovery: null,
+    avgHrv: null,
+    avgRhr: null,
+    avgSleepMin: null,
+    avgFocusMin: null,
+    mitCompletionRate: null,
+    protocolRate: null,
+  };
+}
+
+function datesInWindow(startDate: string, endDate: string, todayDate: string): string[] {
+  if (!startDate || !endDate || startDate > endDate) return [];
+  const cappedEnd = endDate < todayDate ? endDate : todayDate;
+  if (startDate > cappedEnd) return [];
+  return eachDayInclusive(startDate, cappedEnd);
+}
+
+function hydrationMlByDay(logs: HydrationLog[]): Map<string, number> {
+  const byDay = new Map<string, number>();
+  for (const log of logs) {
+    byDay.set(log.day_date, (byDay.get(log.day_date) ?? 0) + log.amount_ml);
+  }
+  return byDay;
+}
+
+function focusMinByDay(sessions: StudySession[]): Map<string, number> {
+  const byDay = new Map<string, number>();
+  for (const session of sessions) {
+    byDay.set(session.day_date, (byDay.get(session.day_date) ?? 0) + session.duration_min);
+  }
+  return byDay;
+}
+
+function mitRateForDays(tasks: Task[], days: string[]): number | null {
+  if (days.length === 0) return null;
+  const daySet = new Set(days);
+  const planned = tasks.filter(
+    (task) =>
+      task.is_priority === true && task.scheduled_date != null && daySet.has(task.scheduled_date),
+  );
+  if (planned.length === 0) return null;
+  const completed = planned.filter((task) => task.status === 'done').length;
+  return Math.round((completed / planned.length) * 100) / 100;
+}
+
+function protocolRateForDays(params: {
+  habits: Habit[];
+  habitLogs: HabitLog[];
+  days: string[];
+  timezone?: string;
+}): number | null {
+  if (params.days.length === 0) return null;
+  const orderedDays = [...params.days].sort();
+  const startDate = orderedDays[0];
+  const endDate = orderedDays[orderedDays.length - 1];
+  const window = computeHabitAdherenceWindow({
+    habits: params.habits,
+    habitLogs: params.habitLogs,
+    startDate,
+    endDate,
+    timezone: params.timezone,
+  });
+  if (orderedDays.length === eachDayInclusive(startDate, endDate).length) {
+    return window.rate;
+  }
+
+  const activeDaily = params.habits.filter((habit) => !habit.archived && habit.cadence === 'daily');
+  const completedKeys = new Set(
+    params.habitLogs
+      .filter((log) => log.completed === true)
+      .map((log) => `${log.habit_id}:${log.day_date}`),
+  );
+  let eligible = 0;
+  let completed = 0;
+  for (const habit of activeDaily) {
+    const createdDay = habitCreatedLocalDay(habit.created_at, params.timezone);
+    for (const day of orderedDays) {
+      if (createdDay > day) continue;
+      eligible += 1;
+      if (completedKeys.has(`${habit.id}:${day}`)) completed += 1;
+    }
+  }
+  if (eligible === 0) return window.rate;
+  return Math.round((completed / eligible) * 100) / 100;
+}
+
+function dailyMitRate(tasks: Task[], dayDate: string): number | null {
+  return mitRateForDays(tasks, [dayDate]);
+}
+
+function median(values: number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid];
+  return (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function roundDelta(value: number, decimals: number): number {
+  const factor = 10 ** decimals;
+  return Math.round(value * factor) / factor;
+}
+
+function metricDelta(
+  interventionAvg: number | null,
+  baselineAvg: number | null,
+  interventionSamples: number,
+  baselineSamples: number,
+  decimals: number,
+): number | null {
+  if (
+    interventionAvg == null ||
+    baselineAvg == null ||
+    interventionSamples < CORRELATION_PROVISIONAL_N ||
+    baselineSamples < CORRELATION_PROVISIONAL_N
+  ) {
+    return null;
+  }
+  return roundDelta(interventionAvg - baselineAvg, decimals);
+}
+
+function computePhaseStats(params: {
+  days: string[];
+  adheredDays: number;
+  metricsByDate: Map<string, WhoopDailyMetric>;
+  focusByDay: Map<string, number>;
+  tasks: Task[];
+  habits: Habit[];
+  habitLogs: HabitLog[];
+  timezone?: string;
+}): ExperimentPhaseStats {
+  if (params.days.length === 0) {
+    return { ...emptyPhaseStats(), adheredDays: params.adheredDays };
+  }
+
+  const recovery: number[] = [];
+  const hrv: number[] = [];
+  const rhr: number[] = [];
+  const sleep: number[] = [];
+  const focus: number[] = [];
+
+  for (const day of params.days) {
+    const metric = params.metricsByDate.get(day);
+    const rec = toNum(metric?.recovery_score);
+    const hrvVal = toNum(metric?.hrv_rmssd_milli);
+    const rhrVal = toNum(metric?.resting_heart_rate);
+    const sleepVal = toNum(metric?.sleep_duration_min);
+    if (rec != null) recovery.push(rec);
+    if (hrvVal != null) hrv.push(hrvVal);
+    if (rhrVal != null) rhr.push(rhrVal);
+    if (sleepVal != null) sleep.push(sleepVal);
+    focus.push(params.focusByDay.get(day) ?? 0);
+  }
+
+  return {
+    days: params.days.length,
+    adheredDays: params.adheredDays,
+    avgRecovery: mean(recovery, 0),
+    avgHrv: mean(hrv, 1),
+    avgRhr: mean(rhr, 1),
+    avgSleepMin: mean(sleep, 0),
+    avgFocusMin: mean(focus, 0),
+    mitCompletionRate: mitRateForDays(params.tasks, params.days),
+    protocolRate: protocolRateForDays({
+      habits: params.habits,
+      habitLogs: params.habitLogs,
+      days: params.days,
+      timezone: params.timezone,
+    }),
+  };
+}
+
+export function computeExperimentReport(
+  experiment: Experiment,
+  experimentDays: ExperimentDay[],
+  data: OSPayload,
+): ExperimentReport {
+  const baselineStart = shiftDayDate(experiment.start_date, -experiment.baseline_days);
+  const baselineEnd = shiftDayDate(experiment.start_date, -1);
+  const interventionEnd = shiftDayDate(experiment.start_date, experiment.duration_days - 1);
+  const washoutStart = shiftDayDate(experiment.start_date, experiment.duration_days);
+  const washoutEnd =
+    experiment.washout_days > 0
+      ? shiftDayDate(washoutStart, experiment.washout_days - 1)
+      : interventionEnd;
+
+  const today = data.todayDate;
+  let phase: ExperimentReport['phase'] = 'finished';
+  if (today < experiment.start_date) phase = 'upcoming';
+  else if (today >= experiment.start_date && today <= interventionEnd) phase = 'active';
+  else if (experiment.washout_days > 0 && today > interventionEnd && today <= washoutEnd) {
+    phase = 'washout';
+  }
+
+  let dayNumber = experiment.duration_days;
+  if (phase === 'upcoming') dayNumber = 0;
+  else if (phase === 'active') {
+    const startMs = Date.parse(`${experiment.start_date}T12:00:00Z`);
+    const todayMs = Date.parse(`${today}T12:00:00Z`);
+    const elapsed = Math.round((todayMs - startMs) / 86_400_000) + 1;
+    dayNumber = Math.min(experiment.duration_days, Math.max(1, elapsed));
+  }
+
+  const metricsByDate = new Map<string, WhoopDailyMetric>();
+  for (const metric of data.allHistoryMetrics) {
+    if (!isSubstantiveWhoopDay(metric)) continue;
+    metricsByDate.set(metric.day_date, metric);
+  }
+  const focusByDay = focusMinByDay(data.studySessions);
+
+  const baselineDays = datesInWindow(baselineStart, baselineEnd, today);
+  const interventionCalendarDays = datesInWindow(experiment.start_date, interventionEnd, today);
+  const washoutDays =
+    experiment.washout_days > 0 ? datesInWindow(washoutStart, washoutEnd, today) : [];
+
+  const adheredDateSet = new Set(
+    experimentDays
+      .filter(
+        (day) =>
+          day.experiment_id === experiment.id &&
+          day.adhered === true &&
+          day.day_date >= experiment.start_date &&
+          day.day_date <= interventionEnd &&
+          day.day_date <= today,
+      )
+      .map((day) => day.day_date),
+  );
+  const adheredDays = adheredDateSet.size;
+  const interventionSampleDays =
+    adheredDays >= CORRELATION_PROVISIONAL_N
+      ? interventionCalendarDays.filter((day) => adheredDateSet.has(day))
+      : interventionCalendarDays;
+
+  const shared = {
+    metricsByDate,
+    focusByDay,
+    tasks: data.tasks,
+    habits: data.habits,
+    habitLogs: data.habitLogs,
+    timezone: data.timezone,
+  };
+
+  const baseline = computePhaseStats({ ...shared, days: baselineDays, adheredDays: 0 });
+  const intervention = computePhaseStats({
+    ...shared,
+    days: interventionSampleDays,
+    adheredDays,
+  });
+  const washout = computePhaseStats({ ...shared, days: washoutDays, adheredDays: 0 });
+
+  const baselineRecoveryN = baselineDays.filter(
+    (day) => toNum(metricsByDate.get(day)?.recovery_score) != null,
+  ).length;
+  const interventionRecoveryN = interventionSampleDays.filter(
+    (day) => toNum(metricsByDate.get(day)?.recovery_score) != null,
+  ).length;
+  const baselineHrvN = baselineDays.filter(
+    (day) => toNum(metricsByDate.get(day)?.hrv_rmssd_milli) != null,
+  ).length;
+  const interventionHrvN = interventionSampleDays.filter(
+    (day) => toNum(metricsByDate.get(day)?.hrv_rmssd_milli) != null,
+  ).length;
+  const baselineRhrN = baselineDays.filter(
+    (day) => toNum(metricsByDate.get(day)?.resting_heart_rate) != null,
+  ).length;
+  const interventionRhrN = interventionSampleDays.filter(
+    (day) => toNum(metricsByDate.get(day)?.resting_heart_rate) != null,
+  ).length;
+  const baselineSleepN = baselineDays.filter(
+    (day) => toNum(metricsByDate.get(day)?.sleep_duration_min) != null,
+  ).length;
+  const interventionSleepN = interventionSampleDays.filter(
+    (day) => toNum(metricsByDate.get(day)?.sleep_duration_min) != null,
+  ).length;
+
+  const state: InsightReadiness =
+    baseline.days >= 5 && interventionCalendarDays.length >= 7
+      ? 'ready'
+      : baseline.days >= 3 && interventionCalendarDays.length >= 3
+        ? 'provisional'
+        : 'locked';
+
+  return {
+    experimentId: experiment.id,
+    phase,
+    dayNumber,
+    baselineStart,
+    baselineEnd,
+    interventionEnd,
+    washoutEnd,
+    baseline,
+    intervention,
+    washout,
+    deltas: {
+      recovery: metricDelta(
+        intervention.avgRecovery,
+        baseline.avgRecovery,
+        interventionRecoveryN,
+        baselineRecoveryN,
+        0,
+      ),
+      hrv: metricDelta(intervention.avgHrv, baseline.avgHrv, interventionHrvN, baselineHrvN, 1),
+      rhr: metricDelta(intervention.avgRhr, baseline.avgRhr, interventionRhrN, baselineRhrN, 1),
+      sleepMin: metricDelta(
+        intervention.avgSleepMin,
+        baseline.avgSleepMin,
+        interventionSleepN,
+        baselineSleepN,
+        0,
+      ),
+      focusMin: metricDelta(
+        intervention.avgFocusMin,
+        baseline.avgFocusMin,
+        interventionSampleDays.length,
+        baselineDays.length,
+        0,
+      ),
+    },
+    state,
+  };
+}
+
+function recoveryOn(
+  metricsByDate: Map<string, WhoopDailyMetric>,
+  dayDate: string,
+): number | null {
+  return toNum(metricsByDate.get(dayDate)?.recovery_score);
+}
+
+function lagRecoveries(
+  days: string[],
+  lag: number,
+  metricsByDate: Map<string, WhoopDailyMetric>,
+): number[] {
+  const values: number[] = [];
+  for (const day of days) {
+    const rec = recoveryOn(metricsByDate, shiftDayDate(day, lag));
+    if (rec != null) values.push(rec);
+  }
+  return values;
+}
+
+function lagDeltaVsNon(
+  exposedDays: string[],
+  nonExposedDays: string[],
+  lag: number,
+  metricsByDate: Map<string, WhoopDailyMetric>,
+): number | null {
+  const exposed = lagRecoveries(exposedDays, lag, metricsByDate);
+  const nonExposed = lagRecoveries(nonExposedDays, lag, metricsByDate);
+  if (exposed.length < CORRELATION_PROVISIONAL_N || nonExposed.length < CORRELATION_PROVISIONAL_N) {
+    return null;
+  }
+  const exposedMean = mean(exposed, 0);
+  const nonMean = mean(nonExposed, 0);
+  if (exposedMean == null || nonMean == null) return null;
+  return Math.round(exposedMean - nonMean);
+}
+
+function computeLagDiscovery(params: {
+  cutoffDate: string;
+  todayDate: string;
+  metricsByDate: Map<string, WhoopDailyMetric>;
+  hydrationLogs: HydrationLog[];
+  goalMl: number;
+  whoopWorkouts: WhoopWorkout[];
+  workoutSessions: Array<WorkoutSession & { sets: WorkoutSet[] }>;
+  habits: Habit[];
+  habitLogs: HabitLog[];
+  studySessions: StudySession[];
+}): LagDiscovery {
+  const rangeDays = eachDayInclusive(params.cutoffDate, params.todayDate);
+  const waterByDay = hydrationMlByDay(params.hydrationLogs);
+  const focusByDay = focusMinByDay(params.studySessions);
+
+  const workoutDays = new Set<string>();
+  for (const workout of params.whoopWorkouts) {
+    const day = getWorkoutLocalDayDate(workout);
+    if (day >= params.cutoffDate && day <= params.todayDate) workoutDays.add(day);
+  }
+  for (const session of params.workoutSessions) {
+    if (session.day_date >= params.cutoffDate && session.day_date <= params.todayDate) {
+      workoutDays.add(session.day_date);
+    }
+  }
+
+  const exposures: Array<{ id: string; label: string; days: string[] }> = [];
+
+  if (params.goalMl > 0) {
+    exposures.push({
+      id: 'hydration-goal',
+      label: 'Hydration goal met',
+      days: rangeDays.filter((day) => (waterByDay.get(day) ?? 0) >= params.goalMl),
+    });
+  }
+
+  exposures.push({
+    id: 'workout-day',
+    label: 'Workout day',
+    days: rangeDays.filter((day) => workoutDays.has(day)),
+  });
+
+  const dailyHabits = params.habits.filter((habit) => !habit.archived && habit.cadence === 'daily');
+  const habitCompletedDays = dailyHabits
+    .map((habit) => {
+      const days = params.habitLogs
+        .filter(
+          (log) =>
+            log.habit_id === habit.id &&
+            log.completed === true &&
+            log.day_date >= params.cutoffDate &&
+            log.day_date <= params.todayDate,
+        )
+        .map((log) => log.day_date);
+      return { habit, days: Array.from(new Set(days)).sort() };
+    })
+    .filter((row) => row.days.length >= CORRELATION_PROVISIONAL_N)
+    .sort((a, b) => b.days.length - a.days.length || a.habit.name.localeCompare(b.habit.name))
+    .slice(0, 3);
+
+  for (const row of habitCompletedDays) {
+    exposures.push({
+      id: `habit:${row.habit.id}`,
+      label: row.habit.name,
+      days: row.days,
+    });
+  }
+
+  const rows: LagDiscoveryRow[] = exposures.slice(0, 5).map((exposure) => {
+    const exposedSet = new Set(exposure.days);
+    const nonExposedDays = rangeDays.filter((day) => !exposedSet.has(day));
+    const lag0 = lagRecoveries(exposure.days, 0, params.metricsByDate);
+    const lag1 = lagRecoveries(exposure.days, 1, params.metricsByDate);
+    const lag2 = lagRecoveries(exposure.days, 2, params.metricsByDate);
+    const lag1Focus: number[] = [];
+    for (const day of exposure.days) {
+      const nextDay = shiftDayDate(day, 1);
+      if (nextDay > params.todayDate) continue;
+      lag1Focus.push(focusByDay.get(nextDay) ?? 0);
+    }
+
+    const sleepVals: number[] = [];
+    const strainVals: number[] = [];
+    const hydrationVals: number[] = [];
+    for (const day of exposure.days) {
+      const metric = params.metricsByDate.get(day);
+      const sleep = toNum(metric?.sleep_duration_min);
+      const strain = toNum(metric?.strain);
+      if (sleep != null) sleepVals.push(sleep);
+      if (strain != null) strainVals.push(strain);
+      hydrationVals.push(waterByDay.get(day) ?? 0);
+    }
+
+    return {
+      id: exposure.id,
+      label: exposure.label,
+      exposureDays: exposure.days.length,
+      lag0Recovery: mean(lag0, 0),
+      lag1Recovery: mean(lag1, 0),
+      lag2Recovery: mean(lag2, 0),
+      lag1DeltaVsNon: lagDeltaVsNon(exposure.days, nonExposedDays, 1, params.metricsByDate),
+      lag2DeltaVsNon: lagDeltaVsNon(exposure.days, nonExposedDays, 2, params.metricsByDate),
+      lag1FocusMin: mean(lag1Focus, 0),
+      lag1Samples: lag1.length,
+      lag2Samples: lag2.length,
+      confounders: {
+        avgSleepMin: mean(sleepVals, 0),
+        avgStrain: mean(strainVals, 1),
+        avgHydrationMl: mean(hydrationVals, 0),
+      },
+    };
+  });
+
+  const ready = rows.some(
+    (row) => row.lag1Samples >= CORRELATION_READY_N && row.lag2Samples >= CORRELATION_READY_N,
+  );
+  const provisional = rows.some(
+    (row) =>
+      row.lag1Samples >= CORRELATION_PROVISIONAL_N && row.lag2Samples >= CORRELATION_PROVISIONAL_N,
+  );
+  const state: InsightReadiness = ready ? 'ready' : provisional ? 'provisional' : 'locked';
+
+  let summary = `Need ${CORRELATION_READY_N}+ paired lag-1 and lag-2 recovery days after a repeated exposure.`;
+  if (state !== 'locked') {
+    const ranked = [...rows]
+      .filter((row) => row.lag1DeltaVsNon != null)
+      .sort((a, b) => Math.abs(b.lag1DeltaVsNon ?? 0) - Math.abs(a.lag1DeltaVsNon ?? 0));
+    const best = ranked[0];
+    const prefix = state === 'provisional' ? 'Early signal: ' : 'Observed lag: ';
+    if (best && best.lag1DeltaVsNon != null) {
+      const sign = best.lag1DeltaVsNon >= 0 ? '+' : '';
+      summary = `${prefix}${best.label} preceded ${best.lag1Recovery ?? '—'}% next-day recovery (n=${best.lag1Samples}), ${sign}${best.lag1DeltaVsNon}% vs non-exposure days.`;
+    } else {
+      const sampleRow = rows.find((row) => row.lag1Samples > 0) ?? rows[0];
+      summary = sampleRow
+        ? `${prefix}${sampleRow.label} has ${sampleRow.lag1Samples} lag-1 and ${sampleRow.lag2Samples} lag-2 recovery samples.`
+        : summary;
+    }
+  }
+
+  return { state, rows, summary };
+}
+
+function computeConsistencyExecution(params: {
+  rangeMetrics: WhoopDailyMetric[];
+  studySessions: StudySession[];
+  tasks: Task[];
+}): ConsistencyExecutionCoupling {
+  const scored = params.rangeMetrics
+    .map((metric) => ({
+      dayDate: metric.day_date,
+      consistency: toNum(metric.sleep_consistency),
+    }))
+    .filter((row): row is { dayDate: string; consistency: number } => row.consistency != null);
+
+  const focusByDay = focusMinByDay(params.studySessions);
+  let highDays = scored.filter((row) => row.consistency >= CONSISTENCY_HIGH_PCT);
+  let lowDays = scored.filter((row) => row.consistency < CONSISTENCY_HIGH_PCT);
+
+  if (
+    highDays.length < CORRELATION_PROVISIONAL_N ||
+    lowDays.length < CORRELATION_PROVISIONAL_N
+  ) {
+    const mid = median(scored.map((row) => row.consistency));
+    if (mid != null) {
+      highDays = scored.filter((row) => row.consistency >= mid);
+      lowDays = scored.filter((row) => row.consistency < mid);
+    }
+  }
+
+  const highFocus = highDays.map((row) => focusByDay.get(row.dayDate) ?? 0);
+  const lowFocus = lowDays.map((row) => focusByDay.get(row.dayDate) ?? 0);
+  const highMit = highDays
+    .map((row) => dailyMitRate(params.tasks, row.dayDate))
+    .filter((value): value is number => value != null);
+  const lowMit = lowDays
+    .map((row) => dailyMitRate(params.tasks, row.dayDate))
+    .filter((value): value is number => value != null);
+
+  const state: InsightReadiness =
+    highDays.length >= CORRELATION_READY_N && lowDays.length >= CORRELATION_READY_N
+      ? 'ready'
+      : highDays.length >= CORRELATION_PROVISIONAL_N && lowDays.length >= CORRELATION_PROVISIONAL_N
+        ? 'provisional'
+        : 'locked';
+
+  const highAvgFocusMin = mean(highFocus, 0);
+  const lowAvgFocusMin = mean(lowFocus, 0);
+  let summary = `Need ${CORRELATION_READY_N}+ high-consistency and ${CORRELATION_READY_N}+ lower-consistency nights to compare same-day focus.`;
+  if (state !== 'locked' && highAvgFocusMin != null && lowAvgFocusMin != null) {
+    const prefix = state === 'provisional' ? 'Early signal: ' : 'Observed difference: ';
+    summary = `${prefix}Higher sleep consistency averaged ${highAvgFocusMin} focus min (n=${highDays.length}) vs ${lowAvgFocusMin} min on lower-consistency days (n=${lowDays.length}).`;
+  }
+
+  return {
+    state,
+    highConsistencyDays: highDays.length,
+    lowConsistencyDays: lowDays.length,
+    highAvgFocusMin,
+    lowAvgFocusMin,
+    highMitRate: mean(highMit, 2),
+    lowMitRate: mean(lowMit, 2),
+    summary,
+  };
+}
+
+function computeStrainExecution(params: {
+  rangeMetrics: WhoopDailyMetric[];
+  metricsByDate: Map<string, WhoopDailyMetric>;
+  studySessions: StudySession[];
+  avg28d: number | null;
+}): StrainExecutionCoupling {
+  const threshold = (params.avg28d ?? 12) * DELOAD_STRAIN_RATIO;
+  const focusByDay = focusMinByDay(params.studySessions);
+  const highFocus: number[] = [];
+  const baselineFocus: number[] = [];
+  const highNextRec: number[] = [];
+  const baselineNextRec: number[] = [];
+  let highStrainDays = 0;
+  let baselineStrainDays = 0;
+
+  for (const metric of params.rangeMetrics) {
+    const strain = toNum(metric.strain);
+    if (strain == null) continue;
+    const focus = focusByDay.get(metric.day_date) ?? 0;
+    const nextRec = recoveryOn(params.metricsByDate, shiftDayDate(metric.day_date, 1));
+    if (strain >= threshold) {
+      highStrainDays += 1;
+      highFocus.push(focus);
+      if (nextRec != null) highNextRec.push(nextRec);
+    } else {
+      baselineStrainDays += 1;
+      baselineFocus.push(focus);
+      if (nextRec != null) baselineNextRec.push(nextRec);
+    }
+  }
+
+  const state: InsightReadiness =
+    highStrainDays >= CORRELATION_READY_N && baselineStrainDays >= CORRELATION_READY_N
+      ? 'ready'
+      : highStrainDays >= CORRELATION_PROVISIONAL_N &&
+          baselineStrainDays >= CORRELATION_PROVISIONAL_N
+        ? 'provisional'
+        : 'locked';
+
+  const highStrainAvgFocusMin = mean(highFocus, 0);
+  const baselineStrainAvgFocusMin = mean(baselineFocus, 0);
+  const highStrainNextRecovery = mean(highNextRec, 0);
+  const baselineStrainNextRecovery = mean(baselineNextRec, 0);
+
+  let summary = `Need ${CORRELATION_READY_N}+ high-strain and ${CORRELATION_READY_N}+ baseline-strain days to compare focus and next-day recovery.`;
+  if (state !== 'locked' && highStrainAvgFocusMin != null && baselineStrainAvgFocusMin != null) {
+    const prefix = state === 'provisional' ? 'Early signal: ' : 'Observed difference: ';
+    summary = `${prefix}High-strain days averaged ${highStrainAvgFocusMin} focus min (n=${highStrainDays}) vs ${baselineStrainAvgFocusMin} min on baseline-strain days (n=${baselineStrainDays}).`;
+  }
+
+  return {
+    state,
+    highStrainDays,
+    baselineStrainDays,
+    highStrainAvgFocusMin,
+    baselineStrainAvgFocusMin,
+    highStrainNextRecovery,
+    baselineStrainNextRecovery,
+    summary,
+  };
+}
+
+function isWorkingStrengthSet(set: WorkoutSet): boolean {
+  return set.is_warmup !== true && set.unit === 'reps' && Number(set.weight_lb) > 0;
+}
+
+function computeStrengthAnalytics(params: {
+  workoutSessions: Array<WorkoutSession & { sets: WorkoutSet[] }>;
+  whoopWorkouts: WhoopWorkout[];
+  metricsByDate: Map<string, WhoopDailyMetric>;
+  strains7d: number[];
+  strains28d: number[];
+}): StrengthAnalytics {
+  const chronological = [...params.workoutSessions].sort((a, b) => {
+    if (a.day_date !== b.day_date) return a.day_date < b.day_date ? -1 : 1;
+    return a.started_at < b.started_at ? -1 : a.started_at > b.started_at ? 1 : 0;
+  });
+
+  const byExercise = new Map<
+    string,
+    {
+      exerciseName: string;
+      muscleGroup: MuscleGroup;
+      points: Exercise1RMPoint[];
+    }
+  >();
+
+  for (const session of chronological) {
+    const grouped = new Map<string, WorkoutSet[]>();
+    for (const set of session.sets) {
+      if (!isWorkingStrengthSet(set)) continue;
+      const list = grouped.get(set.exercise_slug) ?? [];
+      list.push(set);
+      grouped.set(set.exercise_slug, list);
+    }
+
+    for (const [slug, sets] of grouped.entries()) {
+      let bestSet = sets[0];
+      let bestEst = estimate1RM(Number(bestSet.weight_lb), bestSet.reps);
+      for (const set of sets.slice(1)) {
+        const est = estimate1RM(Number(set.weight_lb), set.reps);
+        if (est > bestEst) {
+          bestEst = est;
+          bestSet = set;
+        }
+      }
+      if (bestEst <= 0) continue;
+      const current = byExercise.get(slug) ?? {
+        exerciseName: bestSet.exercise_name,
+        muscleGroup: asMuscleGroup(bestSet.muscle_group),
+        points: [],
+      };
+      current.exerciseName = bestSet.exercise_name;
+      current.muscleGroup = asMuscleGroup(bestSet.muscle_group);
+      current.points.push({
+        dayDate: session.day_date,
+        est1rm: bestEst,
+        topWeightLb: Number(bestSet.weight_lb),
+        topReps: bestSet.reps,
+        workingSets: sets.length,
+      });
+      byExercise.set(slug, current);
+    }
+  }
+
+  const allTrajectories: Exercise1RMTrajectory[] = Array.from(byExercise.entries())
+    .filter(([, row]) => row.points.length >= 1)
+    .map(([exerciseSlug, row]) => {
+      const latestEst1rm = row.points[row.points.length - 1].est1rm;
+      const bestEst1rm = Math.max(...row.points.map((point) => point.est1rm));
+      const deltaVsFirst =
+        row.points.length >= 2
+          ? roundDelta(latestEst1rm - row.points[0].est1rm, 1)
+          : null;
+      return {
+        exerciseSlug,
+        exerciseName: row.exerciseName,
+        muscleGroup: row.muscleGroup,
+        points: row.points,
+        latestEst1rm,
+        bestEst1rm,
+        deltaVsFirst,
+      };
+    })
+    .sort((a, b) => {
+      const aDate = a.points[a.points.length - 1]?.dayDate ?? '';
+      const bDate = b.points[b.points.length - 1]?.dayDate ?? '';
+      if (aDate !== bDate) return aDate < bDate ? 1 : -1;
+      return b.points.length - a.points.length;
+    });
+  const trajectories = allTrajectories.slice(0, STRENGTH_TRAJECTORY_CAP);
+
+  const avg7d = params.strains7d.length >= 5 ? mean(params.strains7d, 1) : null;
+  const avg28d = params.strains28d.length >= 14 ? mean(params.strains28d, 1) : null;
+  const strainRatio =
+    avg7d != null && avg28d != null && avg28d > 0 ? roundDelta(avg7d / avg28d, 2) : null;
+
+  const decliningExercises: string[] = [];
+  for (const trajectory of allTrajectories) {
+    if (trajectory.points.length < 4) continue;
+    const latest = trajectory.points[trajectory.points.length - 1].est1rm;
+    const prev3 = trajectory.points.slice(-4, -1).map((point) => point.est1rm);
+    const prevAvg = mean(prev3, 1);
+    if (prevAvg != null && prevAvg > 0 && latest <= prevAvg * (1 - DELOAD_1RM_DROP)) {
+      decliningExercises.push(trajectory.exerciseName);
+    }
+  }
+
+  const deloadSignal: DeloadSignal | null =
+    strainRatio != null &&
+    strainRatio >= DELOAD_STRAIN_RATIO &&
+    params.strains7d.length >= 5 &&
+    params.strains28d.length >= 14 &&
+    decliningExercises.length >= 2
+      ? {
+          active: true,
+          reason: `7d/28d strain ratio ${strainRatio} with ${decliningExercises.length} lifts down ≥5% vs their prior 3 sessions.`,
+          decliningExercises,
+          strainRatio,
+        }
+      : null;
+
+  const whoopStrainByDay = new Map<string, number>();
+  for (const workout of params.whoopWorkouts) {
+    const day = getWorkoutLocalDayDate(workout);
+    const strain = toNum(workout.strain);
+    if (strain == null) continue;
+    whoopStrainByDay.set(day, Math.max(whoopStrainByDay.get(day) ?? 0, strain));
+  }
+
+  interface PairedStrengthSession {
+    volume: number;
+    whoopStrain: number;
+    nextRecovery: number;
+  }
+  const paired: PairedStrengthSession[] = [];
+  for (const session of chronological) {
+    const volume = Number(session.total_volume_lb || 0);
+    if (volume <= 0) continue;
+    const dailyStrain = toNum(params.metricsByDate.get(session.day_date)?.strain);
+    const workoutStrain = whoopStrainByDay.get(session.day_date) ?? null;
+    const whoopStrain = dailyStrain ?? workoutStrain;
+    const nextRecovery = recoveryOn(params.metricsByDate, shiftDayDate(session.day_date, 1));
+    if (whoopStrain == null || nextRecovery == null) continue;
+    paired.push({ volume, whoopStrain, nextRecovery });
+  }
+
+  const volumeMedian = median(paired.map((row) => row.volume));
+  const highVol = volumeMedian == null ? [] : paired.filter((row) => row.volume >= volumeMedian);
+  const lowVol = volumeMedian == null ? [] : paired.filter((row) => row.volume < volumeMedian);
+
+  const bridgeState: InsightReadiness =
+    highVol.length >= CORRELATION_READY_N && lowVol.length >= CORRELATION_READY_N
+      ? 'ready'
+      : highVol.length >= CORRELATION_PROVISIONAL_N && lowVol.length >= CORRELATION_PROVISIONAL_N
+        ? 'provisional'
+        : 'locked';
+
+  const highVolNextRecovery = mean(
+    highVol.map((row) => row.nextRecovery),
+    0,
+  );
+  const lowVolNextRecovery = mean(
+    lowVol.map((row) => row.nextRecovery),
+    0,
+  );
+
+  let bridgeSummary = `Need ${CORRELATION_READY_N}+ paired strength sessions above and below median volume to compare next-day recovery.`;
+  if (bridgeState !== 'locked' && highVolNextRecovery != null && lowVolNextRecovery != null) {
+    const prefix = bridgeState === 'provisional' ? 'Early signal: ' : 'Observed difference: ';
+    bridgeSummary = `${prefix}Higher-volume sessions preceded ${highVolNextRecovery}% next-day recovery (n=${highVol.length}) vs ${lowVolNextRecovery}% after lower-volume sessions (n=${lowVol.length}).`;
+  }
+
+  const strainBridge: StrengthStrainBridge = {
+    state: bridgeState,
+    pairedSessions: paired.length,
+    avgSessionVolumeLb: mean(
+      paired.map((row) => row.volume),
+      0,
+    ),
+    avgWhoopStrain: mean(
+      paired.map((row) => row.whoopStrain),
+      1,
+    ),
+    highVolNextRecovery,
+    lowVolNextRecovery,
+    summary: bridgeSummary,
+  };
+
+  return { trajectories, deloadSignal, strainBridge };
+}
+
+function computeSubjectMastery(params: {
+  todayDate: string;
+  studySessions: StudySession[];
+  goals: Goal[];
+}): SubjectMasteryRow[] {
+  const cutoff90 = shiftDayDate(params.todayDate, -89);
+  const cutoff30 = shiftDayDate(params.todayDate, -29);
+  const goalTitleById = new Map(params.goals.map((goal) => [goal.id, goal.title]));
+
+  const grouped = new Map<
+    string,
+    {
+      subject: string;
+      minutes30d: number;
+      minutes90d: number;
+      sessions90d: number;
+      focus: number[];
+      lastDate: string;
+      goalCounts: Map<string, number>;
+    }
+  >();
+
+  for (const session of params.studySessions) {
+    if (session.day_date < cutoff90 || session.day_date > params.todayDate) continue;
+    const display = session.subject.trim() || 'General';
+    const key = display.toLowerCase();
+    const current = grouped.get(key) ?? {
+      subject: display,
+      minutes30d: 0,
+      minutes90d: 0,
+      sessions90d: 0,
+      focus: [],
+      lastDate: session.day_date,
+      goalCounts: new Map<string, number>(),
+    };
+    current.minutes90d += session.duration_min;
+    current.sessions90d += 1;
+    if (session.day_date >= cutoff30) current.minutes30d += session.duration_min;
+    if (session.focus_rating != null) current.focus.push(session.focus_rating);
+    if (session.day_date > current.lastDate) current.lastDate = session.day_date;
+    if (session.goal_id) {
+      current.goalCounts.set(session.goal_id, (current.goalCounts.get(session.goal_id) ?? 0) + 1);
+    }
+    grouped.set(key, current);
+  }
+
+  return Array.from(grouped.values())
+    .map((row) => {
+      let linkedGoalTitle: string | null = null;
+      let bestCount = 0;
+      for (const [goalId, count] of row.goalCounts.entries()) {
+        if (count > bestCount && goalTitleById.has(goalId)) {
+          bestCount = count;
+          linkedGoalTitle = goalTitleById.get(goalId) ?? null;
+        }
+      }
+      return {
+        subject: row.subject,
+        minutes30d: row.minutes30d,
+        minutes90d: row.minutes90d,
+        sessions90d: row.sessions90d,
+        avgFocus: mean(row.focus, 1),
+        lastDate: row.lastDate,
+        linkedGoalTitle,
+      };
+    })
+    .sort((a, b) => b.minutes90d - a.minutes90d || a.subject.localeCompare(b.subject))
+    .slice(0, SUBJECT_MASTERY_CAP);
+}
+
 export function computePersonalInsights(params: {
   range: OSRange;
   todayDate: string;
@@ -858,6 +1778,7 @@ export function computePersonalInsights(params: {
   tasks?: Task[];
   habits?: Habit[];
   habitLogs?: HabitLog[];
+  goals?: Goal[];
 }): PersonalInsights {
   const {
     range,
@@ -873,6 +1794,7 @@ export function computePersonalInsights(params: {
     tasks = [],
     habits = [],
     habitLogs = [],
+    goals = [],
   } = params;
 
   const allMetrics = rawMetrics.filter(isSubstantiveWhoopDay);
@@ -1727,6 +2649,42 @@ export function computePersonalInsights(params: {
     });
   }
 
+  const lagDiscovery = computeLagDiscovery({
+    cutoffDate,
+    todayDate,
+    metricsByDate,
+    hydrationLogs,
+    goalMl,
+    whoopWorkouts,
+    workoutSessions,
+    habits,
+    habitLogs,
+    studySessions,
+  });
+  const consistencyExecution = computeConsistencyExecution({
+    rangeMetrics,
+    studySessions,
+    tasks,
+  });
+  const strainExecution = computeStrainExecution({
+    rangeMetrics,
+    metricsByDate,
+    studySessions,
+    avg28d: strainLoad.avg28d,
+  });
+  const strengthAnalytics = computeStrengthAnalytics({
+    workoutSessions,
+    whoopWorkouts,
+    metricsByDate,
+    strains7d,
+    strains28d,
+  });
+  const subjectMastery = computeSubjectMastery({
+    todayDate,
+    studySessions,
+    goals,
+  });
+
   return {
     range,
     syncedDaysInRange: rangeMetrics.length,
@@ -1750,6 +2708,11 @@ export function computePersonalInsights(params: {
     executionConsistency,
     circadianFocusWindow,
     nextUnlocks: nextUnlocks.slice(0, 3),
+    lagDiscovery,
+    consistencyExecution,
+    strainExecution,
+    strengthAnalytics,
+    subjectMastery,
     hrvPeak: rangeHrvs.length > 0 ? Math.round(Math.max(...rangeHrvs)) : null,
     rhrFloor: rangeRhrs.length > 0 ? Math.round(Math.min(...rangeRhrs)) : null,
   };

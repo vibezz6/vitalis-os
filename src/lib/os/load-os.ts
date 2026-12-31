@@ -28,6 +28,17 @@ import type {
 const STALE_SYNC_MS = 30 * 60_000;
 const ERROR_BACKOFF_MS = 15 * 60_000;
 
+/** Prefer working sets for ghosts/recency; if a session only logged warm-ups, keep those sets. */
+function sessionsForWorkingSetStats(
+  sessions: Array<WorkoutSession & { sets: WorkoutSet[] }>,
+): Array<WorkoutSession & { sets: WorkoutSet[] }> {
+  return sessions.map((session) => {
+    const workingSets = session.sets.filter((set) => set.is_warmup !== true);
+    if (workingSets.length === 0) return session;
+    return { ...session, sets: workingSets };
+  });
+}
+
 export async function loadOSPayloadForUser(
   supabase: SupabaseClient<Database>,
   user: { id: string; email?: string | null },
@@ -102,6 +113,8 @@ export async function loadOSPayloadForUser(
     archivedHabitsRes,
     vaultRes,
     reviewsRes,
+    experimentsRes,
+    experimentDaysRes,
   ] = await Promise.all([
     supabase
       .from('whoop_connections')
@@ -228,6 +241,18 @@ export async function loadOSPayloadForUser(
       .eq('user_id', user.id)
       .order('week_start_date', { ascending: false })
       .limit(104),
+    supabase
+      .from('experiments')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('start_date', { ascending: false })
+      .limit(50),
+    supabase
+      .from('experiment_days')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('day_date', { ascending: false })
+      .limit(1000),
   ]);
 
   const queryError =
@@ -249,7 +274,9 @@ export async function loadOSPayloadForUser(
     scratchpadRes.error ||
     archivedHabitsRes.error ||
     vaultRes.error ||
-    reviewsRes.error;
+    reviewsRes.error ||
+    experimentsRes.error ||
+    experimentDaysRes.error;
   if (queryError) {
     throw new Error(queryError.message || 'Database query failed');
   }
@@ -317,8 +344,9 @@ export async function loadOSPayloadForUser(
   }));
   const workoutTemplates = [...userTemplates, ...BUILTIN_TEMPLATES];
 
-  const muscleRecency = computeMuscleRecency(workoutSessions, todayDate, nowMs);
-  const exerciseGhosts = computeExerciseGhosts(workoutSessions);
+  const workingSetSessions = sessionsForWorkingSetStats(workoutSessions);
+  const muscleRecency = computeMuscleRecency(workingSetSessions, todayDate, nowMs);
+  const exerciseGhosts = computeExerciseGhosts(workingSetSessions);
 
   const allHydrationLogs = hydrationRes.data ?? [];
   const hydrationByDay: Record<string, number> = {};
@@ -457,6 +485,8 @@ export async function loadOSPayloadForUser(
     scratchpad,
     vaultItems,
     weeklyReviews,
+    experiments: experimentsRes.data ?? [],
+    experimentDays: experimentDaysRes.data ?? [],
     activeFocus,
     dayArchive,
     stats: {

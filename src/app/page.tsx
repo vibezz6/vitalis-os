@@ -482,6 +482,11 @@ function SleepCard({ data }: { data: OSPayload }) {
           inBed != null ? `In bed ${formatMinutes(inBed)}` : null,
           respiratory != null ? `${respiratory.toFixed(1)} rpm` : null,
           sleepDebt != null && sleepDebt > 0 ? `Debt ${formatMinutes(sleepDebt)}` : null,
+          primary?.nap_total_min != null && primary.nap_total_min > 0
+            ? primary.nap_count != null && primary.nap_count > 0
+              ? `${primary.nap_count} nap · ${primary.nap_total_min}m`
+              : `+${primary.nap_total_min}m nap`
+            : null,
           windowLabel,
         ]}
       />

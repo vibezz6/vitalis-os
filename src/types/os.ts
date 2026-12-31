@@ -58,6 +58,9 @@ export type GoalMilestone = Tables<'goal_milestones'>;
 export type Scratchpad = Tables<'scratchpad'>;
 export type VaultItem = Tables<'vault_items'>;
 export type WeeklyReviewRow = Tables<'weekly_reviews'>;
+export type ExperimentStatus = 'active' | 'completed' | 'abandoned';
+export type Experiment = Tables<'experiments'>;
+export type ExperimentDay = Tables<'experiment_days'>;
 
 export interface WeeklyReviewHorizonSnapshot {
   goalId: string;
@@ -353,6 +356,139 @@ export interface InsightUnlockHint {
   remaining: string;
 }
 
+export interface ExperimentPhaseStats {
+  days: number;
+  adheredDays: number;
+  avgRecovery: number | null;
+  avgHrv: number | null;
+  avgRhr: number | null;
+  avgSleepMin: number | null;
+  avgFocusMin: number | null;
+  mitCompletionRate: number | null;
+  protocolRate: number | null;
+}
+
+export interface ExperimentReport {
+  experimentId: string;
+  phase: 'upcoming' | 'active' | 'washout' | 'finished';
+  dayNumber: number;
+  baselineStart: string;
+  baselineEnd: string;
+  interventionEnd: string;
+  washoutEnd: string;
+  baseline: ExperimentPhaseStats;
+  intervention: ExperimentPhaseStats;
+  washout: ExperimentPhaseStats;
+  deltas: {
+    recovery: number | null;
+    hrv: number | null;
+    rhr: number | null;
+    sleepMin: number | null;
+    focusMin: number | null;
+  };
+  state: InsightReadiness;
+}
+
+export interface LagConfounderStrip {
+  avgSleepMin: number | null;
+  avgStrain: number | null;
+  avgHydrationMl: number | null;
+}
+
+export interface LagDiscoveryRow {
+  id: string;
+  label: string;
+  exposureDays: number;
+  lag0Recovery: number | null;
+  lag1Recovery: number | null;
+  lag2Recovery: number | null;
+  lag1DeltaVsNon: number | null;
+  lag2DeltaVsNon: number | null;
+  lag1FocusMin: number | null;
+  lag1Samples: number;
+  lag2Samples: number;
+  confounders: LagConfounderStrip;
+}
+
+export interface LagDiscovery {
+  state: InsightReadiness;
+  rows: LagDiscoveryRow[];
+  summary: string;
+}
+
+export interface ConsistencyExecutionCoupling {
+  state: InsightReadiness;
+  highConsistencyDays: number;
+  lowConsistencyDays: number;
+  highAvgFocusMin: number | null;
+  lowAvgFocusMin: number | null;
+  highMitRate: number | null;
+  lowMitRate: number | null;
+  summary: string;
+}
+
+export interface StrainExecutionCoupling {
+  state: InsightReadiness;
+  highStrainDays: number;
+  baselineStrainDays: number;
+  highStrainAvgFocusMin: number | null;
+  baselineStrainAvgFocusMin: number | null;
+  highStrainNextRecovery: number | null;
+  baselineStrainNextRecovery: number | null;
+  summary: string;
+}
+
+export interface Exercise1RMPoint {
+  dayDate: string;
+  est1rm: number;
+  topWeightLb: number;
+  topReps: number;
+  workingSets: number;
+}
+
+export interface Exercise1RMTrajectory {
+  exerciseSlug: string;
+  exerciseName: string;
+  muscleGroup: MuscleGroup;
+  points: Exercise1RMPoint[];
+  latestEst1rm: number;
+  bestEst1rm: number;
+  deltaVsFirst: number | null;
+}
+
+export interface DeloadSignal {
+  active: boolean;
+  reason: string;
+  decliningExercises: string[];
+  strainRatio: number | null;
+}
+
+export interface StrengthStrainBridge {
+  state: InsightReadiness;
+  pairedSessions: number;
+  avgSessionVolumeLb: number | null;
+  avgWhoopStrain: number | null;
+  highVolNextRecovery: number | null;
+  lowVolNextRecovery: number | null;
+  summary: string;
+}
+
+export interface SubjectMasteryRow {
+  subject: string;
+  minutes30d: number;
+  minutes90d: number;
+  sessions90d: number;
+  avgFocus: number | null;
+  lastDate: string;
+  linkedGoalTitle: string | null;
+}
+
+export interface StrengthAnalytics {
+  trajectories: Exercise1RMTrajectory[];
+  deloadSignal: DeloadSignal | null;
+  strainBridge: StrengthStrainBridge;
+}
+
 export interface PersonalInsights {
   range: OSRange;
   syncedDaysInRange: number;
@@ -376,6 +512,11 @@ export interface PersonalInsights {
   executionConsistency: ExecutionConsistency;
   circadianFocusWindow: CircadianFocusWindow;
   nextUnlocks: InsightUnlockHint[];
+  lagDiscovery: LagDiscovery;
+  consistencyExecution: ConsistencyExecutionCoupling;
+  strainExecution: StrainExecutionCoupling;
+  strengthAnalytics: StrengthAnalytics;
+  subjectMastery: SubjectMasteryRow[];
   hrvPeak: number | null;
   rhrFloor: number | null;
 }
@@ -451,6 +592,8 @@ export interface OSPayload {
   scratchpad: Scratchpad | null;
   vaultItems: VaultItem[];
   weeklyReviews: WeeklyReview[];
+  experiments: Experiment[];
+  experimentDays: ExperimentDay[];
   activeFocus: ActiveFocusSession | null;
   dayArchive: DaySummary[];
   stats: {

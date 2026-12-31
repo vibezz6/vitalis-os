@@ -37,6 +37,8 @@ export async function GET(request: Request) {
     scratchpad,
     vaultItems,
     weeklyReviews,
+    experiments,
+    experimentDays,
   ] = await Promise.all([
     supabase.from('profiles').select('*').eq('id', user.id).maybeSingle(),
     supabase
@@ -117,6 +119,16 @@ export async function GET(request: Request) {
       .select('*')
       .eq('user_id', user.id)
       .order('week_start_date', { ascending: false }),
+    supabase
+      .from('experiments')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('start_date', { ascending: false }),
+    supabase
+      .from('experiment_days')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('day_date', { ascending: false }),
   ]);
 
   const queryError =
@@ -138,7 +150,9 @@ export async function GET(request: Request) {
     goalMilestones.error ||
     scratchpad.error ||
     vaultItems.error ||
-    weeklyReviews.error;
+    weeklyReviews.error ||
+    experiments.error ||
+    experimentDays.error;
   if (queryError) {
     return NextResponse.json({ error: queryError.message }, { status: 500 });
   }
@@ -305,6 +319,8 @@ export async function GET(request: Request) {
     scratchpad: scratchpad.data ?? null,
     vaultItems: vaultItems.data ?? [],
     weeklyReviews: weeklyReviews.data ?? [],
+    experiments: experiments.data ?? [],
+    experimentDays: experimentDays.data ?? [],
   };
 
   return new NextResponse(JSON.stringify(exportPayload, null, 2), {
