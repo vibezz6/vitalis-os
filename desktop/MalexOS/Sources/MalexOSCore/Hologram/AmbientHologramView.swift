@@ -1,12 +1,25 @@
 import SwiftUI
 
-public struct AmbientHologramView: View {
-    public var recoveryScore: Double?
-    public var recoveryZone: RecoveryZone
+@MainActor
+final class AmbientHologramModel: ObservableObject {
+    @Published var recoveryScore: Double?
+    @Published var recoveryZone: RecoveryZone = .unknown
+}
 
+public struct AmbientHologramView: View {
+    @ObservedObject var model: AmbientHologramModel
+
+    @MainActor
     public init(recoveryScore: Double?, recoveryZone: RecoveryZone) {
-        self.recoveryScore = recoveryScore
-        self.recoveryZone = recoveryZone
+        let model = AmbientHologramModel()
+        model.recoveryScore = recoveryScore
+        model.recoveryZone = recoveryZone
+        self.model = model
+    }
+
+    @MainActor
+    init(model: AmbientHologramModel) {
+        self.model = model
     }
 
     public var body: some View {
@@ -38,17 +51,17 @@ public struct AmbientHologramView: View {
     }
 
     private var arcProgress: CGFloat {
-        guard let recoveryScore else { return 0 }
+        guard let recoveryScore = model.recoveryScore else { return 0 }
         return CGFloat(min(100, max(0, recoveryScore)) / 100)
     }
 
     private var centerLabel: String {
-        guard let recoveryScore else { return "—" }
+        guard let recoveryScore = model.recoveryScore else { return "—" }
         return "\(Int(recoveryScore.rounded()))"
     }
 
     private var arcColor: Color {
-        switch recoveryZone {
+        switch model.recoveryZone {
         case .green:
             return Color(red: 31 / 255, green: 214 / 255, blue: 108 / 255)
         case .amber:

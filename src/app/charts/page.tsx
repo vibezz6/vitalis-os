@@ -23,6 +23,7 @@ import {
   shiftDayDate,
 } from '@/lib/analytics/insights';
 import {
+  computeBedtimeGuidance,
   computeHrvTrendBand,
   computeStrainAcwr,
   type HrvTrendBandLabel,
@@ -189,6 +190,15 @@ function formatClockFromMinutes(min: number | null | undefined): string {
   const hours = Math.floor(wrapped / 60);
   const minutes = wrapped % 60;
   return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+
+function formatBedClock(minutes: number): string {
+  const wrapped = ((Math.round(minutes) % 1440) + 1440) % 1440;
+  const hours24 = Math.floor(wrapped / 60);
+  const mins = wrapped % 60;
+  const suffix = hours24 >= 12 ? 'p' : 'a';
+  const hours12 = hours24 % 12 === 0 ? 12 : hours24 % 12;
+  return `${hours12}:${String(mins).padStart(2, '0')}${suffix}`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -819,7 +829,15 @@ function ChartsContent({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
         <RecoveryCard days={days} selection={selection} strainLoad={insights.strainLoad} />
         <HrvCard days={days} selection={selection} insights={insights} />
-        <SleepCard days={days} selection={selection} insights={insights} timezone={data.timezone} />
+        <SleepCard
+          days={days}
+          selection={selection}
+          insights={insights}
+          timezone={data.timezone}
+          metrics={data.allHistoryMetrics}
+          primary={data.currentVitals.primary}
+          todayDate={data.todayDate}
+        />
         <HydrationRecordsCard data={data} selection={selection} />
       </div>
 
@@ -1350,7 +1368,16 @@ function SleepCard({
   selection,
   insights,
   timezone,
-}: ChartProps & { insights: PersonalInsights; timezone: string }) {
+  metrics,
+  primary,
+  todayDate,
+}: ChartProps & {
+  insights: PersonalInsights;
+  timezone: string;
+  metrics: WhoopDailyMetric[];
+  primary: WhoopDailyMetric | null;
+  todayDate: string;
+}) {
   const nights = useMemo(() => days.map((d) => d.metric).filter(isNight), [days]);
   const { sleep } = insights;
   const latest = nights[nights.length - 1] ?? null;
@@ -1358,6 +1385,24 @@ function SleepCard({
   const duration = num(selectedNight?.sleep_duration_min) ?? sleep.avgDurationMin;
   const efficiency = num(selectedNight?.sleep_efficiency) ?? sleep.avgEfficiency;
   const debt = num(selectedNight?.sleep_debt_min) ?? sleep.latestDebtMin;
+  const bedtime = useMemo(
+    () => computeBedtimeGuidance(metrics, primary, todayDate),
+    [metrics, primary, todayDate],
+  );
+  const bedtimeClock =
+    bedtime.state !== 'locked' && bedtime.bedMin != null && bedtime.windDownMin != null
+      ? `Target bed ${formatBedClock(bedtime.bedMin)} · Wind-down ${formatBedClock(bedtime.windDownMin)}${
+          bedtime.state === 'provisional' ? ' · early' : ''
+        }`
+      : null;
+  const payoffCopy =
+    bedtime.payoff != null && bedtime.payoff.nights > 0
+      ? `${bedtime.payoff.copy}${
+          bedtime.state !== 'locked' && bedtime.payoff.payoffBedMin != null
+            ? ` · Payoff bed ${formatBedClock(bedtime.payoff.payoffBedMin)}`
+            : ''
+        }`
+      : null;
 
   return (
     <section aria-labelledby="matrix-sleep" className={CARD}>
@@ -1414,6 +1459,17 @@ function SleepCard({
           </>
         ) : null}
       </dl>
+
+      {bedtimeClock || payoffCopy ? (
+        <div className="flex flex-col gap-1">
+          {bedtimeClock ? (
+            <p className={`${METRIC_SM} text-sleep-indigo`}>{bedtimeClock}</p>
+          ) : null}
+          {payoffCopy ? (
+            <p className={`${METRIC_SM} text-on-surface-variant`}>{payoffCopy}</p>
+          ) : null}
+        </div>
+      ) : null}
 
       {nights.length >= 1 && nights.length <= 3 ? (
         <SleepBreakdown nights={nights} selection={selection} timezone={timezone} />

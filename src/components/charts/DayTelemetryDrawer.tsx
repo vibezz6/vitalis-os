@@ -5,6 +5,12 @@ import { useMemo, useRef } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { getWorkoutLocalDayDate } from '@/lib/analytics/insights';
 import {
+  computeHrPctOfMax,
+  computeTotalSleepNeedMin,
+  extractRawZoneMinutes,
+  type RawHrZoneMinutes,
+} from '@/lib/analytics/physiology';
+import {
   formatBottlesLabel,
   formatDateLong,
   formatMinutes,
@@ -27,6 +33,7 @@ const METRIC_SM = 'font-mono text-[12px] leading-4 tabular-nums';
 const TEXT_LINK =
   'inline-flex items-center whitespace-nowrap rounded-lg font-body text-[13px] text-on-surface transition-opacity duration-100 hover:opacity-75';
 const JOURNAL_PREVIEW_CHARS = 140;
+const WORKOUT_PERCENT_RECORDED_MIN = 90;
 
 export interface DayTelemetryWhoop {
   recovery: number | null;
@@ -34,6 +41,22 @@ export interface DayTelemetryWhoop {
   rhr: number | null;
   sleepMin: number | null;
   strain: number | null;
+  sleepNeedMin: number | null;
+  sleepDebtMin: number | null;
+  sleepPerformance: number | null;
+  sleepEfficiency: number | null;
+  deepMin: number | null;
+  remMin: number | null;
+  lightMin: number | null;
+  respiratoryRate: number | null;
+  spo2: number | null;
+  skinTemp: number | null;
+  napTotalMin: number | null;
+  stepCount: number | null;
+  avgHr: number | null;
+  maxHr: number | null;
+  maxHrPct: number | null;
+  dayZones: RawHrZoneMinutes | null;
 }
 
 export interface DayTelemetryWorkout {
@@ -62,13 +85,88 @@ function toNum(value: number | string | null | undefined): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function whoopFromMetric(metric: WhoopDailyMetric | null | undefined): DayTelemetryWhoop {
+function emptyWhoop(): DayTelemetryWhoop {
   return {
-    recovery: toNum(metric?.recovery_score),
-    hrv: toNum(metric?.hrv_rmssd_milli),
-    rhr: toNum(metric?.resting_heart_rate),
-    sleepMin: toNum(metric?.sleep_duration_min),
-    strain: toNum(metric?.strain),
+    recovery: null,
+    hrv: null,
+    rhr: null,
+    sleepMin: null,
+    strain: null,
+    sleepNeedMin: null,
+    sleepDebtMin: null,
+    sleepPerformance: null,
+    sleepEfficiency: null,
+    deepMin: null,
+    remMin: null,
+    lightMin: null,
+    respiratoryRate: null,
+    spo2: null,
+    skinTemp: null,
+    napTotalMin: null,
+    stepCount: null,
+    avgHr: null,
+    maxHr: null,
+    maxHrPct: null,
+    dayZones: null,
+  };
+}
+
+function workoutPassesQualityFilter(workout: Pick<WhoopWorkout, 'percent_recorded'>): boolean {
+  if (workout.percent_recorded == null) return true;
+  const pct = Number(workout.percent_recorded);
+  return Number.isFinite(pct) && pct >= WORKOUT_PERCENT_RECORDED_MIN;
+}
+
+function sumDayZones(workouts: WhoopWorkout[]): RawHrZoneMinutes | null {
+  let found = false;
+  const acc: RawHrZoneMinutes = { z0: 0, z1: 0, z2: 0, z3: 0, z4: 0, z5: 0, total: 0 };
+  for (const workout of workouts) {
+    if (!workoutPassesQualityFilter(workout)) continue;
+    const zones = extractRawZoneMinutes(workout.zone_durations);
+    if (!zones) continue;
+    found = true;
+    acc.z0 += zones.z0;
+    acc.z1 += zones.z1;
+    acc.z2 += zones.z2;
+    acc.z3 += zones.z3;
+    acc.z4 += zones.z4;
+    acc.z5 += zones.z5;
+    acc.total += zones.total;
+  }
+  return found ? acc : null;
+}
+
+function whoopFromMetric(
+  metric: WhoopDailyMetric | null | undefined,
+  profileMaxHr: number | string | null | undefined,
+  dayZones: RawHrZoneMinutes | null,
+): DayTelemetryWhoop {
+  if (!metric) {
+    return { ...emptyWhoop(), dayZones };
+  }
+  const maxHr = toNum(metric.max_hr);
+  return {
+    recovery: toNum(metric.recovery_score),
+    hrv: toNum(metric.hrv_rmssd_milli),
+    rhr: toNum(metric.resting_heart_rate),
+    sleepMin: toNum(metric.sleep_duration_min),
+    strain: toNum(metric.strain),
+    sleepNeedMin: computeTotalSleepNeedMin(metric),
+    sleepDebtMin: toNum(metric.sleep_debt_min),
+    sleepPerformance: toNum(metric.sleep_performance),
+    sleepEfficiency: toNum(metric.sleep_efficiency),
+    deepMin: toNum(metric.deep_min),
+    remMin: toNum(metric.rem_min),
+    lightMin: toNum(metric.light_min),
+    respiratoryRate: toNum(metric.respiratory_rate),
+    spo2: toNum(metric.spo2_percentage),
+    skinTemp: toNum(metric.skin_temp_celsius),
+    napTotalMin: toNum(metric.nap_total_min),
+    stepCount: toNum(metric.step_count),
+    avgHr: toNum(metric.avg_hr),
+    maxHr,
+    maxHrPct: computeHrPctOfMax(maxHr, profileMaxHr),
+    dayZones,
   };
 }
 
@@ -161,7 +259,7 @@ export function buildDayTelemetryModel(data: OSPayload, selectedDate: string): D
 
   return {
     selectedDate,
-    whoop: whoopFromMetric(whoopMetric),
+    whoop: whoopFromMetric(whoopMetric, data.profile.max_hr, sumDayZones(whoopWorkouts)),
     mac,
     hydrationMl,
     goalMl: data.hydration.goalMl,
@@ -182,6 +280,92 @@ function whoopHasScore(whoop: DayTelemetryWhoop): boolean {
   );
 }
 
+function whoopHasSleepVitals(whoop: DayTelemetryWhoop): boolean {
+  return (
+    whoop.sleepNeedMin != null ||
+    whoop.sleepDebtMin != null ||
+    whoop.sleepPerformance != null ||
+    whoop.sleepEfficiency != null ||
+    whoop.deepMin != null ||
+    whoop.remMin != null ||
+    whoop.lightMin != null ||
+    whoop.respiratoryRate != null ||
+    whoop.spo2 != null ||
+    whoop.skinTemp != null ||
+    (whoop.napTotalMin != null && whoop.napTotalMin > 0)
+  );
+}
+
+function whoopHasCardio(whoop: DayTelemetryWhoop): boolean {
+  return (
+    whoop.avgHr != null ||
+    whoop.maxHr != null ||
+    whoop.stepCount != null ||
+    whoop.dayZones != null
+  );
+}
+
+function dashMinutes(value: number | null): string {
+  return value != null ? formatMinutes(value) : '—';
+}
+
+function dashPercent(value: number | null): string {
+  return value != null ? `${Math.round(value)}%` : '—';
+}
+
+function sleepVitalsCopy(whoop: DayTelemetryWhoop): string {
+  const parts = [
+    `Deep ${dashMinutes(whoop.deepMin)}`,
+    `REM ${dashMinutes(whoop.remMin)}`,
+    `Eff ${dashPercent(whoop.sleepEfficiency)}`,
+    `Perf ${dashPercent(whoop.sleepPerformance)}`,
+    `Debt ${dashMinutes(whoop.sleepDebtMin)}`,
+    `Need ${dashMinutes(whoop.sleepNeedMin)}`,
+  ];
+  if (whoop.napTotalMin != null && whoop.napTotalMin > 0) {
+    parts.push(`Nap ${formatMinutes(whoop.napTotalMin)}`);
+  }
+  parts.push(
+    `Resp ${whoop.respiratoryRate != null ? `${whoop.respiratoryRate.toFixed(1)} rpm` : '—'}`,
+    `SpO₂ ${whoop.spo2 != null ? `${whoop.spo2.toFixed(1)}%` : '—'}`,
+    `Skin ${whoop.skinTemp != null ? `${whoop.skinTemp.toFixed(1)}°C` : '—'}`,
+  );
+  return parts.join(' · ');
+}
+
+function cardioCopy(whoop: DayTelemetryWhoop): string {
+  const hrParts = [
+    whoop.avgHr != null ? `Avg ${Math.round(whoop.avgHr)}` : null,
+    whoop.maxHr != null ? `Max ${Math.round(whoop.maxHr)}` : null,
+  ].filter((part): part is string => part != null);
+  const parts: string[] = [];
+  if (hrParts.length > 0) {
+    parts.push(
+      `${hrParts.join(' · ')} bpm${whoop.maxHrPct != null ? ` (${whoop.maxHrPct}% max)` : ''}`,
+    );
+  } else if (whoop.maxHrPct != null) {
+    parts.push(`${whoop.maxHrPct}% max`);
+  }
+  if (whoop.stepCount != null) {
+    parts.push(`${Math.round(whoop.stepCount).toLocaleString()} steps`);
+  }
+  if (whoop.dayZones) {
+    parts.push(
+      `Z0 ${whoop.dayZones.z0}m`,
+      `Z1 ${whoop.dayZones.z1}m`,
+      `Z2 ${whoop.dayZones.z2}m`,
+      `Z3 ${whoop.dayZones.z3}m`,
+      `Z4 ${whoop.dayZones.z4}m`,
+      `Z5 ${whoop.dayZones.z5}m`,
+    );
+  }
+  return parts.join(' · ');
+}
+
+function formatSwitchRate(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(1);
+}
+
 function macRowCopy(mac: DesktopDayRollup | null): string {
   if (mac == null) return 'Mac · No desktop telemetry';
   const apps = mac.topApps
@@ -193,6 +377,9 @@ function macRowCopy(mac: DesktopDayRollup | null): string {
     `Deep work ${formatMinutes(mac.deepWorkMin)}`,
     `Late-night ${formatMinutes(mac.lateNightScreenMin)}`,
   ];
+  if (mac.contextSwitchesPerHour != null) {
+    parts.push(`${formatSwitchRate(mac.contextSwitchesPerHour)} switches/hr`);
+  }
   if (apps) parts.push(apps);
   return parts.join(' · ');
 }
@@ -223,6 +410,8 @@ export function DayTelemetryDrawer({
     `inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-outline-subtle text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:cursor-not-allowed disabled:opacity-35 ${FOCUS}`;
   const { bottleSizeMl, goalBottles } = data.hydration;
   const showWater = model.hydrationMl != null && (model.hydrationMl > 0 || selectedDate === data.todayDate);
+  const showSleepVitals = whoopHasSleepVitals(model.whoop);
+  const showCardio = whoopHasCardio(model.whoop);
 
   return (
     <section
@@ -259,7 +448,7 @@ export function DayTelemetryDrawer({
             <ChevronRight className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
-        <Link href={`/journal?date=${selectedDate}`} className={`${TEXT_LINK} min-h-11`}>
+        <Link href={`/journal?date=${selectedDate}`} className={`${TEXT_LINK} min-h-11 ${FOCUS}`}>
           Open in Journal →
         </Link>
       </div>
@@ -296,6 +485,20 @@ export function DayTelemetryDrawer({
           <dt className={LABEL}>Mac</dt>
           <dd className={`${METRIC_SM} text-on-surface-variant`}>{macRowCopy(model.mac)}</dd>
         </div>
+
+        {showSleepVitals ? (
+          <div className="flex flex-col gap-1 sm:col-span-2">
+            <dt className={LABEL}>Sleep & vitals</dt>
+            <dd className={`${METRIC_SM} text-on-surface-variant`}>{sleepVitalsCopy(model.whoop)}</dd>
+          </div>
+        ) : null}
+
+        {showCardio ? (
+          <div className="flex flex-col gap-1 sm:col-span-2">
+            <dt className={LABEL}>Cardio & zones</dt>
+            <dd className={`${METRIC_SM} text-on-surface-variant`}>{cardioCopy(model.whoop)}</dd>
+          </div>
+        ) : null}
 
         <div className="flex flex-col gap-1">
           <dt className={LABEL}>Hydration</dt>

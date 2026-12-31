@@ -27,6 +27,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
     private var screenLockObserver: ScreenLockObserver?
     private var presentationGuard: PresentationGuard?
     private var focusLock: FocusLockController?
+    private var focusIdle: FocusIdleController?
     private var lastPolledAt: Date?
 
     public override init() {
@@ -36,7 +37,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
     public func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         activityToken = ProcessInfo.processInfo.beginActivity(
-            options: [.userInitiatedAllowingIdleSystemSleep, .automaticTerminationDisabled],
+            options: [.automaticTerminationDisabled],
             reason: "MalexOS always-on companion"
         )
 
@@ -105,18 +106,26 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
                 self?.applyStatus(status)
             },
             onOffline: { [weak self] lastError in
-                self?.statusItem?.applyOffline(lastError: lastError)
+                self?.handleStatusOffline(lastError)
+            },
+            onCachedStatus: { [weak self] status, cachedAt in
+                self?.applyCachedStatus(status, cachedAt: cachedAt)
             }
         )
         self.poller = poller
 
         let screenLockObserver = ScreenLockObserver(
             onLocked: { [weak self] in
+                self?.activityMonitor?.setScreenLocked(true)
+                self?.poller?.setScreenLocked(true)
                 self?.focusLock?.handleLocked(status: self?.poller?.latestStatus)
                 self?.poller?.pollNow()
             },
             onUnlocked: { [weak self] in
+                self?.activityMonitor?.setScreenLocked(false)
+                self?.poller?.setScreenLocked(false)
                 self?.focusLock?.handleUnlocked(status: self?.poller?.latestStatus)
+                self?.poller?.pollNow()
             }
         )
         self.screenLockObserver = screenLockObserver
@@ -141,15 +150,29 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         )
         self.focusLock = focusLock
 
+        let focusIdle = FocusIdleController(
+            autoPauseProvider: { AppConfig.shared.autoPauseFocusOnIdle },
+            hasCredentialsProvider: { KeychainStore.shared.hasCredentials() },
+            onPauseFocus: { [weak self] in
+                await self?.pauseRunningFocus() ?? false
+            }
+        )
+        self.focusIdle = focusIdle
+
         let activityMonitor = ActivityMonitorService(
             api: api,
             deviceIdProvider: { AppConfig.shared.deviceId },
             idleThresholdProvider: { AppConfig.shared.idleThresholdSec },
             onSample: { [weak self] sample in
                 guard let self else { return }
-                let pres = self.presentationGuard?.snapshot(isCall: sample.isCall) ?? .clear
+                let pres = self.presentationGuard?.snapshot(
+                    isCall: sample.isCall,
+                    frontmostCoversScreen: self.activityMonitor?.lastFrontmostCoversScreen ?? false,
+                    frontmostBundleID: self.activityMonitor?.lastFrontmostBundleID
+                ) ?? .clear
                 self.circadian?.handlePresentation(pres)
                 self.circadian?.handleSample(sample, status: self.poller?.latestStatus)
+                self.focusIdle?.handleSample(sample, status: self.poller?.latestStatus)
             },
             onMorningWake: { [weak self] in
                 self?.handleMorningWake()
@@ -177,6 +200,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             onStop: { [weak self] in
                 Task { @MainActor in
                     _ = await self?.dispatcher?.stopFocus(rating: nil)
+                }
+            },
+            onStopWithRating: { [weak self] rating in
+                Task { @MainActor in
+                    _ = await self?.dispatcher?.stopFocus(rating: rating)
                 }
             },
             onOpenMain: { [weak self] in
@@ -218,7 +246,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
                 self?.spotlight?.toggleSpotlight()
             },
             onScreenOCR: { [weak self] pid in
-                self?.ocr?.captureAndOCR(destination: .vault, targetAppPID: pid)
+                self?.captureOCR(targetAppPID: pid)
             },
             onTogglePause: { [weak self] in
                 self?.toggleTrackingPause()
@@ -241,6 +269,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             onHydrateHalf: { [weak self] in
                 Task { @MainActor in
                     _ = await self?.dispatcher?.hydrateHalf()
+                }
+            },
+            onHydrateUndo: { [weak self] in
+                Task { @MainActor in
+                    await self?.undoLastBottle()
                 }
             },
             onToggleHabit: { [weak self] habitId, completed in
@@ -268,6 +301,22 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
                     _ = await self?.dispatcher?.stopFocus(rating: rating)
                 }
             },
+            onCompleteTask: { [weak self] taskId in
+                Task { @MainActor in
+                    _ = await self?.dispatcher?.completeTask(taskId: taskId, done: true)
+                }
+            },
+            onStartMitFocus: { [weak self] title, taskId in
+                Task { @MainActor in
+                    _ = await self?.dispatcher?.startFocus(
+                        subject: title,
+                        kind: "deep_work",
+                        mode: "countdown",
+                        plannedMin: 50,
+                        taskId: taskId
+                    )
+                }
+            },
             onSyncWhoop: { [weak self] in
                 Task { @MainActor in
                     _ = await self?.dispatcher?.syncWhoop()
@@ -290,7 +339,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
                 self?.spotlight?.toggleSpotlight()
             },
             onScreenOCR: { [weak self] in
-                self?.ocr?.captureAndOCR(destination: .vault, targetAppPID: nil)
+                self?.captureOCR(targetAppPID: nil)
             },
             onBottle: { [weak self] in
                 self?.handleBottleHotKey()
@@ -304,6 +353,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         api.rePairProvider = { [weak webController] in
             await webController?.requestFreshAccessToken()
         }
+        api.rePairOutcomeProvider = { [weak webController] in
+            await webController?.requestFreshAccessTokenResult() ?? .transientFailure("Web shell unavailable.")
+        }
 
         webController.onPaired = { [weak self] in
             self?.poller?.pollNow()
@@ -311,6 +363,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         }
         webController.onPairingStateChanged = { [weak self] in
             self?.preferencesWindow?.refreshStatus()
+        }
+        webController.onVisibilityChanged = { [weak self] visible in
+            self?.poller?.setWindowVisible(visible)
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: .malexHibernateWindow,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.hibernateHiddenWindow()
+            }
         }
 
         let preferencesWindow = PreferencesWindowController(
@@ -326,7 +391,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
                 self?.hologram?.setVisible(visible)
             },
             onDisconnected: { [weak self] in
-                self?.statusItem?.applyOffline(lastError: DesktopAPIError.notAuthenticated.errorDescription)
+                self?.poller?.clearCachedStatus()
+                self?.statusItem?.clearStatusAndApplyOffline(lastError: DesktopAPIError.notAuthenticated.errorDescription)
             },
             onFocusPillChanged: { [weak self] enabled in
                 self?.focusPill?.setEnabled(enabled)
@@ -424,6 +490,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             Task { @MainActor in
                 _ = await self.resumePausedFocus(showToast: true)
             }
+        case NotificationActionID.hydrateBottle:
+            Task { @MainActor in
+                await self.logBottleFromNotification(half: false)
+            }
+        case NotificationActionID.hydrateHalf:
+            Task { @MainActor in
+                await self.logBottleFromNotification(half: true)
+            }
         default:
             break
         }
@@ -462,8 +536,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         hologram?.update(status: status)
         circadian?.handleStatus(status)
         focusLock?.handleStatus(status)
-        mirror?.syncToday(dayDate: status.todayDate)
+        focusIdle?.handleStatus(status)
+        mirror?.syncToday(dayDate: status.todayDate, force: false)
         spotlight?.updateHabits(status.habits.items)
+        spotlight?.updateOpenMits(status.tasks.resolvedOpenMits, localHour: status.circadian.localHour)
         focusPill?.update(status: status)
         if status.desktop.trackingPaused {
             activityMonitor?.setPaused(true)
@@ -477,6 +553,24 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
 
     private func makeDiagnosticsSnapshot() -> DesktopDiagnosticsSnapshot {
         let info = activityMonitor?.diagnosticsInfo()
+        let sample = ProcessResourceSampler.sample()
+        let lifecycle = webController?.lifecycleState.rawValue ?? WebShellLifecycleState.liveVisible.rawValue
+        let webkitMB = webController?.lifecycleState == .hibernated ? 0 : sample.webkitMemoryMB
+        let resources = DesktopResourceDiagnostics(
+            hostMemoryMB: sample.hostMemoryMB,
+            webkitMemoryMB: webkitMB,
+            webkitProcessCount: webController?.lifecycleState == .hibernated ? 0 : sample.webkitProcessCount,
+            webLifecycleState: lifecycle,
+            lastHibernatedAt: webController?.lastHibernatedAt,
+            lastAuthWakeAt: webController?.lastAuthWakeAt,
+            lastTokenRenewAt: webController?.lastTokenRenewAt,
+            lastTokenRenewSource: webController?.lastTokenRenewSource,
+            appNapAllowed: !ActivityScope.isElevated,
+            lowPowerMode: sample.lowPowerMode,
+            thermalState: sample.thermalState,
+            pollIntervalSec: Int(poller?.currentInterval ?? 30),
+            sensorModeLabel: activityMonitor?.sensorModeLabel ?? "5s active"
+        )
         return DesktopDiagnosticsSnapshot(
             paired: keychain?.hasCredentials() ?? false,
             deviceId: config?.deviceId ?? "",
@@ -486,8 +580,74 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             lastUploadedAt: info?.lastUploadedAt,
             lastUploadError: info?.lastUploadError,
             lastPolledAt: lastPolledAt,
-            currentSample: info?.currentSample
+            currentSample: info?.currentSample,
+            resources: resources,
+            statusIsStale: poller?.isStale ?? false,
+            lastStatusCachedAt: poller?.cachedAt
         )
+    }
+
+    private func handleStatusOffline(_ lastError: String?) {
+        guard keychain?.hasCredentials() == true, let status = poller?.latestStatus else {
+            statusItem?.clearStatusAndApplyOffline(lastError: lastError)
+            return
+        }
+        applyCachedStatus(status, cachedAt: poller?.cachedAt ?? Date(), lastError: lastError)
+    }
+
+    private func applyCachedStatus(_ status: DesktopStatus, cachedAt: Date, lastError: String? = nil) {
+        statusItem?.applyCached(status: status, cachedAt: cachedAt, lastError: lastError)
+        hologram?.update(status: status)
+        circadian?.handleStatus(status)
+        focusLock?.handleStatus(status)
+        focusIdle?.handleStatus(status)
+        spotlight?.updateHabits(status.habits.items)
+        spotlight?.updateOpenMits(status.tasks.resolvedOpenMits, localHour: status.circadian.localHour)
+        focusPill?.update(status: status)
+    }
+
+    private func undoLastBottle() async {
+        let result = await dispatcher?.hydrateUndo()
+        guard case .success(let status) = result else { return }
+        let hydration = status?.hydration ?? poller?.latestStatus?.hydration
+        if let hydration {
+            toast?.show("Undo · \(HUDTitleFormatter.formatBottles(hydration.todayBottles))/\(hydration.goalBottles)")
+        } else {
+            toast?.show("Undo last bottle")
+        }
+    }
+
+    private func logBottleFromNotification(half: Bool) async {
+        guard isPaired() else {
+            toast?.show(HUDToastCopy.pairFirst)
+            return
+        }
+        let result = half ? await dispatcher?.hydrateHalf() : await dispatcher?.hydrateBottle()
+        guard case .success(let status) = result else { return }
+        let hydration = status?.hydration ?? poller?.latestStatus?.hydration
+        guard let hydration else { return }
+        toast?.show(
+            HUDToastCopy.bottle(
+                todayBottles: hydration.todayBottles,
+                goalBottles: hydration.goalBottles,
+                half: half
+            )
+        )
+    }
+
+    private func hibernateHiddenWindow() {
+        mainWindow?.window?.orderOut(nil)
+        webController?.handleWindowVisibilityChanged(visible: false)
+        webController?.hibernateNowIfHidden()
+    }
+
+    private func captureOCR(targetAppPID: pid_t?) {
+        Task { @MainActor [weak self] in
+            await ActivityScope.withUserInitiatedActivity(reason: "MalexOS OCR") {
+                self?.ocr?.captureAndOCR(destination: .vault, targetAppPID: targetAppPID)
+                try? await Task.sleep(nanoseconds: 12_000_000_000)
+            }
+        }
     }
 
     private func handleMorningWake() {
@@ -498,7 +658,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             self.poller?.applyExternalStatus(fresh)
             self.applyStatus(fresh)
             self.circadian?.handleMorningWake(status: fresh)
-            self.mirror?.syncToday(dayDate: fresh.todayDate)
+            self.mirror?.syncToday(dayDate: fresh.todayDate, force: true)
             if fresh.wakeBriefing.firstMorningSyncNeeded {
                 await self.repollAfterMorningWhoopSync(previous: fresh)
             }

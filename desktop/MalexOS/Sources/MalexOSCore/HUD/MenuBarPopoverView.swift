@@ -6,6 +6,7 @@ final class MenuBarPopoverModel: ObservableObject {
     @Published var status: DesktopStatus?
     @Published var offline: Bool = true
     @Published var lastError: String?
+    @Published var cachedAt: Date?
     @Published var trackingPaused: Bool = false
     @Published var hologramVisible: Bool = false
     @Published var focusPillEnabled: Bool = true
@@ -19,11 +20,14 @@ struct MenuBarPopoverView: View {
 
     var onHydrateBottle: () -> Void
     var onHydrateHalf: () -> Void
+    var onHydrateUndo: () -> Void
     var onToggleFocus: () -> Void
     var onToggleHabit: (String, Bool) -> Void
     var onStartFocusPreset: (String, String, Int?) -> Void
     var onPauseResumeFocus: () -> Void
     var onStopFocusWithRating: (Int?) -> Void
+    var onCompleteTask: (String) -> Void
+    var onStartMitFocus: (String, String) -> Void
     var onSyncWhoop: () -> Void
     var onToggleFocusPill: () -> Void
     var onOpenSpotlight: () -> Void
@@ -44,6 +48,7 @@ struct MenuBarPopoverView: View {
     private let muted = Color(nsColor: HUDTitleFormatter.color(hex: "#919095"))
     private let water = Color(nsColor: HUDTitleFormatter.color(hex: HUDTitleFormatter.waterCyanHex))
     private let amber = Color(nsColor: HUDTitleFormatter.color(hex: HUDTitleFormatter.recoveryAmberHex))
+    private let sleep = Color(nsColor: HUDTitleFormatter.color(hex: HUDTitleFormatter.sleepIndigoHex))
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
@@ -91,7 +96,7 @@ struct MenuBarPopoverView: View {
                     .foregroundStyle(onSurface)
                     .monospacedDigit()
                 Spacer(minLength: 0)
-                Text(model.offline ? "Offline" : "WHOOP")
+                Text(whoopStatusLabel)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(muted)
             }
@@ -102,6 +107,26 @@ struct MenuBarPopoverView: View {
                 metric(label: "HRV", value: formatHRV(vitals?.hrvMs))
                 metric(label: "RHR", value: formatRHR(vitals?.rhrBpm))
                 metric(label: "Sleep", value: formatSleep(vitals?.sleepMin))
+            }
+
+            if let strainLine = strainLine {
+                Text(strainLine)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(onSurface)
+                    .monospacedDigit()
+            }
+
+            if let sleepLine = sleepNeedLine {
+                Text(sleepLine)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(sleep)
+                    .monospacedDigit()
+            }
+
+            if let debtLine = sleepDebtLine {
+                Text(debtLine)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(sleep)
             }
 
             HStack(spacing: 8) {
@@ -130,6 +155,58 @@ struct MenuBarPopoverView: View {
                 .stroke(hairline, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var whoopStatusLabel: String {
+        if model.offline {
+            return HUDTitleFormatter.cachedOfflineLabel(cachedAt: model.cachedAt)
+        }
+        if model.status?.whoop.isStale == true {
+            return "WHOOP · stale"
+        }
+        return "WHOOP"
+    }
+
+    private var strainLine: String? {
+        guard let vitals = model.status?.vitals else { return nil }
+        let live = vitals.strainLive ?? vitals.strain
+        guard let live else { return nil }
+        let locked = vitals.strainTargetState == "locked" || vitals.strainTarget == nil
+        if locked {
+            return "Strain \(HUDTitleFormatter.formatStrain(live)) / 21"
+        }
+        let target = vitals.strainTarget ?? 21
+        var line = "Strain \(HUDTitleFormatter.formatStrain(live)) / \(HUDTitleFormatter.formatStrain(target))"
+        if let remaining = vitals.strainRemaining {
+            line += " · \(HUDTitleFormatter.formatStrain(remaining)) left"
+        }
+        return line
+    }
+
+    private var sleepNeedLine: String? {
+        guard let status = model.status else { return nil }
+        var parts: [String] = []
+        if let need = status.circadian.sleepNeedMin ?? status.vitals.sleepNeedMin {
+            parts.append("Need \(HUDTitleFormatter.formatMacDuration(minutes: need))")
+        }
+        let bedtimeUnlocked = status.circadian.targetBedtimeState != "locked"
+        if bedtimeUnlocked,
+           let raw = status.circadian.targetBedtimeAt,
+           let date = HUDTitleFormatter.parseTimestamp(raw) {
+            parts.append("Bed \(HUDTitleFormatter.formatHourMinuteClock(date))")
+        }
+        if let raw = status.circadian.suggestedWindDownAt,
+           let date = HUDTitleFormatter.parseTimestamp(raw) {
+            parts.append("Wind \(HUDTitleFormatter.formatHourMinuteClock(date))")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var sleepDebtLine: String? {
+        guard let payoff = model.status?.circadian.sleepDebtPayoff, payoff.nights > 0 else {
+            return nil
+        }
+        return "Clear \(payoff.debtMin)m debt: +\(payoff.extraPerNight)m × \(payoff.nights)n"
     }
 
     private var recoverySparkline: some View {
@@ -309,6 +386,7 @@ struct MenuBarPopoverView: View {
             guard let today, let goal, goal > 0 else { return 0 }
             return min(1, today / Double(goal))
         }()
+        let canUndo = (today ?? 0) > 0
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -333,6 +411,9 @@ struct MenuBarPopoverView: View {
             HStack(spacing: 6) {
                 actionButton("+½", emphasized: false, tint: water, action: onHydrateHalf)
                 actionButton("+1 Bottle", emphasized: false, tint: water, action: onHydrateBottle)
+                if canUndo {
+                    actionButton("Undo", emphasized: false, action: onHydrateUndo)
+                }
             }
         }
         .padding(10)
@@ -346,9 +427,11 @@ struct MenuBarPopoverView: View {
 
     @ViewBuilder
     private var habitsSection: some View {
-        let items = Array((model.status?.habits.items ?? []).prefix(6))
-        if !items.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
+        let items = model.status?.habits.items ?? []
+        let hour = model.status?.circadian.localHour ?? Calendar.current.component(.hour, from: model.now)
+        let groups = HUDTitleFormatter.groupedHabits(items, localHour: hour)
+        if !groups.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("Today's Habits")
                         .font(.system(size: 11, weight: .medium))
@@ -361,28 +444,35 @@ struct MenuBarPopoverView: View {
                             .monospacedDigit()
                     }
                 }
-                ForEach(items) { habit in
-                    Button {
-                        onToggleHabit(habit.id, !habit.completed)
-                    } label: {
-                        HStack(spacing: 8) {
-                            RoundedRectangle(cornerRadius: 3)
-                                .stroke(habit.completed ? muted : outline, lineWidth: 1)
-                                .background(
+                ForEach(groups, id: \.window) { group in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(group.window.title)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(muted)
+                        ForEach(group.items) { habit in
+                            Button {
+                                onToggleHabit(habit.id, !habit.completed)
+                            } label: {
+                                HStack(spacing: 8) {
                                     RoundedRectangle(cornerRadius: 3)
-                                        .fill(habit.completed ? muted.opacity(0.35) : Color.clear)
-                                )
-                                .frame(width: 12, height: 12)
-                            Text(habit.name)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(habit.completed ? muted : onSurface)
-                                .strikethrough(habit.completed, color: muted)
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
+                                        .stroke(habit.completed ? muted : outline, lineWidth: 1)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 3)
+                                                .fill(habit.completed ? muted.opacity(0.35) : Color.clear)
+                                        )
+                                        .frame(width: 12, height: 12)
+                                    Text(habit.name)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(habit.completed ? muted : onSurface)
+                                        .strikethrough(habit.completed, color: muted)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.vertical, 3)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .padding(.vertical, 3)
                     }
-                    .buttonStyle(.plain)
                 }
             }
             .padding(10)
@@ -397,18 +487,56 @@ struct MenuBarPopoverView: View {
 
     @ViewBuilder
     private var mitPreview: some View {
-        let titles = Array((model.status?.tasks.openMitTitles ?? []).prefix(3))
-        if !titles.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
+        let mits = Array((model.status?.tasks.resolvedOpenMits ?? []).prefix(3))
+        if !mits.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
                 Text("Top MITs")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(muted)
-                Text(titles.joined(separator: "  ·  "))
-                    .font(.system(size: 12))
-                    .foregroundStyle(onSurface)
-                    .lineLimit(1)
+                ForEach(Array(mits.enumerated()), id: \.offset) { _, mit in
+                    HStack(spacing: 8) {
+                        if !mit.id.isEmpty {
+                            Button {
+                                onCompleteTask(mit.id)
+                            } label: {
+                                Text("○")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(onSurface)
+                                    .frame(width: 18, height: 18)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Complete MIT")
+                        }
+                        Text(mit.title)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(onSurface)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        if !mit.id.isEmpty {
+                            Button {
+                                onStartMitFocus(mit.title, mit.id)
+                            } label: {
+                                Text("Focus")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(onSurface)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .overlay(
+                                        Capsule().stroke(outline, lineWidth: 1)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
             }
-            .padding(.horizontal, 2)
+            .padding(10)
+            .background(card)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(hairline, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 8))
         }
     }
 
@@ -447,7 +575,12 @@ struct MenuBarPopoverView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(model.feedbackIsError ? amber : muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
-        } else if model.offline, let error = model.lastError, !error.isEmpty {
+        } else if model.offline {
+            Text(HUDTitleFormatter.cachedOfflineLabel(cachedAt: model.cachedAt))
+                .font(.system(size: 11))
+                .foregroundStyle(muted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else if let error = model.lastError, !error.isEmpty {
             Text(error)
                 .font(.system(size: 11))
                 .foregroundStyle(muted)
@@ -456,9 +589,7 @@ struct MenuBarPopoverView: View {
     }
 
     private func liveFocusClock(_ active: DesktopStatus.ActiveFocus) -> String {
-        HUDTitleFormatter.formatFocusClock(
-            elapsedSec: HUDTitleFormatter.elapsedSeconds(focus: active, now: model.now)
-        )
+        HUDTitleFormatter.formatFocusDisplayClock(focus: active, now: model.now).clock
     }
 
     private func metric(label: String, value: String) -> some View {

@@ -106,6 +106,21 @@ public enum DesktopJSBridge {
         """
     }
 
+    /// Backgrounds the page so journal/mutations flush, live clocks pause, and wake locks release.
+    public static func visibilityScript(hidden: Bool, hibernating: Bool) -> String {
+        let hiddenLiteral = hidden ? "true" : "false"
+        let hibernatingLiteral = hibernating ? "true" : "false"
+        let bgLiteral = hidden ? "1" : "0"
+        return """
+        (function() {
+          try {
+            document.documentElement.dataset.malexBg = '\(bgLiteral)';
+            window.dispatchEvent(new CustomEvent('malex-desktop', { detail: { name: 'visibility', payload: { hidden: \(hiddenLiteral), hibernating: \(hibernatingLiteral) } } }));
+          } catch (e) {}
+        })();
+        """
+    }
+
     public static func desktopEventScript(name: String, payloadJSON: String) -> String {
         let nameLiteral = jsonString(name)
         let payload = payloadJSON.trimmingCharacters(in: .whitespacesAndNewlines)

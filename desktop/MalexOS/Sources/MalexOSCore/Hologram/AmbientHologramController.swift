@@ -6,8 +6,7 @@ public final class AmbientHologramController: HologramControlling {
     public private(set) var isVisible: Bool = false
 
     private var panel: NSPanel?
-    private var recoveryScore: Double?
-    private var recoveryZone: RecoveryZone = .unknown
+    private let model = AmbientHologramModel()
 
     public init() {}
 
@@ -15,7 +14,6 @@ public final class AmbientHologramController: HologramControlling {
         isVisible = visible
         if visible {
             ensurePanel()
-            refreshContent()
             panel?.orderFrontRegardless()
         } else {
             panel?.orderOut(nil)
@@ -23,11 +21,10 @@ public final class AmbientHologramController: HologramControlling {
     }
 
     public func update(status: DesktopStatus) {
-        recoveryScore = status.vitals.recoveryScore
-        recoveryZone = status.vitals.recoveryZone
+        model.recoveryScore = status.vitals.recoveryScore
+        model.recoveryZone = status.vitals.recoveryZone
         if isVisible {
             ensurePanel()
-            refreshContent()
         }
     }
 
@@ -60,15 +57,10 @@ public final class AmbientHologramController: HologramControlling {
             panel.setFrame(NSRect(x: x, y: y, width: 92, height: 92), display: false)
         }
 
-        self.panel = panel
-        refreshContent()
-    }
-
-    private func refreshContent() {
-        guard let panel else { return }
-        let view = AmbientHologramView(recoveryScore: recoveryScore, recoveryZone: recoveryZone)
-        let hosting = NSHostingView(rootView: view)
+        let hosting = NSHostingView(rootView: AmbientHologramView(model: model))
         hosting.frame = NSRect(x: 0, y: 0, width: 92, height: 92)
         panel.contentView = hosting
+
+        self.panel = panel
     }
 }

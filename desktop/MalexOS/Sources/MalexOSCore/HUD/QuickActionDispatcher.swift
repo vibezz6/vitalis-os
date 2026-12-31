@@ -33,6 +33,10 @@ public final class QuickActionDispatcher {
         ))
     }
 
+    public func hydrateUndo() async -> Result<DesktopStatus?, Error> {
+        await post(QuickActionRequest(action: "hydrate_undo"))
+    }
+
     public func toggleFocus(currentStatus: DesktopStatus?) async -> Result<DesktopStatus?, Error> {
         if currentStatus?.focus.active != nil {
             let result = await post(QuickActionRequest(action: "focus_stop"))
@@ -58,18 +62,21 @@ public final class QuickActionDispatcher {
         subject: String,
         kind: String = "deep_work",
         mode: String = "stopwatch",
-        plannedMin: Int? = nil
+        plannedMin: Int? = nil,
+        taskId: String? = nil
     ) async -> Result<DesktopStatus?, Error> {
         let trimmed = String(subject.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
         let resolvedSubject = trimmed.isEmpty ? "Deep work" : trimmed
         let resolvedKind = kind.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedMode = mode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTaskId = taskId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let result = await post(QuickActionRequest(
             action: "focus_start",
             kind: resolvedKind.isEmpty ? "deep_work" : resolvedKind,
             mode: resolvedMode.isEmpty ? "stopwatch" : resolvedMode,
             subject: resolvedSubject,
-            plannedMin: plannedMin
+            plannedMin: plannedMin,
+            taskId: (resolvedTaskId?.isEmpty == false) ? resolvedTaskId : nil
         ))
         if case .success = result {
             onFocusStarted()
@@ -152,6 +159,18 @@ public final class QuickActionDispatcher {
             action: "toggle_habit",
             habitId: habitId,
             completed: completed
+        ))
+    }
+
+    public func completeTask(taskId: String, done: Bool = true) async -> Result<DesktopStatus?, Error> {
+        let trimmed = taskId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failure(DesktopAPIError.badRequest("Task id is required."))
+        }
+        return await post(QuickActionRequest(
+            action: "complete_task",
+            taskId: trimmed,
+            done: done
         ))
     }
 

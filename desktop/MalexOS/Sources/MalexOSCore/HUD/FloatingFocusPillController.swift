@@ -6,89 +6,124 @@ final class FloatingFocusPillModel: ObservableObject {
     @Published var subject: String = "Deep work"
     @Published var clock: String = "00:00"
     @Published var paused: Bool = false
-    @Published var pulse: Bool = false
+    @Published var showingRating: Bool = false
+    @Published var selectedRating: Int?
 }
 
 struct FloatingFocusPillView: View {
     @ObservedObject var model: FloatingFocusPillModel
     var onPauseResume: () -> Void
     var onStop: () -> Void
+    var onSaveRating: () -> Void
+    var onSkipRating: () -> Void
     var onOpenMain: () -> Void
 
     private let surface = Color(nsColor: HUDTitleFormatter.color(hex: "#141313"))
     private let outline = Color(nsColor: HUDTitleFormatter.color(hex: "#47464B"))
     private let onSurface = Color(nsColor: HUDTitleFormatter.color(hex: "#E5E2E1"))
     private let muted = Color(nsColor: HUDTitleFormatter.color(hex: "#919095"))
+    private let hairline = Color(nsColor: HUDTitleFormatter.color(hex: "#2A292D"))
 
     var body: some View {
-        HStack(spacing: 8) {
-            Button(action: onOpenMain) {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(onSurface)
-                        .frame(width: 6, height: 6)
-                        .opacity(model.paused ? 0.4 : (model.pulse ? 1 : 0.35))
-                    Text(model.clock)
-                        .font(.system(size: 13, weight: .medium, design: .monospaced))
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Button(action: onOpenMain) {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(onSurface)
+                            .frame(width: 6, height: 6)
+                            .opacity(model.paused ? 0.35 : 0.95)
+                        Text(model.clock)
+                            .font(.system(size: 13, weight: .medium, design: .monospaced))
+                            .foregroundStyle(onSurface)
+                            .monospacedDigit()
+                        Text(model.subject)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(muted)
+                            .lineLimit(1)
+                            .frame(maxWidth: 92, alignment: .leading)
+                    }
+                }
+                .buttonStyle(.plain)
+
+                Button(action: onPauseResume) {
+                    Text(model.paused ? "Play" : "Pause")
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(onSurface)
-                        .monospacedDigit()
-                    Text(model.subject)
-                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .overlay(
+                            Capsule().stroke(outline, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+
+                Button(action: onStop) {
+                    Text("Stop")
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(muted)
-                        .lineLimit(1)
-                        .frame(maxWidth: 92, alignment: .leading)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .overlay(
+                            Capsule().stroke(outline.opacity(0.8), lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+
+            if model.showingRating {
+                HStack(spacing: 4) {
+                    ForEach(1...5, id: \.self) { rating in
+                        Button {
+                            model.selectedRating = rating
+                        } label: {
+                            Text("\(rating)")
+                                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                .foregroundStyle(onSurface)
+                                .monospacedDigit()
+                                .frame(width: 24, height: 22)
+                                .background(model.selectedRating == rating ? hairline : Color.clear)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .stroke(outline, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Button(action: onSaveRating) {
+                        Text("Save")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(onSurface)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .overlay(
+                                Capsule().stroke(outline, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.selectedRating == nil)
+                    Button(action: onSkipRating) {
+                        Text("Skip")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(muted)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .overlay(
+                                Capsule().stroke(outline.opacity(0.8), lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-            .buttonStyle(.plain)
-
-            Button(action: onPauseResume) {
-                Text(model.paused ? "Play" : "Pause")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(onSurface)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .overlay(
-                        Capsule().stroke(outline, lineWidth: 1)
-                    )
-            }
-            .buttonStyle(.plain)
-
-            Button(action: onStop) {
-                Text("Stop")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(muted)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .overlay(
-                        Capsule().stroke(outline.opacity(0.8), lineWidth: 1)
-                    )
-            }
-            .buttonStyle(.plain)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(surface)
         .overlay(
-            Capsule().stroke(outline, lineWidth: 1)
+            RoundedRectangle(cornerRadius: model.showingRating ? 16 : 18)
+                .stroke(outline, lineWidth: 1)
         )
-        .clipShape(Capsule())
-        .onAppear {
-            if !model.paused {
-                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                    model.pulse = true
-                }
-            }
-        }
-        .onChange(of: model.paused) { _, paused in
-            if paused {
-                model.pulse = false
-            } else {
-                model.pulse = false
-                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                    model.pulse = true
-                }
-            }
-        }
+        .clipShape(RoundedRectangle(cornerRadius: model.showingRating ? 16 : 18))
     }
 }
 
@@ -98,6 +133,7 @@ public final class FloatingFocusPillController: NSObject, NSWindowDelegate {
 
     private let onPauseResume: () -> Void
     private let onStop: () -> Void
+    private let onStopWithRating: (Int?) -> Void
     private let onOpenMain: () -> Void
     private let model = FloatingFocusPillModel()
     private let originKey = "malexos.focusPillOrigin"
@@ -107,17 +143,36 @@ public final class FloatingFocusPillController: NSObject, NSWindowDelegate {
     private var tickTimer: Timer?
     private var currentStatus: DesktopStatus?
     private var isApplyingFrame = false
+    private var screensAsleep = false
+    private var lastClockCount = -1
+    private var lastSubject = ""
+    private var lastShowingRating = false
 
     public init(
         onPauseResume: @escaping () -> Void = {},
         onStop: @escaping () -> Void = {},
+        onStopWithRating: ((Int?) -> Void)? = nil,
         onOpenMain: @escaping () -> Void = {}
     ) {
         self.isEnabled = true
         self.onPauseResume = onPauseResume
         self.onStop = onStop
+        self.onStopWithRating = onStopWithRating ?? { _ in onStop() }
         self.onOpenMain = onOpenMain
         super.init()
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        workspaceCenter.addObserver(
+            self,
+            selector: #selector(screensDidSleep(_:)),
+            name: NSWorkspace.screensDidSleepNotification,
+            object: nil
+        )
+        workspaceCenter.addObserver(
+            self,
+            selector: #selector(screensDidWake(_:)),
+            name: NSWorkspace.screensDidWakeNotification,
+            object: nil
+        )
     }
 
     public func setEnabled(_ enabled: Bool) {
@@ -127,6 +182,9 @@ public final class FloatingFocusPillController: NSObject, NSWindowDelegate {
 
     public func update(status: DesktopStatus?) {
         currentStatus = status
+        if status?.focus.active == nil {
+            resetRatingStrip()
+        }
         refreshContent()
         refreshVisibility()
     }
@@ -134,6 +192,21 @@ public final class FloatingFocusPillController: NSObject, NSWindowDelegate {
     public func windowDidMove(_ notification: Notification) {
         guard !isApplyingFrame, let panel else { return }
         persistOrigin(panel.frame.origin)
+    }
+
+    @objc private func screensDidSleep(_ notification: Notification) {
+        screensAsleep = true
+        stopTickTimer()
+    }
+
+    @objc private func screensDidWake(_ notification: Notification) {
+        screensAsleep = false
+        let focusRunning = currentStatus?.focus.active != nil
+            && currentStatus?.focus.active?.pausedAt == nil
+        if panel?.isVisible == true && focusRunning {
+            refreshContent()
+            startTickTimer()
+        }
     }
 
     private func refreshVisibility() {
@@ -155,6 +228,7 @@ public final class FloatingFocusPillController: NSObject, NSWindowDelegate {
 
     private func hide() {
         stopTickTimer()
+        resetRatingStrip()
         panel?.orderOut(nil)
     }
 
@@ -164,7 +238,9 @@ public final class FloatingFocusPillController: NSObject, NSWindowDelegate {
         let view = FloatingFocusPillView(
             model: model,
             onPauseResume: { [weak self] in self?.onPauseResume() },
-            onStop: { [weak self] in self?.onStop() },
+            onStop: { [weak self] in self?.expandRatingStrip() },
+            onSaveRating: { [weak self] in self?.saveRating() },
+            onSkipRating: { [weak self] in self?.skipRating() },
             onOpenMain: { [weak self] in self?.onOpenMain() }
         )
         let hosting = NSHostingController(rootView: view)
@@ -208,14 +284,55 @@ public final class FloatingFocusPillController: NSObject, NSWindowDelegate {
         return panel
     }
 
+    private func expandRatingStrip() {
+        model.showingRating = true
+        model.selectedRating = nil
+        resizeToFit()
+    }
+
+    private func saveRating() {
+        let rating = model.selectedRating
+        resetRatingStrip()
+        onStopWithRating(rating)
+    }
+
+    private func skipRating() {
+        resetRatingStrip()
+        onStopWithRating(nil)
+    }
+
+    private func resetRatingStrip() {
+        model.showingRating = false
+        model.selectedRating = nil
+        lastShowingRating = false
+    }
+
     private func refreshContent() {
         guard let active = currentStatus?.focus.active else { return }
-        model.subject = active.subject
-        model.paused = active.pausedAt != nil
-        model.clock = HUDTitleFormatter.formatFocusClock(
-            elapsedSec: HUDTitleFormatter.elapsedSeconds(focus: active, now: Date())
-        )
-        resizeToFit()
+        let nextSubject = active.subject
+        let nextPaused = active.pausedAt != nil
+        let nextClock = HUDTitleFormatter.formatFocusDisplayClock(focus: active, now: Date()).clock
+        let subjectChanged = nextSubject != lastSubject
+        let clockCountChanged = nextClock.count != lastClockCount
+        let ratingChanged = model.showingRating != lastShowingRating
+
+        if model.subject != nextSubject {
+            model.subject = nextSubject
+        }
+        if model.paused != nextPaused {
+            model.paused = nextPaused
+        }
+        if model.clock != nextClock {
+            model.clock = nextClock
+        }
+
+        lastSubject = nextSubject
+        lastClockCount = nextClock.count
+        lastShowingRating = model.showingRating
+
+        if subjectChanged || clockCountChanged || ratingChanged {
+            resizeToFit()
+        }
     }
 
     private func resizeToFit() {
@@ -231,6 +348,7 @@ public final class FloatingFocusPillController: NSObject, NSWindowDelegate {
         isApplyingFrame = true
         panel.setFrame(frame, display: true)
         isApplyingFrame = false
+        hosting.view.layer?.cornerRadius = model.showingRating ? 16 : 18
     }
 
     private func restoreOrPlace(_ panel: NSPanel) {
@@ -279,11 +397,13 @@ public final class FloatingFocusPillController: NSObject, NSWindowDelegate {
 
     private func startTickTimer() {
         guard tickTimer == nil else { return }
+        guard !screensAsleep else { return }
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.refreshContent()
             }
         }
+        timer.tolerance = 0.25
         RunLoop.main.add(timer, forMode: .common)
         tickTimer = timer
     }

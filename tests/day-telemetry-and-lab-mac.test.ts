@@ -95,6 +95,22 @@ describe('buildDayTelemetryModel', () => {
       rhr: null,
       sleepMin: null,
       strain: null,
+      sleepNeedMin: null,
+      sleepDebtMin: null,
+      sleepPerformance: null,
+      sleepEfficiency: null,
+      deepMin: null,
+      remMin: null,
+      lightMin: null,
+      respiratoryRate: null,
+      spo2: null,
+      skinTemp: null,
+      napTotalMin: null,
+      stepCount: null,
+      avgHr: null,
+      maxHr: null,
+      maxHrPct: null,
+      dayZones: null,
     });
     expect(model.hydrationMl).toBeNull();
     expect(model.workouts).toEqual([]);

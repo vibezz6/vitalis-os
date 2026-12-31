@@ -42,7 +42,10 @@ public enum BrowserDomainReader {
     private static var cachedTelemetry = BrowserTelemetryContext.empty
     private static var cachedSpotlight: (title: String?, url: String?) = (nil, nil)
     private static var cacheUpdatedAt: Date?
-    private static let cacheTTL: TimeInterval = 1.5
+    private static let cacheTTL: TimeInterval = 5.0
+    private static let stableTabTTL: TimeInterval = 15.0
+    private static var cachedPID: pid_t = 0
+    private static var cachedWindowTitle: String?
     private static var refreshInFlight = false
 
     public static func isSupportedBrowser(bundleId: String?) -> Bool {
@@ -59,6 +62,36 @@ public enum BrowserDomainReader {
     /// Always hops work that can stall onto a background queue with a 400 ms hard timeout.
     public static func readTelemetryContext(bundleId: String?) -> BrowserTelemetryContext {
         readBrowserInfo(bundleId: bundleId)
+    }
+
+    /// Telemetry sample that can reuse a cached domain when the frontmost PID and window title are unchanged.
+    public static func readTelemetryContext(
+        bundleId: String?,
+        pid: pid_t,
+        windowTitle: String?
+    ) -> BrowserTelemetryContext {
+        let resolved = bundleId ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        guard isSupportedBrowser(bundleId: resolved), let resolved else {
+            return .empty
+        }
+        if let reused = reusedStableTabContext(pid: pid, windowTitle: windowTitle) {
+            return reused
+        }
+        if Thread.isMainThread {
+            scheduleBackgroundRefresh(bundleId: resolved)
+            return cachedTelemetrySnapshot()
+        }
+        let context = performRead(bundleId: resolved)
+        rememberStableTab(pid: pid, windowTitle: windowTitle)
+        return context
+    }
+
+    public static func invalidateTelemetryCache() {
+        cacheLock.lock()
+        cacheUpdatedAt = nil
+        cachedPID = 0
+        cachedWindowTitle = nil
+        cacheLock.unlock()
     }
 
     /// Browser tab snapshot used by telemetry and Spotlight. Private windows never leak title, URL, or domain.
@@ -194,6 +227,26 @@ public enum BrowserDomainReader {
             refreshInFlight = false
             cacheLock.unlock()
         }
+    }
+
+    private static func reusedStableTabContext(pid: pid_t, windowTitle: String?) -> BrowserTelemetryContext? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        guard pid > 0, cachedPID == pid else { return nil }
+        let incoming = windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cached = cachedWindowTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard incoming == cached else { return nil }
+        guard let cacheUpdatedAt, Date().timeIntervalSince(cacheUpdatedAt) <= stableTabTTL else {
+            return nil
+        }
+        return cachedTelemetry
+    }
+
+    private static func rememberStableTab(pid: pid_t, windowTitle: String?) {
+        cacheLock.lock()
+        cachedPID = pid
+        cachedWindowTitle = windowTitle
+        cacheLock.unlock()
     }
 
     private static func cachedTelemetrySnapshot() -> BrowserTelemetryContext {

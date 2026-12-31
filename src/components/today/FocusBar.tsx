@@ -9,7 +9,7 @@ import {
   useSyncExternalStore,
   type KeyboardEvent,
 } from 'react';
-import { formatFocusClock } from '@/components/AmbientTabController';
+import { formatFocusClock, useLiveNowMs } from '@/components/AmbientTabController';
 import { useOS } from '@/components/OSProvider';
 import { formatMinutes } from '@/lib/format';
 import { useWakeLock } from '@/lib/hooks/useWakeLock';
@@ -326,7 +326,7 @@ export function FocusBar() {
   const [goalId, setGoalId] = useState<string>('');
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [blocksOpen, setBlocksOpen] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
+  const now = useLiveNowMs(Boolean(activeFocus && !activeFocus.pausedAt));
   const [finishOpen, setFinishOpen] = useState(false);
   const [rating, setRating] = useState<number | null>(null);
   const [note, setNote] = useState('');
@@ -405,16 +405,6 @@ export function FocusBar() {
       },
     };
   }, [activeFocus, completeFocus, data, logWater, pauseFocus, resumeFocus]);
-
-  useEffect(() => {
-    if (!activeFocus || activeFocus.pausedAt) return;
-    const timeout = window.setTimeout(() => setNow(Date.now()), 0);
-    const interval = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => {
-      window.clearTimeout(timeout);
-      window.clearInterval(interval);
-    };
-  }, [activeFocus]);
 
   useEffect(() => {
     const pip = pipWindowRef.current;

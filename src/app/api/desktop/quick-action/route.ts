@@ -5,6 +5,10 @@ import { DesktopQuickActionSchema } from '@/lib/desktop/schemas';
 import { buildDesktopStatusPayload, focusTimeOfDay } from '@/lib/desktop/status';
 import { parseActiveFocus } from '@/lib/analytics/insights';
 import { formatDateInTimeZone, isValidTimeZone } from '@/lib/format';
+import {
+  removeUntouchedWeeklySpawn,
+  spawnNextWeeklyTask,
+} from '@/lib/tasks/weekly-recurrence';
 import { syncWhoopDataForUser, WhoopSyncError } from '@/lib/whoop/client';
 import type { Json } from '@/types/database';
 import type { ActiveFocusSession } from '@/types/os';
@@ -330,6 +334,34 @@ export async function POST(request: Request) {
         }
         if (error || !data) throw new Error(error?.message || 'Could not save vault item');
         result = { item: data };
+        break;
+      }
+      case 'complete_task': {
+        const { data, error } = await auth.supabase.rpc('complete_task', {
+          p_task_id: action.taskId,
+          p_done: action.done,
+          p_completed_day_date: ctx.todayDate,
+        });
+        if (error) {
+          if (error.code === 'P0002') return json({ error: 'Task not found' }, 404);
+          throw new Error(error.message);
+        }
+        if (!data) return json({ error: 'Task not found' }, 404);
+        let spawnedTask = null;
+        let removedSpawnId: string | null = null;
+        if (data.recur_rule === 'weekly') {
+          if (action.done) {
+            spawnedTask = await spawnNextWeeklyTask(auth.supabase, auth.user.id, data);
+          } else {
+            removedSpawnId = await removeUntouchedWeeklySpawn(
+              auth.supabase,
+              auth.user.id,
+              data,
+              ctx.todayDate,
+            );
+          }
+        }
+        result = { task: data, spawnedTask, removedSpawnId };
         break;
       }
       case 'toggle_habit': {

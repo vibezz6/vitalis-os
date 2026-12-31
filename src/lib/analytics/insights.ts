@@ -4,6 +4,7 @@ import {
   computeHrvCv,
   computeIllnessEarlyWarning,
   computeSleepTiming,
+  computeTotalSleepNeedMin,
   computeWearCoverage14d,
 } from '@/lib/analytics/physiology';
 import { estimate1RM } from '@/lib/gym/catalog';
@@ -722,13 +723,6 @@ function mean(values: number[], decimals = 1): number | null {
   const total = values.reduce((acc, v) => acc + v, 0);
   const factor = 10 ** decimals;
   return Math.round((total / values.length) * factor) / factor;
-}
-
-function totalSleepNeedMin(metric: WhoopDailyMetric): number | null {
-  const baseline = toNum(metric.sleep_need_baseline_min);
-  if (baseline == null) return null;
-  // WHOOP stores sleep-debt need on sleep_debt_min (need_from_sleep_debt).
-  return baseline + (toNum(metric.sleep_debt_min) ?? 0) + (toNum(metric.sleep_need_strain_min) ?? 0);
 }
 
 function isStudyKind(session: StudySession): boolean {
@@ -1994,7 +1988,7 @@ export function computePersonalInsights(params: {
     .filter((v): v is number => v != null);
   const needList = rangeMetrics
     .filter((m) => toNum(m.sleep_duration_min) != null)
-    .map((m) => totalSleepNeedMin(m))
+    .map((m) => computeTotalSleepNeedMin(m))
     .filter((v): v is number => v != null);
 
   const latestSleepRow = rangeMetrics.find((m) => toNum(m.sleep_duration_min) != null) ?? latest;

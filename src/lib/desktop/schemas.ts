@@ -211,6 +211,13 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
       completed: z.boolean().optional(),
     })
     .strict(),
+  z
+    .object({
+      action: z.literal('complete_task'),
+      taskId: UuidString,
+      done: z.boolean().optional().default(true),
+    })
+    .strict(),
   z.object({ action: z.literal('whoop_sync'), mode: z.literal('incremental').optional() }).strict(),
   z
     .object({

@@ -13,4 +13,9 @@ public enum IdleMonitor {
     public static func isIdle(thresholdSec: Int) -> Bool {
         secondsSinceLastInput() >= TimeInterval(max(1, thresholdSec))
     }
+
+    /// HID snap-back: recent combined-session input means the sensor loop should return to 5s.
+    public static func hadRecentInput(within seconds: TimeInterval = 1.0) -> Bool {
+        secondsSinceLastInput() < seconds
+    }
 }

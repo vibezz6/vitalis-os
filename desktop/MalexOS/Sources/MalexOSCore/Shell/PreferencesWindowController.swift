@@ -20,6 +20,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let onMenuBarStyleChanged: () -> Void
     private let onHotKeysChanged: () -> [String]
     private var diagnosticsTimer: Timer?
+    private var didInstallContentView = false
 
     public init(
         config: AppConfig,
@@ -83,7 +84,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         super.init(window: window)
         window.delegate = self
         refreshStatus()
-        window.contentView = NSHostingView(rootView: makeRootView())
     }
 
     @available(*, unavailable)
@@ -92,6 +92,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     public func showPreferences() {
+        ensureContentView()
         refreshStatus()
         startDiagnosticsTimer()
         window?.makeKeyAndOrderFront(nil)
@@ -119,6 +120,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         stopDiagnosticsTimer()
     }
 
+    private func ensureContentView() {
+        guard let window, !didInstallContentView else { return }
+        window.contentView = NSHostingView(rootView: makeRootView())
+        didInstallContentView = true
+    }
+
     private func startDiagnosticsTimer() {
         stopDiagnosticsTimer()
         let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
@@ -126,6 +133,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 self?.refreshDiagnostics()
             }
         }
+        timer.tolerance = 0.5
         RunLoop.main.add(timer, forMode: .common)
         diagnosticsTimer = timer
     }

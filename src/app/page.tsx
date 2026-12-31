@@ -5,6 +5,7 @@ import { useEffect, useId, useMemo, useState, type KeyboardEvent, type ReactNode
 import { RefreshCw } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { HologramMount } from '@/components/HologramMount';
+import { MacDayGlanceCard } from '@/components/MacDayGlanceCard';
 import { useOS } from '@/components/OSProvider';
 import { TodayGlanceCard } from '@/components/TodayGlanceCard';
 import { WaterBottleCard } from '@/components/WaterBottleCard';
@@ -21,7 +22,13 @@ import {
   getRecoveryStatusLabel,
   splitInlineTags,
 } from '@/lib/format';
-import { computeHrvTrendBand } from '@/lib/analytics/physiology';
+import {
+  computeBedtimeGuidance,
+  computeHrPctOfMax,
+  computeHrvTrendBand,
+  computeStrainBudget,
+  computeTotalSleepNeedMin,
+} from '@/lib/analytics/physiology';
 import type { DailyEntry, OSPayload, PersonalInsights, QuickNoteItem } from '@/types/os';
 
 const GRID_CLASS = 'grid grid-cols-1 lg:grid-cols-12 gap-6 items-start pt-2';
@@ -46,14 +53,19 @@ function toNumber(value: number | null | undefined): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function totalSleepNeedMin(metric: {
-  sleep_need_baseline_min?: number | null;
-  sleep_debt_min?: number | null;
-  sleep_need_strain_min?: number | null;
-} | null): number | null {
-  const baseline = toNumber(metric?.sleep_need_baseline_min);
-  if (baseline == null) return null;
-  return baseline + (toNumber(metric?.sleep_debt_min) ?? 0) + (toNumber(metric?.sleep_need_strain_min) ?? 0);
+function formatBedClock(minutes: number): string {
+  const wrapped = ((Math.round(minutes) % 1440) + 1440) % 1440;
+  const hours24 = Math.floor(wrapped / 60);
+  const mins = wrapped % 60;
+  const suffix = hours24 >= 12 ? 'p' : 'a';
+  const hours12 = hours24 % 12 === 0 ? 12 : hours24 % 12;
+  return `${hours12}:${String(mins).padStart(2, '0')}${suffix}`;
+}
+
+function formatNapCredit(min: number): string {
+  const rounded = Math.round(min);
+  const sign = rounded > 0 ? '+' : '-';
+  return `Nap credit ${sign}${formatMinutes(Math.abs(rounded))}`;
 }
 
 function recoveryZoneFromScore(score: number): 'green' | 'amber' | 'red' {
@@ -501,10 +513,29 @@ function SleepCard({ data }: { data: OSPayload }) {
   const respiratory = toNumber(primary?.respiratory_rate);
   const sleepDebt = toNumber(primary?.sleep_debt_min);
   const consistency = toNumber(primary?.sleep_consistency);
-  const needMin = totalSleepNeedMin(primary);
+  const needMin = computeTotalSleepNeedMin(primary);
+  const napNeedMin = toNumber(primary?.sleep_need_nap_min);
   const inBed = toNumber(primary?.total_in_bed_min);
   const start = shortTime(primary?.sleep_start, data.timezone);
   const end = shortTime(primary?.sleep_end, data.timezone);
+  const bedtime = useMemo(
+    () => computeBedtimeGuidance(data.allHistoryMetrics, primary, data.todayDate),
+    [data.allHistoryMetrics, data.todayDate, primary],
+  );
+  const bedtimeClock =
+    bedtime.state !== 'locked' && bedtime.bedMin != null && bedtime.windDownMin != null
+      ? `Target bed ${formatBedClock(bedtime.bedMin)} · Wind-down ${formatBedClock(bedtime.windDownMin)}${
+          bedtime.state === 'provisional' ? ' · early' : ''
+        }`
+      : null;
+  const payoffCopy =
+    bedtime.payoff != null && bedtime.payoff.nights > 0
+      ? `${bedtime.payoff.copy}${
+          bedtime.state !== 'locked' && bedtime.payoff.payoffBedMin != null
+            ? ` · Payoff bed ${formatBedClock(bedtime.payoff.payoffBedMin)}`
+            : ''
+        }`
+      : null;
 
   const stages = [
     { key: 'deep', label: 'Deep', minutes: deep, className: 'bg-sleep-indigo' },
@@ -526,9 +557,11 @@ function SleepCard({ data }: { data: OSPayload }) {
     sleepDebt != null ? `Debt ${formatMinutes(sleepDebt)}` : null,
     consistency != null ? `Consistency ${Math.round(consistency)}%` : null,
     needMin != null ? `Need ${formatMinutes(needMin)}` : null,
+    napNeedMin != null && napNeedMin !== 0 ? formatNapCredit(napNeedMin) : null,
     inBed != null ? `In bed ${formatMinutes(inBed)}` : null,
     napLabel,
     respiratory != null ? `${respiratory.toFixed(1)} rpm` : null,
+    payoffCopy,
   ];
   const hasSleepDetails = sleepDetailParts.some((part) => Boolean(part));
 
@@ -576,6 +609,9 @@ function SleepCard({ data }: { data: OSPayload }) {
           efficiency != null ? `${Math.round(efficiency)}% eff` : null,
         ]}
       />
+      {bedtimeClock ? (
+        <p className="font-mono text-[12px] text-sleep-indigo tabular-nums">{bedtimeClock}</p>
+      ) : null}
       {hasSleepDetails ? (
         <QuietDetails label="Sleep details">
           <SecondaryLine parts={sleepDetailParts} />
@@ -598,6 +634,13 @@ function StrainCard({ data }: { data: OSPayload }) {
   const avgHr = toNumber(strainSource?.avg_hr);
   const maxHr = toNumber(strainSource?.max_hr);
   const steps = toNumber(strainSource?.step_count);
+  const strainBudget = useMemo(
+    () => computeStrainBudget(data.allHistoryMetrics, data.currentVitals, data.todayDate),
+    [data.allHistoryMetrics, data.currentVitals, data.todayDate],
+  );
+  const showStrainTarget = strainBudget.state !== 'locked' && strainBudget.target != null;
+  const pctMax =
+    data.profile.max_hr != null ? computeHrPctOfMax(maxHr, data.profile.max_hr) : null;
   const hrParts = [
     avgHr != null ? `Avg ${Math.round(avgHr)}` : null,
     maxHr != null ? `Max ${Math.round(maxHr)}` : null,
@@ -623,10 +666,20 @@ function StrainCard({ data }: { data: OSPayload }) {
         label="Day strain out of 21"
       />
 
+      {showStrainTarget && strainBudget.target != null ? (
+        <p className={MONO_CLASS} title={strainBudget.copy ?? undefined}>
+          Target {strainBudget.target.toFixed(1)} ·{' '}
+          {strainBudget.remaining != null ? `${strainBudget.remaining.toFixed(1)} left` : '—'}
+          {strainBudget.state === 'provisional' ? ' · early' : ''}
+        </p>
+      ) : null}
+
       {hrParts.length > 0 || (steps != null && steps > 0) ? (
         <p className={MONO_CLASS}>
           {[
-            hrParts.length > 0 ? `${hrParts.join(' · ')} bpm` : null,
+            hrParts.length > 0
+              ? `${hrParts.join(' · ')} bpm${pctMax != null ? ` (${pctMax}% max)` : ''}`
+              : null,
             steps != null && steps > 0 ? `${Math.round(steps).toLocaleString()} steps` : null,
           ]
             .filter((part): part is string => part != null)
@@ -930,6 +983,7 @@ function HomeDashboard({ data, insights }: { data: OSPayload; insights: Personal
         <section aria-label="Daily inputs" className="flex min-w-0 flex-col gap-4 lg:col-span-4">
           <WaterBottleCard variant="card" />
           <TodayGlanceCard />
+          <MacDayGlanceCard data={data} />
           <QuickJournalCard data={data} />
         </section>
       </div>

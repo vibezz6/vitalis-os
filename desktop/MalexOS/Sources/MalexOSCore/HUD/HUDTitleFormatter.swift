@@ -8,6 +8,24 @@ public enum FocusHotKeyAction: Equatable, Sendable {
     case resume
 }
 
+public enum HabitTimeWindow: String, CaseIterable, Hashable, Sendable {
+    case morning
+    case afternoon
+    case evening
+    case night
+    case anytime
+
+    public var title: String {
+        switch self {
+        case .morning: return "Morning"
+        case .afternoon: return "Afternoon"
+        case .evening: return "Evening"
+        case .night: return "Night"
+        case .anytime: return "Anytime"
+        }
+    }
+}
+
 /// Pure formatter for the macOS menu bar biometric HUD title.
 public enum HUDTitleFormatter {
     public static let recoveryGreenHex = "#1FD66C"
@@ -16,6 +34,7 @@ public enum HUDTitleFormatter {
     public static let mutedGreyHex = "#919095"
     public static let waterCyanHex = "#22D3EE"
     public static let onSurfaceHex = "#E5E2E1"
+    public static let sleepIndigoHex = "#818CF8"
 
     public static let offlinePlainTitle = "● — · MalexOS"
 
@@ -24,7 +43,9 @@ public enum HUDTitleFormatter {
         status: DesktopStatus?,
         now: Date = Date(),
         offline: Bool = false,
-        style: MenuBarStyle = .full
+        style: MenuBarStyle = .full,
+        showExtras: Bool = true,
+        cachedOffline: Bool = false
     ) -> String {
         if offline || status == nil {
             return offlinePlainTitle
@@ -42,19 +63,32 @@ public enum HUDTitleFormatter {
             parts.append("\(formatBottles(status.hydration.todayBottles))/\(status.hydration.goalBottles)")
         }
 
+        if style == .full, showExtras {
+            parts.append(contentsOf: fullExtraTokens(status: status, now: now))
+        }
+
+        if style == .full, status.whoop.isStale {
+            parts.append("stale")
+        }
+
         var title = parts.joined(separator: " · ")
         if status.desktop.trackingPaused {
             title += " · paused"
         }
+        if style == .full, cachedOffline {
+            title += " · offline"
+        }
         return title
     }
 
-    /// Colored menu-bar title. Color is reserved for recovery, hydration, and muted chrome.
+    /// Colored menu-bar title. Color is reserved for recovery, hydration, sleep, and muted chrome.
     public static func attributedTitle(
         status: DesktopStatus?,
         now: Date = Date(),
         offline: Bool = false,
-        style: MenuBarStyle = .full
+        style: MenuBarStyle = .full,
+        showExtras: Bool = true,
+        cachedOffline: Bool = false
     ) -> NSAttributedString {
         let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         let result = NSMutableAttributedString()
@@ -71,7 +105,7 @@ public enum HUDTitleFormatter {
         }
 
         guard let status else {
-            return attributedTitle(status: nil, now: now, offline: true, style: style)
+            return attributedTitle(status: nil, now: now, offline: true, style: style, showExtras: showExtras)
         }
 
         let recovery = recoveryText(status.vitals.recoveryScore)
@@ -107,9 +141,47 @@ public enum HUDTitleFormatter {
             ))
         }
 
+        if style == .full, showExtras {
+            if let strain = strainRemainingToken(status) {
+                result.append(separator(font: font))
+                result.append(NSAttributedString(
+                    string: strain,
+                    attributes: [.font: font, .foregroundColor: color(hex: onSurfaceHex)]
+                ))
+            }
+            if let bedtime = bedtimeCountdownToken(status: status, now: now) {
+                result.append(separator(font: font))
+                result.append(NSAttributedString(
+                    string: bedtime,
+                    attributes: [.font: font, .foregroundColor: color(hex: sleepIndigoHex)]
+                ))
+            }
+            if status.focus.active == nil, let counts = mitHabitCountToken(status) {
+                result.append(separator(font: font))
+                result.append(NSAttributedString(
+                    string: counts,
+                    attributes: [.font: font, .foregroundColor: color(hex: mutedGreyHex)]
+                ))
+            }
+        }
+
+        if style == .full, status.whoop.isStale {
+            result.append(NSAttributedString(
+                string: " · stale",
+                attributes: [.font: font, .foregroundColor: color(hex: mutedGreyHex)]
+            ))
+        }
+
         if status.desktop.trackingPaused {
             result.append(NSAttributedString(
                 string: " · paused",
+                attributes: [.font: font, .foregroundColor: color(hex: mutedGreyHex)]
+            ))
+        }
+
+        if style == .full, cachedOffline {
+            result.append(NSAttributedString(
+                string: " · offline",
                 attributes: [.font: font, .foregroundColor: color(hex: mutedGreyHex)]
             ))
         }
@@ -172,6 +244,10 @@ public enum HUDTitleFormatter {
             return "\(hours)h \(mins)m"
         }
         return "\(mins)m"
+    }
+
+    public static func formatStrain(_ value: Double) -> String {
+        String(format: "%.1f", value)
     }
 
     public static func recoveryDotColor(zone: RecoveryZone, recoveryScore: Double?) -> NSColor {
@@ -244,11 +320,50 @@ public enum HUDTitleFormatter {
         return paused ? "\(clock) (paused)" : clock
     }
 
+    /// Remaining `mm:ss` for pomodoro/countdown; elapsed clock for stopwatch.
+    /// Overtime renders as `+mm:ss` to match the web FocusBar.
+    public static func formatFocusDisplayClock(
+        focus: DesktopStatus.ActiveFocus,
+        now: Date = Date()
+    ) -> (clock: String, isOvertime: Bool) {
+        let paused = focus.pausedAt != nil
+        let plannedMin = focus.plannedMin ?? 0
+        let usesCountdown = (focus.mode == "pomodoro" || focus.mode == "countdown") && plannedMin > 0
+        if !usesCountdown {
+            return (
+                formatFocusClock(elapsedSec: elapsedSeconds(focus: focus, now: now), paused: paused),
+                false
+            )
+        }
+
+        let plannedMs = plannedMin * 60_000
+        let elapsedMs = elapsedMilliseconds(focus: focus, now: now)
+        if elapsedMs <= plannedMs {
+            let remainingMs = plannedMs - elapsedMs
+            let remainingSec = remainingMs == 0 ? 0 : (remainingMs + 999) / 1000
+            var clock = formatFocusClock(elapsedSec: remainingSec, paused: false)
+            if paused { clock += " (paused)" }
+            return (clock, false)
+        }
+
+        let overtimeMs = elapsedMs - plannedMs
+        let overtimeSec = max(0, overtimeMs / 1000)
+        var clock = "+\(formatFocusClock(elapsedSec: overtimeSec, paused: false))"
+        if paused { clock += " (paused)" }
+        return (clock, true)
+    }
+
     public static func focusClockSegment(_ focus: DesktopStatus.ActiveFocus, now: Date = Date()) -> String {
-        formatFocusClock(
-            elapsedSec: elapsedSeconds(focus: focus, now: now),
-            paused: focus.pausedAt != nil
-        )
+        formatFocusDisplayClock(focus: focus, now: now).clock
+    }
+
+    public static func plannedFocusHasElapsed(focus: DesktopStatus.ActiveFocus, now: Date = Date()) -> Bool {
+        let plannedMin = focus.plannedMin ?? 0
+        guard (focus.mode == "pomodoro" || focus.mode == "countdown"), plannedMin > 0 else {
+            return false
+        }
+        guard focus.pausedAt == nil else { return false }
+        return elapsedMilliseconds(focus: focus, now: now) >= plannedMin * 60_000
     }
 
     public static func parseTimestamp(_ raw: String) -> Date? {
@@ -277,6 +392,138 @@ public enum HUDTitleFormatter {
         let g = CGFloat((value >> 8) & 0xFF) / 255.0
         let b = CGFloat(value & 0xFF) / 255.0
         return NSColor(srgbRed: r, green: g, blue: b, alpha: 1)
+    }
+
+    public static func habitWindow(forHour hour: Int) -> HabitTimeWindow {
+        let clamped = ((hour % 24) + 24) % 24
+        switch clamped {
+        case 5...11: return .morning
+        case 12...16: return .afternoon
+        case 17...20: return .evening
+        default: return .night
+        }
+    }
+
+    public static func resolvedHabitWindow(_ raw: String?) -> HabitTimeWindow {
+        guard let raw, let window = HabitTimeWindow(rawValue: raw) else {
+            return .anytime
+        }
+        return window
+    }
+
+    /// Current local window first, then the rest of the day, with anytime last.
+    public static func groupedHabits(
+        _ items: [DesktopStatus.HabitItem],
+        localHour: Int
+    ) -> [(window: HabitTimeWindow, items: [DesktopStatus.HabitItem])] {
+        let current = habitWindow(forHour: localHour)
+        let chronological: [HabitTimeWindow] = [.morning, .afternoon, .evening, .night, .anytime]
+        var order: [HabitTimeWindow] = [current]
+        for window in chronological where window != current {
+            order.append(window)
+        }
+        if current != .anytime {
+            order.removeAll { $0 == .anytime }
+            order.append(.anytime)
+        }
+
+        return order.compactMap { window in
+            let grouped = items.filter { resolvedHabitWindow($0.timeOfDay) == window }
+            return grouped.isEmpty ? nil : (window, grouped)
+        }
+    }
+
+    /// Incomplete habits in the current window first, then other incomplete habits.
+    public static func spotlightHabitChips(
+        _ items: [DesktopStatus.HabitItem],
+        localHour: Int,
+        limit: Int = 3
+    ) -> [DesktopStatus.HabitItem] {
+        let current = habitWindow(forHour: localHour)
+        let incomplete = items.filter { !$0.completed }
+        let currentFirst = incomplete.filter { resolvedHabitWindow($0.timeOfDay) == current }
+        let rest = incomplete.filter { resolvedHabitWindow($0.timeOfDay) != current }
+        return Array((currentFirst + rest).prefix(limit))
+    }
+
+    public static func strainRemainingToken(_ status: DesktopStatus) -> String? {
+        guard let remaining = status.vitals.strainRemaining else { return nil }
+        return "\(formatStrain(remaining)) left"
+    }
+
+    public static func bedtimeCountdownToken(status: DesktopStatus, now: Date) -> String? {
+        guard status.circadian.localHour >= 18 else { return nil }
+
+        let bedtimeUnlocked = status.circadian.targetBedtimeState != "locked"
+        if bedtimeUnlocked, let raw = status.circadian.targetBedtimeAt, let target = parseTimestamp(raw) {
+            if let token = upcomingCountdownToken(prefix: "bed", target: target, now: now) {
+                return token
+            }
+        }
+        if let raw = status.circadian.suggestedWindDownAt, let target = parseTimestamp(raw) {
+            return upcomingCountdownToken(prefix: "wind", target: target, now: now)
+        }
+        return nil
+    }
+
+    public static func mitHabitCountToken(_ status: DesktopStatus) -> String? {
+        let mitCount = status.tasks.openMitCount
+        let habitLeft = status.habits.remaining
+        var parts: [String] = []
+        if mitCount > 0 {
+            parts.append("\(mitCount) MIT")
+        }
+        if habitLeft > 0 {
+            parts.append("\(habitLeft) left")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    public static func formatHourMinuteClock(_ date: Date, calendar: Calendar = .current) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.dateFormat = "h:mma"
+        return formatter.string(from: date).lowercased()
+    }
+
+    public static func cachedOfflineLabel(cachedAt: Date?) -> String {
+        guard let cachedAt else { return "Offline" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm"
+        return "Offline · cached \(formatter.string(from: cachedAt))"
+    }
+
+    private static func fullExtraTokens(status: DesktopStatus, now: Date) -> [String] {
+        var tokens: [String] = []
+        if let strain = strainRemainingToken(status) {
+            tokens.append(strain)
+        }
+        if let bedtime = bedtimeCountdownToken(status: status, now: now) {
+            tokens.append(bedtime)
+        }
+        if status.focus.active == nil, let counts = mitHabitCountToken(status) {
+            tokens.append(counts)
+        }
+        return tokens
+    }
+
+    private static func upcomingCountdownToken(prefix: String, target: Date, now: Date) -> String? {
+        let remaining = target.timeIntervalSince(now)
+        guard remaining > 0, remaining <= 4 * 3600 else { return nil }
+        return "\(prefix) \(formatCountdownDuration(seconds: Int(remaining.rounded(.towardZero))))"
+    }
+
+    private static func formatCountdownDuration(seconds: Int) -> String {
+        let totalMin = max(0, seconds / 60)
+        let hours = totalMin / 60
+        let mins = totalMin % 60
+        if hours > 0 {
+            return "\(hours)h \(mins)m"
+        }
+        return "\(mins)m"
     }
 
     private static func includesFocusClock(_ style: MenuBarStyle) -> Bool {

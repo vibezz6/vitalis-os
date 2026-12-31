@@ -68,7 +68,7 @@ export function StudyQuickLogger({
   const uid = useId();
   const durationBtnRef = useRef<HTMLButtonElement>(null);
   const liveFocus = Boolean(activeFocus && !activeFocus.pausedAt);
-  const nowMs = useLiveNowMs(liveFocus);
+  const nowMs = useLiveNowMs(liveFocus && Boolean(activeFocus));
 
   const [open, setOpen] = useState(false);
   const [showMore, setShowMore] = useState(false);

@@ -12,7 +12,7 @@ public final class ScreenLockObserver: ScreenLockObserving {
     private var lastTransitionAt: Date?
     private var lastTransitionLocked: Bool?
     private let debounceInterval: TimeInterval = 1.0
-    private let pollInterval: TimeInterval = 5.0
+    private let pollInterval: TimeInterval = 60.0
 
     public init(onLocked: @escaping () -> Void = {}, onUnlocked: @escaping () -> Void = {}) {
         self.onLocked = onLocked
@@ -68,7 +68,7 @@ public final class ScreenLockObserver: ScreenLockObserving {
                 self?.pollSessionLockState()
             }
         }
-        timer.tolerance = 0.5
+        timer.tolerance = 10.0
         RunLoop.main.add(timer, forMode: .common)
         pollTimer = timer
     }

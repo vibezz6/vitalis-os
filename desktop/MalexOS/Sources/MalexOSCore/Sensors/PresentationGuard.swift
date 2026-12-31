@@ -5,6 +5,8 @@ import Foundation
 @MainActor
 public final class PresentationGuard: PresentationGuarding {
     private let isLockedProvider: () -> Bool
+    private var screenShareAgentRunning = false
+    private var workspaceObservers: [NSObjectProtocol] = []
 
     private static let screenShareAgentBundleIDs: Set<String> = [
         "com.apple.screensharing.agent",
@@ -20,19 +22,37 @@ public final class PresentationGuard: PresentationGuarding {
 
     public init(isLockedProvider: @escaping () -> Bool = { false }) {
         self.isLockedProvider = isLockedProvider
+        refreshScreenShareAgentCache()
+        startWorkspaceObservers()
+    }
+
+    deinit {
+        let center = NSWorkspace.shared.notificationCenter
+        for observer in workspaceObservers {
+            center.removeObserver(observer)
+        }
     }
 
     public func snapshot(isCall: Bool) -> PresentationSnapshot {
+        snapshot(
+            isCall: isCall,
+            frontmostCoversScreen: frontmostLayerZeroWindowCoversMainScreen(),
+            frontmostBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        )
+    }
+
+    public func snapshot(
+        isCall: Bool,
+        frontmostCoversScreen: Bool,
+        frontmostBundleID: String?
+    ) -> PresentationSnapshot {
         let locked = isLockedProvider()
-        let frontmostCoversScreen = frontmostLayerZeroWindowCoversMainScreen()
-        let frontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        let sharingAgentRunning = isScreenShareAgentRunning()
         let callAppSharing = frontmostCoversScreen
             && frontmostBundleID.map { Self.callShareBundleIDs.contains($0) } == true
 
         return PresentationSnapshot(
             isFullscreen: frontmostCoversScreen,
-            isScreenSharing: sharingAgentRunning || callAppSharing,
+            isScreenSharing: screenShareAgentRunning || callAppSharing,
             isCall: isCall,
             isScreenLocked: locked
         )
@@ -52,25 +72,17 @@ public final class PresentationGuard: PresentationGuarding {
             && windowBounds.maxY >= screenBounds.maxY - tolerance
     }
 
-    private func isScreenShareAgentRunning() -> Bool {
-        for app in NSWorkspace.shared.runningApplications {
-            guard let bundleID = app.bundleIdentifier else { continue }
-            if Self.screenShareAgentBundleIDs.contains(bundleID) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private func frontmostLayerZeroWindowCoversMainScreen() -> Bool {
-        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else {
-            return false
-        }
+    /// One `CGWindowListCopyWindowInfo` pass that yields both the front window title and fullscreen coverage.
+    nonisolated public static func inspectFrontmostWindows(pid: pid_t) -> (title: String?, coversScreen: Bool) {
+        guard pid > 0 else { return (nil, false) }
         let screenBounds = CGDisplayBounds(CGMainDisplayID())
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         guard let info = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
-            return false
+            return (nil, false)
         }
+
+        var title: String?
+        var coversScreen = false
         for entry in info {
             let ownerPID = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
                 ?? (entry[kCGWindowOwnerPID as String] as? pid_t)
@@ -79,12 +91,69 @@ public final class PresentationGuard: PresentationGuarding {
                 ?? (entry[kCGWindowLayer as String] as? Int)
                 ?? 0
             guard layer == 0 else { continue }
-            guard let windowBounds = Self.windowBounds(from: entry) else { continue }
-            if Self.windowCoversScreen(windowBounds: windowBounds, screenBounds: screenBounds) {
-                return true
+            if title == nil, let name = entry[kCGWindowName as String] as? String {
+                let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    title = trimmed
+                }
+            }
+            if let windowBounds = windowBounds(from: entry),
+               windowCoversScreen(windowBounds: windowBounds, screenBounds: screenBounds) {
+                coversScreen = true
+            }
+            if title != nil && coversScreen {
+                break
             }
         }
-        return false
+        return (title, coversScreen)
+    }
+
+    private func startWorkspaceObservers() {
+        let center = NSWorkspace.shared.notificationCenter
+        workspaceObservers.append(center.addObserver(
+            forName: NSWorkspace.didLaunchApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            Task { @MainActor in
+                self?.handleWorkspaceAppChange(notification)
+            }
+        })
+        workspaceObservers.append(center.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            Task { @MainActor in
+                self?.handleWorkspaceAppChange(notification)
+            }
+        })
+    }
+
+    private func handleWorkspaceAppChange(_ notification: Notification) {
+        let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        guard let bundleID = app?.bundleIdentifier, Self.screenShareAgentBundleIDs.contains(bundleID) else {
+            return
+        }
+        refreshScreenShareAgentCache()
+    }
+
+    private func refreshScreenShareAgentCache() {
+        for app in NSWorkspace.shared.runningApplications {
+            guard let bundleID = app.bundleIdentifier else { continue }
+            if Self.screenShareAgentBundleIDs.contains(bundleID) {
+                screenShareAgentRunning = true
+                return
+            }
+        }
+        screenShareAgentRunning = false
+    }
+
+    private func frontmostLayerZeroWindowCoversMainScreen() -> Bool {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else {
+            return false
+        }
+        return Self.inspectFrontmostWindows(pid: pid).coversScreen
     }
 
     nonisolated private static func windowBounds(from entry: [String: Any]) -> CGRect? {

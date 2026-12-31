@@ -77,12 +77,125 @@ function getFocusNowServerSnapshot(): number {
   return 0;
 }
 
+type LiveNowListener = () => void;
+
+const liveNowListeners = new Set<LiveNowListener>();
+let liveNowIntervalId: number | null = null;
+let liveNowBoundWindow: Window | null = null;
+let nativeSurfaceHidden = false;
+let liveNowAttrObserver: MutationObserver | null = null;
+
+function readMalexDesktopVisibility(event: Event): { hidden: boolean } | null {
+  const detail = (event as CustomEvent<{ name?: string; payload?: { hidden?: boolean } } | undefined>)
+    .detail;
+  if (detail?.name !== 'visibility') return null;
+  return { hidden: Boolean(detail.payload?.hidden) };
+}
+
+function isLiveNowSurfaceHidden(): boolean {
+  if (typeof document === 'undefined') return true;
+  return (
+    document.visibilityState === 'hidden' ||
+    document.documentElement.dataset.malexBg === '1' ||
+    nativeSurfaceHidden
+  );
+}
+
+function emitLiveNowTick(): void {
+  for (const listener of liveNowListeners) listener();
+}
+
+function stopLiveNowInterval(): void {
+  if (liveNowIntervalId == null) return;
+  window.clearInterval(liveNowIntervalId);
+  liveNowIntervalId = null;
+}
+
+function startLiveNowInterval(): void {
+  if (typeof window === 'undefined') return;
+  if (liveNowIntervalId != null) return;
+  if (liveNowListeners.size === 0) return;
+  if (isLiveNowSurfaceHidden()) return;
+  liveNowIntervalId = window.setInterval(() => {
+    if (isLiveNowSurfaceHidden()) {
+      stopLiveNowInterval();
+      return;
+    }
+    emitLiveNowTick();
+  }, 1000);
+}
+
+function syncLiveNowClock(emitImmediate: boolean): void {
+  if (liveNowListeners.size === 0) {
+    stopLiveNowInterval();
+    return;
+  }
+  if (isLiveNowSurfaceHidden()) {
+    stopLiveNowInterval();
+    return;
+  }
+  if (emitImmediate) emitLiveNowTick();
+  startLiveNowInterval();
+}
+
+function onLiveNowVisibilityChange(): void {
+  if (document.visibilityState === 'visible' && document.documentElement.dataset.malexBg !== '1') {
+    nativeSurfaceHidden = false;
+  }
+  syncLiveNowClock(!isLiveNowSurfaceHidden());
+}
+
+function onLiveNowDesktopEvent(event: Event): void {
+  const visibility = readMalexDesktopVisibility(event);
+  if (!visibility) return;
+  nativeSurfaceHidden = visibility.hidden;
+  syncLiveNowClock(!visibility.hidden);
+}
+
+function bindLiveNowSurfaceListeners(): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return;
+  }
+  if (liveNowBoundWindow === window) return;
+  if (liveNowBoundWindow) {
+    liveNowBoundWindow.document.removeEventListener('visibilitychange', onLiveNowVisibilityChange);
+    liveNowBoundWindow.removeEventListener('malex-desktop', onLiveNowDesktopEvent);
+    liveNowAttrObserver?.disconnect();
+    liveNowAttrObserver = null;
+  }
+  liveNowBoundWindow = window;
+  document.addEventListener('visibilitychange', onLiveNowVisibilityChange);
+  window.addEventListener('malex-desktop', onLiveNowDesktopEvent);
+  if (typeof MutationObserver !== 'undefined') {
+    liveNowAttrObserver = new MutationObserver(() => {
+      syncLiveNowClock(!isLiveNowSurfaceHidden());
+    });
+    liveNowAttrObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-malex-bg'],
+    });
+  }
+}
+
+function subscribeLiveNowClock(onStoreChange: LiveNowListener): () => void {
+  bindLiveNowSurfaceListeners();
+  liveNowListeners.add(onStoreChange);
+  if (liveNowListeners.size === 1) {
+    startLiveNowInterval();
+  }
+  return () => {
+    liveNowListeners.delete(onStoreChange);
+    if (liveNowListeners.size === 0) {
+      stopLiveNowInterval();
+    }
+  };
+}
+
 export function useLiveNowMs(live: boolean): number {
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
       if (!live) return () => undefined;
-      const id = window.setInterval(onStoreChange, 1000);
-      return () => window.clearInterval(id);
+      return subscribeLiveNowClock(onStoreChange);
     },
     [live],
   );
@@ -101,12 +214,27 @@ export function AmbientTabController() {
   const pathname = usePathname();
   const { data, activeFocus, pauseFocus, resumeFocus, completeFocus, discardFocus } = useOS();
   const liveFocus = Boolean(activeFocus && !activeFocus.pausedAt);
-  const nowMs = useLiveNowMs(liveFocus);
+  const nowMs = useLiveNowMs(liveFocus && pathname !== '/today');
   const [finishOpen, setFinishOpen] = useState(false);
   const [focusRating, setFocusRating] = useState<number | null>(null);
   const [focusError, setFocusError] = useState<string | null>(null);
   const [focusShort, setFocusShort] = useState(false);
   const notifiedSessionIdRef = useRef<string | null>(null);
+
+  const fireFocusCompleteAlert = useCallback((session: ActiveFocusSession) => {
+    if (notifiedSessionIdRef.current === session.id) return;
+    notifiedSessionIdRef.current = session.id;
+    const skipDesktopHiddenChime =
+      document.documentElement.dataset.malexBg === '1' &&
+      Boolean((window as { malexDesktop?: unknown }).malexDesktop);
+    if (skipDesktopHiddenChime) return;
+    const prefs = readFocusAlertPrefs();
+    if (prefs.sound) playQuietFocusChime();
+    if (prefs.notify && session.plannedMin != null) {
+      sendFocusCompleteNotification(session.subject, session.plannedMin);
+    }
+  }, []);
+
   const activeFocusId = activeFocus?.id ?? null;
   const [trackedFocusId, setTrackedFocusId] = useState(activeFocusId);
   if (activeFocusId !== trackedFocusId) {
@@ -140,14 +268,52 @@ export function AmbientTabController() {
     if (!activeFocus || activeFocus.pausedAt) return;
     if (activeFocus.mode === 'stopwatch' || activeFocus.plannedMin == null) return;
     if (elapsedMs < activeFocus.plannedMin * 60_000) return;
-    if (notifiedSessionIdRef.current === activeFocus.id) return;
-    notifiedSessionIdRef.current = activeFocus.id;
-    const prefs = readFocusAlertPrefs();
-    if (prefs.sound) playQuietFocusChime();
-    if (prefs.notify) sendFocusCompleteNotification(activeFocus.subject, activeFocus.plannedMin);
-  }, [activeFocus, elapsedMs]);
+    fireFocusCompleteAlert(activeFocus);
+  }, [activeFocus, elapsedMs, fireFocusCompleteAlert]);
 
   useEffect(() => {
+    if (!activeFocus || activeFocus.pausedAt) return;
+    if (activeFocus.mode === 'stopwatch' || activeFocus.plannedMin == null) return;
+    const plannedMs = activeFocus.plannedMin * 60_000;
+    const delayMs = Math.max(0, plannedMs - computeElapsedMs(activeFocus, Date.now()));
+    const timeoutId = window.setTimeout(() => {
+      fireFocusCompleteAlert(activeFocus);
+    }, delayMs);
+    return () => {
+      window.clearTimeout(timeoutId);
+    };
+  }, [activeFocus, fireFocusCompleteAlert]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+
+    const syncMalexBg = () => {
+      const browserHidden = document.visibilityState !== 'visible';
+      const hidden = browserHidden || nativeSurfaceHidden;
+      document.documentElement.dataset.malexBg = hidden ? '1' : '0';
+    };
+
+    const onDesktopVisibility = (event: Event) => {
+      const visibility = readMalexDesktopVisibility(event);
+      if (!visibility) return;
+      nativeSurfaceHidden = visibility.hidden;
+      syncMalexBg();
+    };
+
+    if (document.documentElement.dataset.malexBg === '1' && document.visibilityState === 'visible') {
+      nativeSurfaceHidden = true;
+    }
+    syncMalexBg();
+    document.addEventListener('visibilitychange', syncMalexBg);
+    window.addEventListener('malex-desktop', onDesktopVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', syncMalexBg);
+      window.removeEventListener('malex-desktop', onDesktopVisibility);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (pathname === '/today' && liveFocus) return;
     if (activeFocus) {
       document.title = activeFocus.pausedAt
         ? `Paused ${clockStr} · ${activeFocus.subject} · MalexOS`
@@ -162,7 +328,23 @@ export function AmbientTabController() {
       return;
     }
     document.title = openMitCount > 0 ? `${openMitCount} open · MalexOS` : 'MalexOS';
-  }, [activeFocus, clockStr, openMitCount, pathname, recoveryScore]);
+  }, [activeFocus, clockStr, liveFocus, openMitCount, pathname, recoveryScore]);
+
+  useEffect(() => {
+    if (pathname !== '/today' || !activeFocus || activeFocus.pausedAt) return;
+
+    const applyTodayTick = () => {
+      const tickNow = Date.now();
+      const nextClock = formatFocusClock(activeFocus, tickNow);
+      document.title = `${nextClock} · ${activeFocus.subject} · MalexOS`;
+      if (activeFocus.mode === 'stopwatch' || activeFocus.plannedMin == null) return;
+      if (computeElapsedMs(activeFocus, tickNow) < activeFocus.plannedMin * 60_000) return;
+      fireFocusCompleteAlert(activeFocus);
+    };
+
+    applyTodayTick();
+    return subscribeLiveNowClock(applyTodayTick);
+  }, [activeFocus, fireFocusCompleteAlert, pathname]);
 
   useEffect(() => {
     if (typeof navigator === 'undefined') return;

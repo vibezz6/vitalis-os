@@ -22,6 +22,12 @@ import {
   clampRestTarget,
   shouldStartRestOnSet,
 } from '@/components/workout/RestTimerBar';
+import {
+  computeHrPctOfMax,
+  computeStrainBudget,
+  computeWeeklyHrZones,
+  type RawHrZoneMinutes,
+} from '@/lib/analytics/physiology';
 import { useWakeLock } from '@/lib/hooks/useWakeLock';
 import {
   extractZoneMinutes,
@@ -867,6 +873,19 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
   const recovery = toNumber(data.currentVitals.primary?.recovery_score);
   const logRef = useRef<HTMLDivElement>(null);
   const deloadSignal = insights?.strengthAnalytics.deloadSignal;
+  const strainBudget = useMemo(
+    () => computeStrainBudget(data.allHistoryMetrics, data.currentVitals, data.todayDate),
+    [data.allHistoryMetrics, data.currentVitals, data.todayDate],
+  );
+  const showStrainBudget =
+    strainBudget.state !== 'locked' &&
+    strainBudget.target != null &&
+    strainBudget.remaining != null;
+  const nearPersonalMedian =
+    showStrainBudget &&
+    strainBudget.remaining != null &&
+    strainBudget.remaining <= 2 &&
+    (strainBudget.zone === 'amber' || strainBudget.zone === 'red');
 
   const catalog = useMemo(() => mergeExerciseCatalog(data.customExercises), [data.customExercises]);
   const pairings = useMemo(
@@ -1029,15 +1048,28 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
         </p>
       ) : null}
 
+      {showStrainBudget && strainBudget.target != null && strainBudget.remaining != null ? (
+        <p
+          className="mt-3 font-mono text-[12px] leading-4 text-on-surface-muted tabular-nums"
+          title={strainBudget.copy ?? undefined}
+        >
+          Strain budget · {(strainBudget.liveStrain ?? 0).toFixed(1)} / {strainBudget.target.toFixed(1)} ·{' '}
+          {strainBudget.remaining.toFixed(1)} left
+          {strainBudget.state === 'provisional' ? ' · early' : ''}
+          {nearPersonalMedian ? ` · Near personal ${strainBudget.zone}-day median` : ''}
+        </p>
+      ) : null}
+
       <MuscleBalanceStrip data={data} />
 
       <div className="mt-6 grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-        <div className="order-2 min-w-0 lg:order-1">
+        <div className="order-2 flex min-w-0 flex-col gap-4 lg:order-1">
           <WhoopFeed
             data={data}
             whoopToSession={pairings.whoopToSession}
             onLogStrength={requestLogWhoop}
           />
+          <WeeklyHrZonesPanel data={data} />
         </div>
         <div
           ref={logRef}
@@ -1184,6 +1216,7 @@ function WhoopFeed({
               workout={w}
               todayDate={data.todayDate}
               timeZone={data.timezone}
+              profileMaxHr={data.profile.max_hr}
               pairedSession={whoopToSession.get(w.id)}
               onLogStrength={onLogStrength}
             />
@@ -1212,12 +1245,14 @@ function WhoopWorkoutCard({
   workout: w,
   todayDate,
   timeZone,
+  profileMaxHr,
   pairedSession,
   onLogStrength,
 }: {
   workout: WhoopWorkout;
   todayDate: string;
   timeZone: string;
+  profileMaxHr: number | null | undefined;
   pairedSession?: SessionWithSets;
   onLogStrength: (workout: WhoopWorkout) => void;
 }) {
@@ -1259,6 +1294,7 @@ function WhoopWorkoutCard({
 
   const avgHr = toNumber(w.avg_hr);
   const maxHr = toNumber(w.max_hr);
+  const pctMax = profileMaxHr != null ? computeHrPctOfMax(maxHr, profileMaxHr) : null;
 
   return (
     <article className="flex flex-col gap-4 rounded-2xl border border-outline-subtle bg-surface-container-low p-4 sm:p-5">
@@ -1320,6 +1356,18 @@ function WhoopWorkoutCard({
             <span className="font-mono text-[12px] tabular-nums text-on-surface-variant">
               {meta.join(' · ')}
             </span>
+            {avgHr != null || maxHr != null ? (
+              <span className="font-mono text-[12px] tabular-nums text-on-surface-variant">
+                {[
+                  avgHr != null ? `Avg ${Math.round(avgHr)}` : null,
+                  maxHr != null ? `Max ${Math.round(maxHr)}` : null,
+                ]
+                  .filter((part): part is string => part != null)
+                  .join(' · ')}{' '}
+                bpm
+                {pctMax != null ? ` (${pctMax}% max)` : ''}
+              </span>
+            ) : null}
           </div>
         </div>
         <dl className="flex items-center gap-6 text-right">
@@ -1380,6 +1428,83 @@ function WhoopWorkoutCard({
         </button>
       ) : null}
     </article>
+  );
+}
+
+const WEEKLY_ZONE_SEGMENTS: Array<{
+  key: keyof Pick<RawHrZoneMinutes, 'z0' | 'z1' | 'z2' | 'z3' | 'z4' | 'z5'>;
+  label: string;
+  bar: string;
+  text: string;
+}> = [
+  { key: 'z0', label: 'Z0', bar: 'bg-surface-container-highest', text: 'text-on-surface-variant' },
+  { key: 'z1', label: 'Z1', bar: 'bg-outline', text: 'text-on-surface-variant' },
+  { key: 'z2', label: 'Z2', bar: 'bg-water-cyan', text: 'text-water-cyan' },
+  { key: 'z3', label: 'Z3', bar: 'bg-recovery-green', text: 'text-recovery-green' },
+  { key: 'z4', label: 'Z4', bar: 'bg-recovery-amber', text: 'text-recovery-amber' },
+  { key: 'z5', label: 'Z5', bar: 'bg-recovery-red', text: 'text-recovery-red' },
+];
+
+function WeeklyHrZonesPanel({ data }: { data: OSPayload }) {
+  const weeklyZones = useMemo(
+    () => computeWeeklyHrZones(data.whoopWorkouts, data.todayDate),
+    [data.whoopWorkouts, data.todayDate],
+  );
+  const showRolling = weeklyZones.rolling4wState !== 'locked';
+
+  return (
+    <section
+      aria-labelledby="weekly-hr-zones-heading"
+      className="flex min-w-0 flex-col gap-3 rounded-2xl border border-outline-subtle bg-surface px-4 py-3.5"
+    >
+      <h2 id="weekly-hr-zones-heading" className="font-body text-[14px] font-medium text-on-surface">
+        Weekly HR zones
+      </h2>
+      {weeklyZones.locked ? (
+        <p className="font-mono text-[12px] leading-4 text-on-surface-muted tabular-nums">
+          This week: {weeklyZones.weekZones.total}m recorded · needs 30m for aerobic/anaerobic split
+        </p>
+      ) : (
+        <>
+          <div
+            role="img"
+            aria-label={`Weekly HR zones: ${WEEKLY_ZONE_SEGMENTS.map(
+              (zone) => `${zone.label} ${weeklyZones.weekZones[zone.key]}m`,
+            ).join(', ')}`}
+            className="flex h-2 w-full gap-0.5 overflow-hidden rounded-full bg-surface-container"
+          >
+            {WEEKLY_ZONE_SEGMENTS.filter((zone) => weeklyZones.weekZones[zone.key] > 0).map((zone) => (
+              <div
+                key={zone.key}
+                className={`h-full ${zone.bar}`}
+                style={{ flexGrow: weeklyZones.weekZones[zone.key], flexBasis: 0 }}
+                title={`${zone.label}: ${weeklyZones.weekZones[zone.key]}m`}
+              />
+            ))}
+          </div>
+          <dl className="grid grid-cols-3 gap-x-3 gap-y-1 sm:grid-cols-6">
+            {WEEKLY_ZONE_SEGMENTS.map((zone) => (
+              <div key={zone.key} className="flex flex-col gap-0.5">
+                <dt className={`font-body text-[11px] ${zone.text}`}>{zone.label}</dt>
+                <dd className="font-mono text-[12px] tabular-nums text-on-surface">
+                  {weeklyZones.weekZones[zone.key]}m
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <p className="font-mono text-[12px] leading-4 text-on-surface-variant tabular-nums">
+            Aerobic {weeklyZones.aerobicSharePct != null ? `${weeklyZones.aerobicSharePct}%` : '—'} (
+            {formatMinutes(weeklyZones.aerobicMin)}) · Anaerobic {formatMinutes(weeklyZones.anaerobicMin)}
+          </p>
+          {showRolling ? (
+            <p className="font-mono text-[12px] leading-4 text-on-surface-muted tabular-nums">
+              4-week Z2 {formatMinutes(weeklyZones.rolling4wZones.z2)}
+              {weeklyZones.rolling4wState === 'provisional' ? ' · early' : ''}
+            </p>
+          ) : null}
+        </>
+      )}
+    </section>
   );
 }
 

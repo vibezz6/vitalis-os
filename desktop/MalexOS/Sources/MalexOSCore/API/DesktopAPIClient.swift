@@ -1,19 +1,30 @@
 import Foundation
 
+public protocol DesktopCredentialStoring: AnyObject {
+    func save(_ credentials: DesktopSessionCredentials) throws
+    func load() -> DesktopSessionCredentials?
+    func clear()
+    func hasCredentials() -> Bool
+}
+
+extension KeychainStore: DesktopCredentialStoring {}
+
 public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
     public static let defaultTimeout: TimeInterval = 15
     public static let whoopSyncTimeout: TimeInterval = 60
     public static let desktopVersion = "1.0.0"
     public static let expiryLeeway: TimeInterval = 60
+    public static let transientRenewalAttempts = 3
 
     private let baseURLProvider: @Sendable () -> URL
-    private let keychain: KeychainStore
+    private let keychain: DesktopCredentialStoring
     private let session: URLSession
     private let refreshGate = TokenRefreshGate()
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
     private let rePairLock = NSLock()
     private var storedRePairProvider: (@Sendable () async -> DesktopSessionCredentials?)?
+    private var storedRePairOutcomeProvider: (@Sendable () async -> TokenRenewalOutcome)?
 
     /// Fetches a fresh access token from the WKWebView pair bridge without using a refresh token.
     public var rePairProvider: (@Sendable () async -> DesktopSessionCredentials?)? {
@@ -29,6 +40,19 @@ public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
         }
     }
 
+    public var rePairOutcomeProvider: (@Sendable () async -> TokenRenewalOutcome)? {
+        get {
+            rePairLock.lock()
+            defer { rePairLock.unlock() }
+            return storedRePairOutcomeProvider
+        }
+        set {
+            rePairLock.lock()
+            storedRePairOutcomeProvider = newValue
+            rePairLock.unlock()
+        }
+    }
+
     public init(
         baseURLProvider: @escaping @Sendable () -> URL,
         keychain: KeychainStore = .shared,
@@ -37,18 +61,35 @@ public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
         self.baseURLProvider = baseURLProvider
         self.keychain = keychain
         self.storedRePairProvider = rePairProvider
+        self.session = Self.makeSession()
+    }
 
+    public init(
+        baseURLProvider: @escaping @Sendable () -> URL,
+        credentialStore: DesktopCredentialStoring,
+        session: URLSession,
+        rePairProvider: (@Sendable () async -> DesktopSessionCredentials?)? = nil,
+        rePairOutcomeProvider: (@Sendable () async -> TokenRenewalOutcome)? = nil
+    ) {
+        self.baseURLProvider = baseURLProvider
+        self.keychain = credentialStore
+        self.storedRePairProvider = rePairProvider
+        self.storedRePairOutcomeProvider = rePairOutcomeProvider
+        self.session = session
+    }
+
+    public func hasCredentials() -> Bool {
+        keychain.load() != nil
+    }
+
+    private static func makeSession() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = Self.defaultTimeout
         configuration.timeoutIntervalForResource = Self.whoopSyncTimeout
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
-        self.session = URLSession(configuration: configuration)
-    }
-
-    public func hasCredentials() -> Bool {
-        keychain.load() != nil
+        return URLSession(configuration: configuration)
     }
 
     public func fetchStatus() async throws -> DesktopStatus {
@@ -115,9 +156,13 @@ public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
         let refreshed: DesktopSessionCredentials
         do {
             refreshed = try await renewSession(using: credentials)
+        } catch let error as DesktopAPIError {
+            if case .unauthorized = error {
+                keychain.clear()
+            }
+            throw error
         } catch {
-            keychain.clear()
-            throw DesktopAPIError.unauthorized
+            throw DesktopAPIError.network(error.localizedDescription)
         }
 
         let retry = try await perform(method: method, path: path, queryItems: queryItems, body: body, timeout: timeout, credentials: refreshed)
@@ -175,8 +220,24 @@ public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
             return latest
         }
 
-        if let provider = rePairProvider {
-            if let fresh = await provider(), !fresh.accessToken.isEmpty {
+        if rePairOutcomeProvider != nil || rePairProvider != nil {
+            return try await renewViaWebPair(using: current)
+        }
+
+        guard let refreshToken = current.refreshToken, !refreshToken.isEmpty else {
+            keychain.clear()
+            throw DesktopAPIError.unauthorized
+        }
+
+        return try await refreshCredentials(using: current, refreshToken: refreshToken)
+    }
+
+    private func renewViaWebPair(using current: DesktopSessionCredentials) async throws -> DesktopSessionCredentials {
+        var lastTransient = "Token renewal failed."
+        for attempt in 0..<Self.transientRenewalAttempts {
+            let outcome = await resolveRenewalOutcome()
+            switch outcome {
+            case .renewed(let fresh) where !fresh.accessToken.isEmpty:
                 let persisted = DesktopSessionCredentials(
                     deviceId: fresh.deviceId.isEmpty ? current.deviceId : fresh.deviceId,
                     label: fresh.label.isEmpty ? current.label : fresh.label,
@@ -190,17 +251,33 @@ public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
                     throw DesktopAPIError.network("Could not persist re-paired session.")
                 }
                 return persisted
+            case .renewed:
+                lastTransient = "Pair bridge returned an empty access token."
+            case .signedOut:
+                keychain.clear()
+                throw DesktopAPIError.unauthorized
+            case .transientFailure(let message):
+                lastTransient = message
             }
-            keychain.clear()
-            throw DesktopAPIError.unauthorized
+            if attempt + 1 < Self.transientRenewalAttempts {
+                let delay = UInt64((attempt + 1) * 400_000_000)
+                try? await Task.sleep(nanoseconds: delay)
+            }
         }
+        throw DesktopAPIError.network(lastTransient)
+    }
 
-        guard let refreshToken = current.refreshToken, !refreshToken.isEmpty else {
-            keychain.clear()
-            throw DesktopAPIError.unauthorized
+    private func resolveRenewalOutcome() async -> TokenRenewalOutcome {
+        if let outcomeProvider = rePairOutcomeProvider {
+            return await outcomeProvider()
         }
-
-        return try await refreshCredentials(using: current, refreshToken: refreshToken)
+        if let provider = rePairProvider {
+            if let fresh = await provider(), !fresh.accessToken.isEmpty {
+                return .renewed(fresh)
+            }
+            return .transientFailure("Pair bridge did not return credentials.")
+        }
+        return .transientFailure("No pair bridge is attached.")
     }
 
     private func refreshCredentials(using current: DesktopSessionCredentials, refreshToken: String) async throws -> DesktopSessionCredentials {

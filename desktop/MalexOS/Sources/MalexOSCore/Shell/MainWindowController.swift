@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 public final class MainWindowController: NSWindowController, NSWindowDelegate, WebShellControlling {
     public let webController: MalexWebViewController
+    private var appObservers: [NSObjectProtocol] = []
 
     public init(webController: MalexWebViewController) {
         self.webController = webController
@@ -33,11 +34,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, W
         super.init(window: window)
         window.delegate = self
         shouldCascadeWindows = false
+        observeApplicationVisibility()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        let center = NotificationCenter.default
+        for observer in appObservers {
+            center.removeObserver(observer)
+        }
     }
 
     public func showMainWindow() {
@@ -47,6 +56,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, W
         }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        notifyWebVisibility()
     }
 
     public func load(path: String) {
@@ -67,12 +77,59 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, W
         await webController.requestFreshAccessToken()
     }
 
+    public func requestFreshAccessTokenResult() async -> TokenRenewalOutcome {
+        await webController.requestFreshAccessTokenResult()
+    }
+
     public func evaluateDesktopEvent(_ name: String, payloadJSON: String) {
         webController.evaluateDesktopEvent(name, payloadJSON: payloadJSON)
     }
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
         sender.orderOut(nil)
+        notifyWebVisibility()
         return false
+    }
+
+    public func windowDidMiniaturize(_ notification: Notification) {
+        notifyWebVisibility()
+    }
+
+    public func windowDidDeminiaturize(_ notification: Notification) {
+        notifyWebVisibility()
+    }
+
+    private func observeApplicationVisibility() {
+        let center = NotificationCenter.default
+        appObservers.append(center.addObserver(
+            forName: NSApplication.didHideNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.notifyWebVisibility()
+            }
+        })
+        appObservers.append(center.addObserver(
+            forName: NSApplication.didUnhideNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.notifyWebVisibility()
+            }
+        })
+    }
+
+    private func notifyWebVisibility() {
+        webController.handleWindowVisibilityChanged(visible: isShellVisible)
+    }
+
+    private var isShellVisible: Bool {
+        guard let window else { return false }
+        if NSApp.isHidden { return false }
+        if window.isMiniaturized { return false }
+        if !window.isVisible { return false }
+        return true
     }
 }

@@ -20,13 +20,23 @@ final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 public final class MalexWebViewController: NSViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     public var onPaired: (() -> Void)?
     public var onPairingStateChanged: (() -> Void)?
+    public var onVisibilityChanged: ((Bool) -> Void)?
+
+    public private(set) var lifecycleState: WebShellLifecycleState = .liveVisible
+    public private(set) var lastTrustedPath: String?
+    public private(set) var lastHibernatedAt: Date?
+    public private(set) var lastAuthWakeAt: Date?
+    public private(set) var lastTokenRenewAt: Date?
+    public private(set) var lastTokenRenewSource: String?
+    public private(set) var isWindowVisible = true
+    public var isWebViewLoading: Bool { webView?.isLoading == true }
 
     private let config: AppConfig
-    private let keychain: KeychainStore
+    private let keychain: DesktopCredentialStoring
     private let downloadDelegate = WebDownloadDelegate()
     private let scriptMessageHandler: WeakScriptMessageHandler
 
-    private var webView: WKWebView!
+    private var webView: WKWebView?
     nonisolated(unsafe) private var scriptControllerForTeardown: WKUserContentController?
     private var overlay: NSView?
     private var urlObservation: NSKeyValueObservation?
@@ -34,10 +44,18 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
     private var pairInFlight = false
     private var didReloadAfterTermination = false
     private var lastPairAttemptAt: Date?
+    private var lastPairFailureStatus: Int = 0
     private var pairTimeoutTask: Task<Void, Never>?
-    private var freshTokenContinuation: CheckedContinuation<DesktopSessionCredentials?, Never>?
+    private var freshTokenContinuation: CheckedContinuation<TokenRenewalOutcome, Never>?
+    private var hideGraceTask: Task<Void, Never>?
+    private var hibernateTimer: Timer?
+    private var hibernateRetryTask: Task<Void, Never>?
+    private var navigationWaiters: [CheckedContinuation<Void, Never>] = []
+    private var lastNavigationFinished = false
+    private var authWakeInFlight = false
+    private var tokenRenewalInFlight = false
 
-    public init(config: AppConfig, keychain: KeychainStore) {
+    public init(config: AppConfig, keychain: DesktopCredentialStoring) {
         self.config = config
         self.keychain = keychain
         self.scriptMessageHandler = WeakScriptMessageHandler(delegate: nil)
@@ -52,9 +70,11 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
 
     deinit {
         pairTimeoutTask?.cancel()
+        hideGraceTask?.cancel()
+        hibernateRetryTask?.cancel()
         if let continuation = freshTokenContinuation {
             freshTokenContinuation = nil
-            continuation.resume(returning: nil)
+            continuation.resume(returning: .transientFailure("Web shell deallocated."))
         }
         let controller = scriptControllerForTeardown
         let handlerName = DesktopJSBridge.handlerName
@@ -78,18 +98,10 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        let webView = makeWebView()
-        self.webView = webView
-        webView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(webView)
-        NSLayoutConstraint.activate([
-            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            webView.topAnchor.constraint(equalTo: view.topAnchor),
-            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
-        ])
-        observeURL()
+        mountWebView(hidden: false)
         loadHome()
+        lifecycleState = .liveVisible
+        isWindowVisible = true
     }
 
     public func loadHome() {
@@ -98,18 +110,25 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
 
     public func load(path: String) {
         hideOfflineOverlay()
+        ensureWebViewMounted(hidden: !isWindowVisible)
+        guard let webView else { return }
         let base = config.baseURL
         let normalized = path.hasPrefix("/") ? path : "/\(path)"
         guard let url = URL(string: normalized, relativeTo: base)?.absoluteURL else {
-            webView.load(URLRequest(url: base))
+            lastNavigationFinished = false
+            webView.load(URLRequest(url: base, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 30))
             return
         }
-        webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30))
+        lastNavigationFinished = false
+        webView.load(URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 30))
     }
 
     public func reload() {
         hideOfflineOverlay()
+        ensureWebViewMounted(hidden: !isWindowVisible)
+        guard let webView else { return }
         refreshBridgeScript()
+        lastNavigationFinished = false
         if webView.url == nil {
             loadHome()
         } else {
@@ -125,40 +144,69 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
     /// Runs same-origin `POST /api/desktop/pair` inside WKWebView and returns a fresh access token.
     /// WKWebView remains the sole owner of the Supabase refresh token.
     public func requestFreshAccessToken() async -> DesktopSessionCredentials? {
-        if webView == nil {
-            _ = view
-        }
-        guard webView != nil else { return nil }
-
-        if !isTrustedHost(webView.url) {
-            for _ in 0..<16 {
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                if isTrustedHost(webView.url) { break }
-            }
-        }
-        guard isTrustedHost(webView.url) else {
+        switch await requestFreshAccessTokenResult() {
+        case .renewed(let credentials):
+            return credentials
+        case .signedOut, .transientFailure:
             return nil
         }
+    }
 
-        return await withCheckedContinuation { continuation in
-            if let existing = self.freshTokenContinuation {
-                existing.resume(returning: nil)
-            }
-            self.freshTokenContinuation = continuation
-            self.pairingRequested = true
-            self.startPairAttempt(force: true)
-            self.schedulePairTimeout()
+    public func requestFreshAccessTokenResult() async -> TokenRenewalOutcome {
+        await ActivityScope.withUserInitiatedActivity(reason: "MalexOS auth wake / pairing") {
+            await self.renewAccessToken()
         }
     }
 
     public func evaluateDesktopEvent(_ name: String, payloadJSON: String) {
-        guard isTrustedHost(webView.url) else { return }
+        guard let webView, isTrustedHost(webView.url) else { return }
         let script = DesktopJSBridge.desktopEventScript(name: name, payloadJSON: payloadJSON)
         webView.evaluateJavaScript(script, completionHandler: nil)
     }
 
     public func currentHostMatchesConfig() -> Bool {
-        isTrustedHost(webView.url)
+        isTrustedHost(webView?.url)
+    }
+
+    public func handleWindowVisibilityChanged(visible: Bool) {
+        if visible {
+            showShell()
+        } else {
+            hideShell()
+        }
+    }
+
+    /// Diagnostics / tests: hide is assumed, then hibernate if the shell is idle.
+    public func hibernateNowIfHidden() {
+        if isWindowVisible {
+            return
+        }
+        if lifecycleState == .liveVisible {
+            hideShell()
+        }
+        if webView?.isLoading == true {
+            webView?.stopLoading()
+            lastNavigationFinished = true
+        }
+        beginHibernationIfIdle()
+    }
+
+    nonisolated public static func canHibernate(
+        pairInFlight: Bool,
+        waitingForToken: Bool,
+        isLoading: Bool,
+        isWindowVisible: Bool,
+        state: WebShellLifecycleState
+    ) -> Bool {
+        if pairInFlight || waitingForToken || isLoading || isWindowVisible {
+            return false
+        }
+        switch state {
+        case .liveHidden:
+            return true
+        case .liveVisible, .hibernated, .tearingDown, .authWake:
+            return false
+        }
     }
 
     // MARK: - WKNavigationDelegate
@@ -207,11 +255,32 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         didReloadAfterTermination = false
+        lastNavigationFinished = true
         hideOfflineOverlay()
+        rememberTrustedPath(from: webView.url)
+        resumeNavigationWaiters()
         attemptAutoPairIfNeeded()
+        if lifecycleState == .liveHidden {
+            injectVisibility(hidden: true, hibernating: false)
+        } else if lifecycleState == .authWake {
+            injectVisibility(hidden: true, hibernating: false)
+        }
+    }
+
+    public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        lastNavigationFinished = true
+        resumeNavigationWaiters()
+    }
+
+    public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        lastNavigationFinished = true
+        resumeNavigationWaiters()
     }
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if lifecycleState == .hibernated || lifecycleState == .tearingDown {
+            return
+        }
         if !didReloadAfterTermination {
             didReloadAfterTermination = true
             webView.reload()
@@ -312,20 +381,327 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
 
     public func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == DesktopJSBridge.handlerName else { return }
-        guard isTrustedHost(message.webView?.url ?? webView.url) else { return }
+        guard isTrustedHost(message.webView?.url ?? webView?.url) else { return }
         guard let parsed = DesktopBridgeMessage(body: message.body) else { return }
 
         switch parsed.type {
         case "pairResult":
             handlePairResult(parsed.payload)
         case "pairFailed":
-            finishPairAttempt(credentials: nil)
+            lastPairFailureStatus = Self.intValue(parsed.payload["status"]) ?? 0
+            finishPairAttempt(outcome: outcomeForPairFailure(status: lastPairFailureStatus))
         default:
             break
         }
     }
 
-    // MARK: - Private
+    // MARK: - Lifecycle
+
+    private func hideShell() {
+        isWindowVisible = false
+        onVisibilityChanged?(false)
+        guard lifecycleState != .hibernated, lifecycleState != .tearingDown else { return }
+        if lifecycleState == .authWake {
+            return
+        }
+
+        lifecycleState = .liveHidden
+        injectVisibility(hidden: true, hibernating: false)
+
+        hideGraceTask?.cancel()
+        hideGraceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard let self, !Task.isCancelled, !self.isWindowVisible else { return }
+            self.suspendHiddenWebView()
+            self.scheduleHibernationTimer()
+        }
+    }
+
+    private func showShell() {
+        isWindowVisible = true
+        hideGraceTask?.cancel()
+        hideGraceTask = nil
+        cancelHibernationTimer()
+        hibernateRetryTask?.cancel()
+        hibernateRetryTask = nil
+
+        if lifecycleState == .tearingDown {
+            Task { @MainActor [weak self] in
+                await self?.waitUntilNotTearingDown()
+                self?.showShell()
+            }
+            return
+        }
+
+        if webView == nil || lifecycleState == .hibernated {
+            mountWebView(hidden: false)
+            load(path: lastTrustedPath ?? "/")
+        } else if lifecycleState == .authWake {
+            promoteAuthWakeView()
+        }
+
+        webView?.isHidden = false
+        setMediaPlaybackSuspended(false)
+        injectVisibility(hidden: false, hibernating: false)
+        lifecycleState = .liveVisible
+        onVisibilityChanged?(true)
+    }
+
+    private func suspendHiddenWebView() {
+        webView?.isHidden = true
+        setMediaPlaybackSuspended(true)
+    }
+
+    private func scheduleHibernationTimer() {
+        cancelHibernationTimer()
+        let delay = config.webHibernateDelaySec
+        guard delay > 0 else { return }
+        let timer = Timer(timeInterval: TimeInterval(delay), repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                self?.beginHibernationIfIdle()
+            }
+        }
+        timer.tolerance = 10
+        RunLoop.main.add(timer, forMode: .common)
+        hibernateTimer = timer
+    }
+
+    private func cancelHibernationTimer() {
+        hibernateTimer?.invalidate()
+        hibernateTimer = nil
+    }
+
+    private func beginHibernationIfIdle() {
+        guard !isWindowVisible else { return }
+        let loading = webView?.isLoading == true
+        let allowed = Self.canHibernate(
+            pairInFlight: pairInFlight,
+            waitingForToken: freshTokenContinuation != nil || authWakeInFlight || tokenRenewalInFlight,
+            isLoading: loading,
+            isWindowVisible: isWindowVisible,
+            state: lifecycleState == .liveVisible ? .liveHidden : lifecycleState
+        )
+        guard allowed else {
+            scheduleHibernationRetry()
+            return
+        }
+        Task { @MainActor [weak self] in
+            await self?.hibernateNow()
+        }
+    }
+
+    private func scheduleHibernationRetry() {
+        hibernateRetryTask?.cancel()
+        hibernateRetryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            guard let self, !Task.isCancelled, !self.isWindowVisible else { return }
+            self.beginHibernationIfIdle()
+        }
+    }
+
+    private func hibernationIsBusy(fromAuthWake: Bool) -> Bool {
+        if isWindowVisible { return true }
+        if pairInFlight { return true }
+        if freshTokenContinuation != nil { return true }
+        if tokenRenewalInFlight { return true }
+        if authWakeInFlight { return true }
+        if !fromAuthWake, webView?.isLoading == true { return true }
+        return false
+    }
+
+    private func restoreAfterAbortedHibernation() {
+        if isWindowVisible {
+            lifecycleState = .liveVisible
+            webView?.isHidden = false
+            setMediaPlaybackSuspended(false)
+            injectVisibility(hidden: false, hibernating: false)
+        } else {
+            lifecycleState = .liveHidden
+            webView?.isHidden = true
+            setMediaPlaybackSuspended(true)
+            injectVisibility(hidden: true, hibernating: false)
+        }
+    }
+
+    private func hibernateNow(fromAuthWake: Bool = false) async {
+        guard lifecycleState != .hibernated, lifecycleState != .tearingDown else { return }
+        if fromAuthWake {
+            guard lifecycleState == .authWake else { return }
+        } else if lifecycleState == .authWake {
+            return
+        }
+        guard !hibernationIsBusy(fromAuthWake: fromAuthWake) else { return }
+        lifecycleState = .tearingDown
+        injectVisibility(hidden: true, hibernating: true)
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        if hibernationIsBusy(fromAuthWake: fromAuthWake) {
+            restoreAfterAbortedHibernation()
+            return
+        }
+        rememberTrustedPath(from: webView?.url)
+        tearDownWebView()
+        lastHibernatedAt = Date()
+        lifecycleState = .hibernated
+    }
+
+    private func renewAccessToken() async -> TokenRenewalOutcome {
+        tokenRenewalInFlight = true
+        defer { tokenRenewalInFlight = false }
+        let outcome = await executeTokenRenewal()
+        tokenRenewalInFlight = false
+        await rehibernateIfStillHidden()
+        return outcome
+    }
+
+    private func executeTokenRenewal() async -> TokenRenewalOutcome {
+        if lifecycleState == .tearingDown {
+            await waitUntilNotTearingDown()
+        }
+
+        let source: String
+        if lifecycleState == .hibernated || webView == nil {
+            source = "authWake"
+            let woke = await enterAuthWake()
+            if !woke {
+                return .transientFailure("Auth wake could not load a trusted MalexOS page.")
+            }
+        } else if isWindowVisible {
+            source = "visible"
+        } else {
+            source = "hidden"
+        }
+
+        if webView == nil {
+            _ = view
+        }
+        guard webView != nil else {
+            return .transientFailure("WKWebView is unavailable.")
+        }
+
+        let trusted = await waitForTrustedNavigation(timeout: source == "authWake" ? 20 : 4)
+        guard trusted else {
+            return .transientFailure("Timed out waiting for a trusted MalexOS host.")
+        }
+
+        let outcome = await withCheckedContinuation { (continuation: CheckedContinuation<TokenRenewalOutcome, Never>) in
+            if let existing = self.freshTokenContinuation {
+                existing.resume(returning: .transientFailure("Superseded by a newer token renewal."))
+            }
+            self.freshTokenContinuation = continuation
+            self.pairingRequested = true
+            self.startPairAttempt(force: true)
+            self.schedulePairTimeout()
+        }
+
+        if case .renewed = outcome {
+            lastTokenRenewAt = Date()
+            lastTokenRenewSource = source
+        }
+
+        return outcome
+    }
+
+    private func enterAuthWake() async -> Bool {
+        authWakeInFlight = true
+        defer { authWakeInFlight = false }
+        lifecycleState = .authWake
+        lastAuthWakeAt = Date()
+        mountWebView(hidden: true)
+        webView?.isHidden = true
+        setMediaPlaybackSuspended(true)
+        lastNavigationFinished = false
+        load(path: lastTrustedPath ?? "/")
+        return await waitForTrustedNavigation(timeout: 20)
+    }
+
+    private func promoteAuthWakeView() {
+        guard let webView else { return }
+        if webView.superview !== view {
+            attachWebView(webView)
+        }
+        webView.isHidden = false
+    }
+
+    private func rehibernateIfStillHidden() async {
+        guard !isWindowVisible else { return }
+        guard lifecycleState == .authWake else { return }
+        guard !pairInFlight, freshTokenContinuation == nil else { return }
+        guard !tokenRenewalInFlight else { return }
+        await hibernateNow(fromAuthWake: true)
+    }
+
+    private func waitUntilNotTearingDown() async {
+        for _ in 0..<40 {
+            if lifecycleState != .tearingDown { return }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+    }
+
+    private func waitForTrustedNavigation(timeout: TimeInterval) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if isTrustedHost(webView?.url), lastNavigationFinished || webView?.isLoading == false {
+                if isTrustedHost(webView?.url) {
+                    return true
+                }
+            }
+            if isTrustedHost(webView?.url), lastNavigationFinished {
+                return true
+            }
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                navigationWaiters.append(continuation)
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    self.resumeNavigationWaiters()
+                }
+            }
+        }
+        return isTrustedHost(webView?.url)
+    }
+
+    private func resumeNavigationWaiters() {
+        let waiters = navigationWaiters
+        navigationWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
+
+    // MARK: - Web view construction
+
+    private func ensureWebViewMounted(hidden: Bool) {
+        if webView == nil {
+            mountWebView(hidden: hidden)
+        }
+    }
+
+    private func mountWebView(hidden: Bool) {
+        if let webView {
+            if webView.superview !== view {
+                attachWebView(webView)
+            }
+            webView.isHidden = hidden
+            return
+        }
+        let created = makeWebView()
+        webView = created
+        attachWebView(created)
+        created.isHidden = hidden
+        observeURL()
+    }
+
+    private func attachWebView(_ webView: WKWebView) {
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        if webView.superview !== view {
+            view.addSubview(webView)
+            NSLayoutConstraint.activate([
+                webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                webView.topAnchor.constraint(equalTo: view.topAnchor),
+                webView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            ])
+        }
+    }
 
     private func makeWebView() -> WKWebView {
         let configuration = WKWebViewConfiguration()
@@ -352,22 +728,61 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
         return webView
     }
 
+    private func tearDownWebView() {
+        urlObservation?.invalidate()
+        urlObservation = nil
+        if let controller = webView?.configuration.userContentController ?? scriptControllerForTeardown {
+            controller.removeScriptMessageHandler(forName: DesktopJSBridge.handlerName)
+        }
+        webView?.navigationDelegate = nil
+        webView?.uiDelegate = nil
+        webView?.stopLoading()
+        webView?.removeFromSuperview()
+        webView = nil
+        scriptControllerForTeardown = nil
+        lastNavigationFinished = false
+        resumeNavigationWaiters()
+    }
+
     private func refreshBridgeScript() {
+        guard let webView else { return }
         let controller = webView.configuration.userContentController
         controller.removeAllUserScripts()
         controller.addUserScript(DesktopJSBridge.userScript(appHost: config.baseURL.host ?? ""))
     }
 
     private func observeURL() {
+        urlObservation?.invalidate()
+        guard let webView else { return }
         urlObservation = webView.observe(\.url, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in
+                self?.rememberTrustedPath(from: self?.webView?.url)
                 self?.attemptAutoPairIfNeeded()
             }
         }
     }
 
+    private func injectVisibility(hidden: Bool, hibernating: Bool) {
+        guard let webView else { return }
+        let script = DesktopJSBridge.visibilityScript(hidden: hidden, hibernating: hibernating)
+        webView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    private func setMediaPlaybackSuspended(_ suspended: Bool) {
+        webView?.setAllMediaPlaybackSuspended(suspended, completionHandler: nil)
+    }
+
+    private func rememberTrustedPath(from url: URL?) {
+        guard isTrustedHost(url), let url else { return }
+        var path = url.path.isEmpty ? "/" : url.path
+        if let query = url.query, !query.isEmpty {
+            path += "?\(query)"
+        }
+        lastTrustedPath = path
+    }
+
     private func attemptAutoPairIfNeeded() {
-        guard let url = webView.url else { return }
+        guard let url = webView?.url else { return }
         guard isTrustedHost(url) else { return }
         guard DesktopJSBridge.isEligiblePairingPath(url.path) else { return }
 
@@ -384,8 +799,8 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
     }
 
     private func startPairAttempt(force: Bool) {
-        guard webView != nil else {
-            finishPairAttempt(credentials: nil)
+        guard let webView else {
+            finishPairAttempt(outcome: .transientFailure("WKWebView is unavailable."))
             return
         }
         if pairInFlight && !force {
@@ -394,11 +809,12 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
 
         pairInFlight = true
         lastPairAttemptAt = Date()
+        lastPairFailureStatus = 0
         let script = DesktopJSBridge.pairScript(label: config.deviceLabel, deviceId: config.deviceId)
         webView.evaluateJavaScript(script) { [weak self] _, error in
             Task { @MainActor in
                 if error != nil {
-                    self?.finishPairAttempt(credentials: nil)
+                    self?.finishPairAttempt(outcome: .transientFailure("Pair script evaluation failed."))
                 }
             }
         }
@@ -410,18 +826,18 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
             try? await Task.sleep(nanoseconds: 8_000_000_000)
             guard let self, !Task.isCancelled else { return }
             if self.pairInFlight || self.freshTokenContinuation != nil {
-                self.finishPairAttempt(credentials: nil)
+                self.finishPairAttempt(outcome: .transientFailure("Pair attempt timed out."))
             }
         }
     }
 
     private func handlePairResult(_ payload: [String: Any]) {
         guard let session = payload["session"] as? [String: Any] else {
-            finishPairAttempt(credentials: nil)
+            finishPairAttempt(outcome: .transientFailure("Pair response was missing a session."))
             return
         }
         guard let accessToken = session["accessToken"] as? String, !accessToken.isEmpty else {
-            finishPairAttempt(credentials: nil)
+            finishPairAttempt(outcome: .transientFailure("Pair response was missing an access token."))
             return
         }
 
@@ -442,23 +858,37 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
             try keychain.save(credentials)
             config.persistDeviceId(deviceId)
             pairingRequested = false
-            finishPairAttempt(credentials: credentials)
+            lastTokenRenewAt = Date()
+            if lastTokenRenewSource == nil {
+                lastTokenRenewSource = isWindowVisible ? "visible" : (lifecycleState == .authWake ? "authWake" : "hidden")
+            }
+            finishPairAttempt(outcome: .renewed(credentials))
             onPaired?()
             onPairingStateChanged?()
         } catch {
             pairingRequested = true
-            finishPairAttempt(credentials: nil)
+            finishPairAttempt(outcome: .transientFailure("Could not persist paired session."))
         }
     }
 
-    private func finishPairAttempt(credentials: DesktopSessionCredentials?) {
+    private func finishPairAttempt(outcome: TokenRenewalOutcome) {
         pairInFlight = false
         pairTimeoutTask?.cancel()
         pairTimeoutTask = nil
         if let continuation = freshTokenContinuation {
             freshTokenContinuation = nil
-            continuation.resume(returning: credentials)
+            continuation.resume(returning: outcome)
         }
+    }
+
+    private func outcomeForPairFailure(status: Int) -> TokenRenewalOutcome {
+        if status == 401 || status == 403 {
+            return .signedOut
+        }
+        if status == 0 {
+            return .transientFailure("Pair request failed or timed out.")
+        }
+        return .transientFailure("Pair request failed with HTTP \(status).")
     }
 
     private func isTrustedHost(_ url: URL?) -> Bool {
@@ -535,6 +965,13 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
         if let string = value as? String, let parsed = TimeInterval(string) {
             return parsed
         }
+        return nil
+    }
+
+    private static func intValue(_ value: Any?) -> Int? {
+        if let int = value as? Int { return int }
+        if let number = value as? NSNumber { return number.intValue }
+        if let string = value as? String { return Int(string) }
         return nil
     }
 }

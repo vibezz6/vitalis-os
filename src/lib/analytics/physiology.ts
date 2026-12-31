@@ -1,4 +1,5 @@
 import type {
+  CurrentVitals,
   DeepWorkStats,
   HrvCvSummary,
   IllnessEarlyWarning,
@@ -9,6 +10,7 @@ import type {
   StudySession,
   WearCoverageSummary,
   WhoopDailyMetric,
+  WhoopWorkout,
 } from '@/types/os';
 
 const HRV_CV_PROVISIONAL_DAYS = 7;
@@ -804,4 +806,444 @@ export function computeStrainAcwr(
     state,
     label: classified.label,
   };
+}
+
+const STRAIN_BUDGET_WINDOW_DAYS = 90;
+const STRAIN_BUDGET_PROVISIONAL_DAYS = 7;
+const STRAIN_BUDGET_READY_DAYS = 14;
+const STRAIN_TARGET_MIN = 4;
+const STRAIN_TARGET_MAX = 20;
+const STRAIN_STABLE_RECOVERY_SLACK = 5;
+const BEDTIME_WINDOW_NIGHTS = 14;
+const BEDTIME_PROVISIONAL_NIGHTS = 7;
+const BEDTIME_READY_NIGHTS = 14;
+const BEDTIME_EFFICIENCY_MIN = 0.7;
+const BEDTIME_EFFICIENCY_MAX = 0.99;
+const WIND_DOWN_LEAD_MIN = 45;
+const SLEEP_DEBT_INSIDE_MIN = 15;
+const SLEEP_DEBT_MAX_EXTRA_MIN = 45;
+const WEEKLY_ZONE_LOCK_MIN = 30;
+const ROLLING_ZONE_WINDOW_DAYS = 28;
+const ROLLING_ZONE_PROVISIONAL_WORKOUTS = 7;
+const ROLLING_ZONE_READY_WORKOUTS = 14;
+const WORKOUT_PERCENT_RECORDED_MIN = 90;
+
+export interface StrainBudgetSummary {
+  zone: 'green' | 'amber' | 'red' | 'unknown';
+  target: number | null;
+  liveStrain: number | null;
+  remaining: number | null;
+  pctUsed: number | null;
+  sampleDays: number;
+  stableDays: number;
+  state: InsightReadiness;
+  copy: string | null;
+}
+
+export interface SleepDebtPayoff {
+  debtMin: number;
+  extraPerNight: number;
+  nights: number;
+  payoffBedMin: number | null;
+  copy: string;
+}
+
+export interface BedtimeGuidanceSummary {
+  state: InsightReadiness;
+  sampleNights: number;
+  medianEfficiency: number | null;
+  avgWakeMin: number | null;
+  inBedNeedMin: number | null;
+  bedMin: number | null;
+  windDownMin: number | null;
+  payoff: SleepDebtPayoff | null;
+}
+
+export interface RawHrZoneMinutes {
+  z0: number;
+  z1: number;
+  z2: number;
+  z3: number;
+  z4: number;
+  z5: number;
+  total: number;
+}
+
+export interface WeeklyHrZonesSummary {
+  weekZones: RawHrZoneMinutes;
+  aerobicMin: number;
+  anaerobicMin: number;
+  aerobicSharePct: number | null;
+  workoutCount: number;
+  locked: boolean;
+  rolling4wZones: RawHrZoneMinutes;
+  rolling4wWorkouts: number;
+  rolling4wState: InsightReadiness;
+}
+
+type SleepNeedMetric = {
+  sleep_need_baseline_min?: number | string | null;
+  sleep_debt_min?: number | string | null;
+  sleep_need_strain_min?: number | string | null;
+  sleep_need_nap_min?: number | string | null;
+};
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function median(values: number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid] ?? null;
+  const lower = sorted[mid - 1];
+  const upper = sorted[mid];
+  if (lower == null || upper == null) return null;
+  return (lower + upper) / 2;
+}
+
+function recoveryZoneFromScore(
+  score: number | null,
+): 'green' | 'amber' | 'red' | 'unknown' {
+  if (score == null) return 'unknown';
+  if (score >= 67) return 'green';
+  if (score >= 34) return 'amber';
+  return 'red';
+}
+
+function isOpenWhoopCycle(metric: WhoopDailyMetric): boolean {
+  return Boolean(metric.cycle_start) && !metric.cycle_end;
+}
+
+function emptyRawHrZoneMinutes(): RawHrZoneMinutes {
+  return { z0: 0, z1: 0, z2: 0, z3: 0, z4: 0, z5: 0, total: 0 };
+}
+
+function addRawHrZoneMinutes(target: RawHrZoneMinutes, source: RawHrZoneMinutes): void {
+  target.z0 += source.z0;
+  target.z1 += source.z1;
+  target.z2 += source.z2;
+  target.z3 += source.z3;
+  target.z4 += source.z4;
+  target.z5 += source.z5;
+  target.total += source.total;
+}
+
+function isoWeekStartMonday(dayDate: string): string {
+  return shiftDayDate(dayDate, 1 - isoWeekday(dayDate));
+}
+
+function workoutLocalDayDate(workout: Pick<WhoopWorkout, 'start_time' | 'timezone_offset'>): string | null {
+  return localDayAndMinutes(workout.start_time, workout.timezone_offset)?.dayDate ?? null;
+}
+
+function workoutPassesQualityFilter(
+  workout: Pick<WhoopWorkout, 'percent_recorded'>,
+): boolean {
+  if (workout.percent_recorded == null) return true;
+  const pct = Number(workout.percent_recorded);
+  return Number.isFinite(pct) && pct >= WORKOUT_PERCENT_RECORDED_MIN;
+}
+
+function liveStrainFromVitals(currentVitals: CurrentVitals, todayDate: string): number | null {
+  const pending = currentVitals.pendingCycle;
+  if (pending?.day_date === todayDate && toNum(pending.strain) != null) {
+    return toNum(pending.strain);
+  }
+  return toNum(currentVitals.primary?.strain);
+}
+
+function wrapMinutes(minutes: number): number {
+  return ((minutes % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY;
+}
+
+function sleepDebtPayoffFromLatest(
+  debt: number | null,
+  bedMin: number | null,
+  eff: number | null,
+): SleepDebtPayoff | null {
+  if (debt == null) return null;
+  const debtMin = Math.round(debt);
+  if (debt <= SLEEP_DEBT_INSIDE_MIN) {
+    return {
+      debtMin,
+      extraPerNight: 0,
+      nights: 0,
+      payoffBedMin: bedMin,
+      copy: 'Debt inside 15 min',
+    };
+  }
+  const extraPerNight = Math.min(SLEEP_DEBT_MAX_EXTRA_MIN, Math.ceil(debt / 3));
+  const nights = Math.ceil(debt / extraPerNight);
+  const payoffBedMin =
+    bedMin != null && eff != null
+      ? Math.round(wrapMinutes(bedMin - extraPerNight / eff))
+      : null;
+  return {
+    debtMin,
+    extraPerNight,
+    nights,
+    payoffBedMin,
+    copy: `Latest debt ${debtMin} min · ${extraPerNight} extra min/night over ${nights} nights`,
+  };
+}
+
+/**
+ * WHOOP four-term sleep need: baseline + debt + strain need + signed nap need.
+ * Returns null when baseline is missing so a need is never invented.
+ */
+export function computeTotalSleepNeedMin(
+  metric: SleepNeedMetric | null | undefined,
+): number | null {
+  if (!metric) return null;
+  const baseline = toNum(metric.sleep_need_baseline_min);
+  if (baseline == null) return null;
+  return (
+    baseline +
+    (toNum(metric.sleep_debt_min) ?? 0) +
+    (toNum(metric.sleep_need_strain_min) ?? 0) +
+    (toNum(metric.sleep_need_nap_min) ?? 0)
+  );
+}
+
+/**
+ * Personal recovery-zone strain target from completed cycles whose next-day
+ * recovery stayed scored. GROK-01: locked <7, provisional 7–13, ready ≥14.
+ */
+export function computeStrainBudget(
+  metrics: WhoopDailyMetric[],
+  currentVitals: CurrentVitals,
+  todayDate: string,
+): StrainBudgetSummary {
+  const liveStrain = liveStrainFromVitals(currentVitals, todayDate);
+  const zone = recoveryZoneFromScore(toNum(currentVitals.primary?.recovery_score));
+  const windowStart = shiftDayDate(todayDate, -(STRAIN_BUDGET_WINDOW_DAYS - 1));
+
+  const byDay = new Map<string, WhoopDailyMetric>();
+  for (const metric of metrics) {
+    if (metric.day_date < windowStart || metric.day_date > todayDate) continue;
+    byDay.set(metric.day_date, metric);
+  }
+  const nextDayByDate = new Map<string, WhoopDailyMetric>();
+  for (const metric of metrics) {
+    nextDayByDate.set(metric.day_date, metric);
+  }
+
+  const history: Array<{ strain: number; recovery: number; nextRecovery: number }> = [];
+  for (const metric of byDay.values()) {
+    const strain = toNum(metric.strain);
+    if (strain == null || strain <= 0) continue;
+    if (isOpenWhoopCycle(metric)) continue;
+    const recovery = toNum(metric.recovery_score);
+    if (recovery == null) continue;
+    if (recoveryZoneFromScore(recovery) !== zone) continue;
+    const nextRecovery = toNum(nextDayByDate.get(shiftDayDate(metric.day_date, 1))?.recovery_score);
+    if (nextRecovery == null) continue;
+    history.push({ strain, recovery, nextRecovery });
+  }
+
+  const sampleDays = history.length;
+  const stable = history.filter(
+    (day) => day.nextRecovery >= day.recovery - STRAIN_STABLE_RECOVERY_SLACK,
+  );
+  const stableDays = stable.length;
+  const state = readinessFromCount(
+    sampleDays,
+    STRAIN_BUDGET_PROVISIONAL_DAYS,
+    STRAIN_BUDGET_READY_DAYS,
+  );
+
+  if (state === 'locked' || zone === 'unknown') {
+    return {
+      zone,
+      target: null,
+      liveStrain,
+      remaining: null,
+      pctUsed: null,
+      sampleDays,
+      stableDays,
+      state: 'locked',
+      copy: null,
+    };
+  }
+
+  const source = stableDays >= STRAIN_BUDGET_PROVISIONAL_DAYS ? stable : history;
+  const medianStrain = median(source.map((day) => day.strain));
+  const target =
+    medianStrain == null
+      ? null
+      : clamp(roundTo(medianStrain, 1), STRAIN_TARGET_MIN, STRAIN_TARGET_MAX);
+  const remaining =
+    target != null && liveStrain != null ? roundTo(Math.max(0, target - liveStrain), 1) : null;
+  const pctUsed =
+    target != null && liveStrain != null && target > 0
+      ? roundTo((liveStrain / target) * 100, 1)
+      : null;
+  const copy =
+    target == null
+      ? null
+      : source === stable
+        ? `On prior ${zone} days, median strain was ${target.toFixed(1)} when next-day recovery stayed within 5 pts (n=${stableDays}).`
+        : `On prior ${zone} days, median strain was ${target.toFixed(1)} (n=${history.length}).`;
+
+  return {
+    zone,
+    target,
+    liveStrain,
+    remaining,
+    pctUsed,
+    sampleDays,
+    stableDays,
+    state,
+    copy,
+  };
+}
+
+/**
+ * Efficiency-adjusted bedtime from the last 14 scored nights, plus a latest-night
+ * sleep-debt payoff. GROK-01: locked <7, provisional 7–13, ready ≥14.
+ */
+export function computeBedtimeGuidance(
+  metrics: WhoopDailyMetric[],
+  primary: WhoopDailyMetric | null | undefined,
+  todayDate: string,
+): BedtimeGuidanceSummary {
+  const byDay = new Map<string, WhoopDailyMetric>();
+  for (const metric of metrics) {
+    if (metric.day_date > todayDate) continue;
+    if (!metric.sleep_end) continue;
+    const efficiency = toNum(metric.sleep_efficiency);
+    if (efficiency == null) continue;
+    const wake = localDayAndMinutes(metric.sleep_end, metric.timezone_offset);
+    if (!wake) continue;
+    byDay.set(metric.day_date, metric);
+  }
+
+  const nights = Array.from(byDay.values())
+    .sort((a, b) => b.day_date.localeCompare(a.day_date))
+    .slice(0, BEDTIME_WINDOW_NIGHTS);
+  const sampleNights = nights.length;
+  const state = readinessFromCount(
+    sampleNights,
+    BEDTIME_PROVISIONAL_NIGHTS,
+    BEDTIME_READY_NIGHTS,
+  );
+
+  const efficiencies = nights
+    .map((night) => toNum(night.sleep_efficiency))
+    .filter((value): value is number => value != null)
+    .map((value) => value / 100);
+  const medianEfficiencyRaw = median(efficiencies);
+  const medianEfficiency =
+    medianEfficiencyRaw == null
+      ? null
+      : clamp(medianEfficiencyRaw, BEDTIME_EFFICIENCY_MIN, BEDTIME_EFFICIENCY_MAX);
+
+  const wakeMinutes = nights
+    .map((night) =>
+      night.sleep_end ? localDayAndMinutes(night.sleep_end, night.timezone_offset)?.minutes : null,
+    )
+    .filter((value): value is number => value != null);
+  const wakeMean = circularMeanMinutes(wakeMinutes);
+  const avgWakeMin = wakeMean == null ? null : Math.round(wrapMinutes(wakeMean)) % MINUTES_PER_DAY;
+
+  const needMin = computeTotalSleepNeedMin(primary);
+  const inBedNeedMin =
+    needMin != null && medianEfficiency != null ? Math.round(needMin / medianEfficiency) : null;
+  const bedMin =
+    avgWakeMin != null && inBedNeedMin != null
+      ? Math.round(wrapMinutes(avgWakeMin - inBedNeedMin))
+      : null;
+  const windDownMin = bedMin == null ? null : wrapMinutes(bedMin - WIND_DOWN_LEAD_MIN);
+
+  return {
+    state,
+    sampleNights,
+    medianEfficiency,
+    avgWakeMin,
+    inBedNeedMin,
+    bedMin,
+    windDownMin,
+    payoff: sleepDebtPayoffFromLatest(toNum(primary?.sleep_debt_min), bedMin, medianEfficiency),
+  };
+}
+
+/** Zone minutes with Z0 kept separate. Returns null when durations are missing. */
+export function extractRawZoneMinutes(zoneDurations: unknown): RawHrZoneMinutes | null {
+  if (!zoneDurations || typeof zoneDurations !== 'object') return null;
+  const obj = zoneDurations as Record<string, unknown>;
+  const toMin = (key: string) => {
+    const val = Number(obj[key]);
+    return Number.isFinite(val) && val > 0 ? Math.round(val / 60_000) : 0;
+  };
+  const z0 = toMin('zone_zero_milli');
+  const z1 = toMin('zone_one_milli');
+  const z2 = toMin('zone_two_milli');
+  const z3 = toMin('zone_three_milli');
+  const z4 = toMin('zone_four_milli');
+  const z5 = toMin('zone_five_milli');
+  return { z0, z1, z2, z3, z4, z5, total: z0 + z1 + z2 + z3 + z4 + z5 };
+}
+
+/** ISO-week and 28-day HR zone totals. Workouts below 90% recorded are dropped. */
+export function computeWeeklyHrZones(
+  workouts: WhoopWorkout[],
+  todayDate: string,
+): WeeklyHrZonesSummary {
+  const weekStart = isoWeekStartMonday(todayDate);
+  const weekEnd = shiftDayDate(weekStart, 6);
+  const rollingStart = shiftDayDate(todayDate, -(ROLLING_ZONE_WINDOW_DAYS - 1));
+
+  const weekZones = emptyRawHrZoneMinutes();
+  const rolling4wZones = emptyRawHrZoneMinutes();
+  let workoutCount = 0;
+  let rolling4wWorkouts = 0;
+
+  for (const workout of workouts) {
+    if (!workoutPassesQualityFilter(workout)) continue;
+    const dayDate = workoutLocalDayDate(workout);
+    if (!dayDate) continue;
+    const zones = extractRawZoneMinutes(workout.zone_durations) ?? emptyRawHrZoneMinutes();
+
+    if (dayDate >= weekStart && dayDate <= weekEnd) {
+      workoutCount += 1;
+      addRawHrZoneMinutes(weekZones, zones);
+    }
+    if (dayDate >= rollingStart && dayDate <= todayDate) {
+      rolling4wWorkouts += 1;
+      addRawHrZoneMinutes(rolling4wZones, zones);
+    }
+  }
+
+  const aerobicMin = weekZones.z0 + weekZones.z1 + weekZones.z2 + weekZones.z3;
+  const anaerobicMin = weekZones.z4 + weekZones.z5;
+
+  return {
+    weekZones,
+    aerobicMin,
+    anaerobicMin,
+    aerobicSharePct:
+      weekZones.total > 0 ? Math.round((aerobicMin / weekZones.total) * 100) : null,
+    workoutCount,
+    locked: weekZones.total < WEEKLY_ZONE_LOCK_MIN,
+    rolling4wZones,
+    rolling4wWorkouts,
+    rolling4wState: readinessFromCount(
+      rolling4wWorkouts,
+      ROLLING_ZONE_PROVISIONAL_WORKOUTS,
+      ROLLING_ZONE_READY_WORKOUTS,
+    ),
+  };
+}
+
+/** Session peak HR as a percent of profile max HR. */
+export function computeHrPctOfMax(
+  hrBpm: number | string | null | undefined,
+  maxHr: number | string | null | undefined,
+): number | null {
+  const hr = toNum(hrBpm);
+  const max = toNum(maxHr);
+  if (hr == null || max == null || hr <= 0 || max <= 0) return null;
+  return Math.round((hr / max) * 100);
 }

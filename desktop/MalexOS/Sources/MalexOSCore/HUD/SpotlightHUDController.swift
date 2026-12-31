@@ -52,6 +52,14 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
         }
     }
 
+    public func updateOpenMits(_ items: [DesktopStatus.OpenMitItem], localHour: Int) {
+        model.openMits = items
+        model.localHour = localHour
+        if let panel, panel.isVisible {
+            position(panel)
+        }
+    }
+
     public func windowDidResignKey(_ notification: Notification) {
         dismiss()
     }
@@ -208,7 +216,8 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
                     subject: self.model.focusSubject,
                     kind: "deep_work",
                     mode: preset.mode,
-                    plannedMin: preset.plannedMin
+                    plannedMin: preset.plannedMin,
+                    taskId: self.model.selectedTaskId
                 )
             }
 
@@ -216,6 +225,10 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
             case .success(let status):
                 if let items = status?.habits.items {
                     self.model.habits = items
+                }
+                if let status {
+                    self.model.openMits = status.tasks.resolvedOpenMits
+                    self.model.localHour = status.circadian.localHour
                 }
                 self.model.isSaving = false
                 if self.model.mode == .focus {
@@ -272,7 +285,12 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
                 } else {
                     self.model.habits = self.model.habits.map { item in
                         item.id == habitId
-                            ? DesktopStatus.HabitItem(id: item.id, name: item.name, completed: completed)
+                            ? DesktopStatus.HabitItem(
+                                id: item.id,
+                                name: item.name,
+                                completed: completed,
+                                timeOfDay: item.timeOfDay
+                            )
                             : item
                     }
                 }

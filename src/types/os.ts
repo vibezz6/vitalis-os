@@ -752,11 +752,19 @@ export interface DesktopStatusApiPayload {
     rhrBpm: number | null;
     sleepMin: number | null;
     sleepNeedMin: number | null;
+    sleepNeedNapMin: number | null;
     sleepDebtMin: number | null;
     deepMin: number | null;
     sleepStart: string | null;
     sleepEnd: string | null;
     strain: number | null;
+    strainLive: number | null;
+    strainTarget: number | null;
+    strainRemaining: number | null;
+    strainTargetState: InsightReadiness;
+    strainTargetN: number;
+    maxHrBpm: number | null;
+    dayPeakHrPct: number | null;
     illnessActive: boolean;
     isHistorical: boolean;
   };
@@ -770,17 +778,20 @@ export interface DesktopStatusApiPayload {
   focus: {
     active: ActiveFocusSession | null;
     elapsedSec: number;
+    remainingSec: number | null;
     displayClock: string | null;
+    loggedMinToday: number;
   };
   tasks: {
     openMitCount: number;
     openMitTitles: string[];
+    openMits: Array<{ id: string; title: string; slot: number | null }>;
     mitPlanned: number;
     mitCompleted: number;
   };
   habits: {
     remaining: number;
-    items: Array<{ id: string; name: string; completed: boolean }>;
+    items: Array<{ id: string; name: string; completed: boolean; timeOfDay: HabitTimeOfDay }>;
   };
   todayMac: DesktopDayRollup | null;
   circadian: {
@@ -788,6 +799,14 @@ export interface DesktopStatusApiPayload {
     isLateNight: boolean;
     sleepNeedMin: number | null;
     suggestedWindDownAt: string | null;
+    targetBedtimeAt: string | null;
+    targetBedtimeState: InsightReadiness;
+    sleepDebtPayoff: {
+      debtMin: number;
+      extraPerNight: number;
+      nights: number;
+      payoffBedtimeAt: string | null;
+    } | null;
     lateNightScreenMin: number;
     guard: 'watch' | 'clear' | 'unknown';
   };

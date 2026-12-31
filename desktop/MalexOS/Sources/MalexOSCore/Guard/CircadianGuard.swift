@@ -17,11 +17,16 @@ public final class CircadianGuard: CircadianGuarding {
     private var windDownFiredDay: String?
     private var morningBriefingDay: String?
     private var windDownTimer: Timer?
+    private var scheduledWindDownAt: Date?
     private var presentation: PresentationSnapshot = .clear
     private var deepWorkStreakSec = 0
     private var lastSampleAt: Date?
     private var lastDeepWorkAppName = "this app"
     private var lastFocusNudgeAt: Date?
+
+    public var isWindDownTimerScheduled: Bool { windDownTimer != nil }
+    public var hasAttachedAPI: Bool { api != nil }
+    public var nextScheduledWindDownAt: Date? { scheduledWindDownAt }
 
     public init(
         enabledProvider: @escaping () -> Bool = { true },
@@ -37,12 +42,9 @@ public final class CircadianGuard: CircadianGuarding {
         self.defaults = defaults
         self.notifications = .shared
         self.frictionSheet = FrictionSheetController(onReturnToMalexOS: onReturnToMalexOS)
-        self.api = DesktopAPIClient(
-            baseURLProvider: { AppConfig.resolvedBaseURL() },
-            keychain: KeychainStore.shared
-        )
+        self.api = nil
         self.lastFocusNudgeAt = Self.readLastFocusNudgeAt(from: defaults)
-        startWindDownTimer()
+        rescheduleWindDownTimer()
     }
 
     public func attachAPI(_ api: DesktopAPIClienting) {
@@ -52,19 +54,26 @@ public final class CircadianGuard: CircadianGuarding {
     public func handleStatus(_ status: DesktopStatus) {
         latestStatus = status
         maybeFireWindDown(status: status, now: Date())
+        rescheduleWindDownTimer()
     }
 
     public func handleSample(_ sample: LiveSampleSnapshot, status: DesktopStatus?) {
         if let status {
             latestStatus = status
         }
-        guard enabledProvider() else { return }
+        guard enabledProvider() else {
+            cancelWindDownTimer()
+            return
+        }
         let now = Date()
         updateDeepWorkStreak(sample: sample, now: now)
         let resolved = status ?? latestStatus
         if presentation.shouldSuppressInterruptions {
             if sample.category != .distraction || sample.isIdle || sample.isCall {
                 frictionEpisodeActive = false
+            }
+            if windDownTimer == nil {
+                rescheduleWindDownTimer()
             }
             return
         }
@@ -74,6 +83,9 @@ public final class CircadianGuard: CircadianGuarding {
             maybeFireWindDown(status: resolved, now: now)
         }
         maybeFireZoneNudge(status: resolved, now: now)
+        if windDownTimer == nil {
+            rescheduleWindDownTimer()
+        }
     }
 
     public func handleMorningWake(status: DesktopStatus) {
@@ -278,7 +290,8 @@ public final class CircadianGuard: CircadianGuarding {
         notifications.post(
             title: "MalexOS",
             body: "You've been at the screen for 50 minutes — drink water and stand up.",
-            identifier: "malexos.hydration"
+            identifier: "malexos.hydration",
+            categoryIdentifier: NotificationCategoryID.hydrationNudge
         )
     }
 
@@ -301,6 +314,7 @@ public final class CircadianGuard: CircadianGuarding {
             body: Self.windDownCopy(sleepNeedMin: need),
             identifier: "malexos.winddown.\(day)"
         )
+        rescheduleWindDownTimer()
     }
 
     private func maybeFireZoneNudge(status: DesktopStatus?, now: Date) {
@@ -337,10 +351,11 @@ public final class CircadianGuard: CircadianGuarding {
             deepWorkStreakSec = 0
             return
         }
-        if let gap, gap > 12 {
-            deepWorkStreakSec = 5
+        let elapsed = max(1, Int((gap ?? 5).rounded()))
+        if let gap, gap > 20 {
+            deepWorkStreakSec = min(elapsed, 15)
         } else {
-            deepWorkStreakSec += 5
+            deepWorkStreakSec += elapsed
         }
         let trimmed = sample.appName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
@@ -348,17 +363,61 @@ public final class CircadianGuard: CircadianGuarding {
         }
     }
 
-    private func startWindDownTimer() {
-        windDownTimer?.invalidate()
-        windDownTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+    private func rescheduleWindDownTimer() {
+        cancelWindDownTimer()
+        guard enabledProvider() else { return }
+
+        let now = Date()
+        let suggested = latestStatus.flatMap { Self.parseISO8601($0.circadian.suggestedWindDownAt) }
+        let fireDate = Self.nextWindDownFireDate(
+            now: now,
+            suggestedWindDownAt: suggested,
+            alreadyFiredDay: windDownFiredDay
+        )
+        scheduledWindDownAt = fireDate
+        let delay = max(0.5, fireDate.timeIntervalSince(now))
+        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
             Task { @MainActor in
-                guard let self, let status = self.latestStatus else { return }
-                self.maybeFireWindDown(status: status, now: Date())
+                guard let self else { return }
+                if let status = self.latestStatus {
+                    self.maybeFireWindDown(status: status, now: Date())
+                }
+                self.rescheduleWindDownTimer()
             }
         }
-        if let windDownTimer {
-            RunLoop.main.add(windDownTimer, forMode: .common)
+        timer.tolerance = 30
+        RunLoop.main.add(timer, forMode: .common)
+        windDownTimer = timer
+    }
+
+    private func cancelWindDownTimer() {
+        windDownTimer?.invalidate()
+        windDownTimer = nil
+        scheduledWindDownAt = nil
+    }
+
+    nonisolated public static func nextWindDownFireDate(
+        now: Date,
+        suggestedWindDownAt: Date?,
+        alreadyFiredDay: String?,
+        calendar: Calendar = .current
+    ) -> Date {
+        let todayTarget = suggestedWindDownAt ?? fallbackWindDownDate(now: now, calendar: calendar)
+        let today = localDayString(now, calendar: calendar)
+        if alreadyFiredDay != today, todayTarget > now {
+            return todayTarget
         }
+        if alreadyFiredDay != today, todayTarget <= now {
+            return now.addingTimeInterval(0.5)
+        }
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: todayTarget) ?? todayTarget.addingTimeInterval(86_400)
+        if tomorrow > now {
+            return tomorrow
+        }
+        return fallbackWindDownDate(
+            now: calendar.date(byAdding: .day, value: 1, to: now) ?? now.addingTimeInterval(86_400),
+            calendar: calendar
+        )
     }
 
     nonisolated private static func fallbackWindDownDate(now: Date, calendar: Calendar) -> Date {

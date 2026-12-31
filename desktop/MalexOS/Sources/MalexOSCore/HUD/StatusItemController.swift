@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 @MainActor
@@ -13,10 +14,13 @@ public final class StatusItemController: NSObject, StatusPresenting {
     private let onOpenPreferences: () -> Void
     private let onQuit: () -> Void
     private let onHydrateHalf: () -> Void
+    private let onHydrateUndo: () -> Void
     private let onToggleHabit: (String, Bool) -> Void
     private let onStartFocusPreset: (String, String, Int?) -> Void
     private let onPauseResumeFocus: () -> Void
     private let onStopFocusWithRating: (Int?) -> Void
+    private let onCompleteTask: (String) -> Void
+    private let onStartMitFocus: (String, String) -> Void
     private let onSyncWhoop: () -> Void
     private let onToggleFocusPill: () -> Void
 
@@ -25,9 +29,15 @@ public final class StatusItemController: NSObject, StatusPresenting {
     private let model: MenuBarPopoverModel
     private var hostingController: NSHostingController<MenuBarPopoverView>?
     private var focusTickTimer: Timer?
+    private var focusCompletionTimer: Timer?
     private var currentStatus: DesktopStatus?
     private var isOffline = true
+    private var cachedAt: Date?
     private var priorFrontmostPID: pid_t?
+    private var lastFormattedTitleKey: String?
+    private var screensAsleep = false
+    private var completedFocusIds: Set<String> = []
+    private var cancellables: Set<AnyCancellable> = []
 
     public init(
         onHydrateBottle: @escaping () -> Void = {},
@@ -40,10 +50,13 @@ public final class StatusItemController: NSObject, StatusPresenting {
         onOpenPreferences: @escaping () -> Void = {},
         onQuit: @escaping () -> Void = {},
         onHydrateHalf: @escaping () -> Void = {},
+        onHydrateUndo: @escaping () -> Void = {},
         onToggleHabit: @escaping (String, Bool) -> Void = { _, _ in },
         onStartFocusPreset: @escaping (String, String, Int?) -> Void = { _, _, _ in },
         onPauseResumeFocus: @escaping () -> Void = {},
         onStopFocusWithRating: @escaping (Int?) -> Void = { _ in },
+        onCompleteTask: @escaping (String) -> Void = { _ in },
+        onStartMitFocus: @escaping (String, String) -> Void = { _, _ in },
         onSyncWhoop: @escaping () -> Void = {},
         onToggleFocusPill: @escaping () -> Void = {}
     ) {
@@ -57,10 +70,13 @@ public final class StatusItemController: NSObject, StatusPresenting {
         self.onOpenPreferences = onOpenPreferences
         self.onQuit = onQuit
         self.onHydrateHalf = onHydrateHalf
+        self.onHydrateUndo = onHydrateUndo
         self.onToggleHabit = onToggleHabit
         self.onStartFocusPreset = onStartFocusPreset
         self.onPauseResumeFocus = onPauseResumeFocus
         self.onStopFocusWithRating = onStopFocusWithRating
+        self.onCompleteTask = onCompleteTask
+        self.onStartMitFocus = onStartMitFocus
         self.onSyncWhoop = onSyncWhoop
         self.onToggleFocusPill = onToggleFocusPill
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -71,16 +87,55 @@ public final class StatusItemController: NSObject, StatusPresenting {
         configureStatusItem()
         configurePopover()
         applyOffline(lastError: nil)
+        observeMenuBarPreferences()
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        workspaceCenter.addObserver(
+            self,
+            selector: #selector(screensDidSleep(_:)),
+            name: NSWorkspace.screensDidSleepNotification,
+            object: nil
+        )
+        workspaceCenter.addObserver(
+            self,
+            selector: #selector(screensDidWake(_:)),
+            name: NSWorkspace.screensDidWakeNotification,
+            object: nil
+        )
     }
 
     public func apply(status: DesktopStatus) {
         currentStatus = status
         isOffline = false
+        cachedAt = nil
         model.status = status
         model.offline = false
+        model.cachedAt = nil
         model.lastError = nil
         model.trackingPaused = status.desktop.trackingPaused
         model.now = Date()
+        pruneCompletedFocusIds(active: status.focus.active)
+        refreshTitle()
+        maybeFireFocusComplete(now: Date())
+        syncFocusTickTimer()
+        resizePopoverIfNeeded()
+    }
+
+    public func applyCached(status: DesktopStatus, cachedAt: Date, lastError: String? = nil) {
+        currentStatus = status
+        isOffline = true
+        self.cachedAt = cachedAt
+        model.status = status
+        model.offline = true
+        model.cachedAt = cachedAt
+        model.lastError = lastError
+        model.trackingPaused = status.desktop.trackingPaused
+        model.now = Date()
+        pruneCompletedFocusIds(active: status.focus.active)
+        // Cached reload must not chime for a session that already ended before load.
+        if let active = status.focus.active,
+           HUDTitleFormatter.plannedFocusHasElapsed(focus: active, now: Date()) {
+            completedFocusIds.insert(active.id)
+        }
         refreshTitle()
         syncFocusTickTimer()
         resizePopoverIfNeeded()
@@ -90,13 +145,35 @@ public final class StatusItemController: NSObject, StatusPresenting {
         isOffline = true
         model.offline = true
         model.lastError = lastError
-        if let lastError, !lastError.isEmpty {
+        if currentStatus == nil {
+            model.status = nil
+            model.cachedAt = nil
+            cachedAt = nil
+        } else {
+            model.status = currentStatus
+            model.cachedAt = cachedAt
+        }
+        if let lastError, !lastError.isEmpty, currentStatus == nil {
             model.feedback = lastError
             model.feedbackIsError = true
         }
+        pruneCompletedFocusIds(active: currentStatus?.focus.active)
         refreshTitle()
-        stopFocusTickTimer()
+        if currentStatus?.focus.active == nil {
+            stopFocusTickTimer()
+            stopFocusCompletionTimer()
+        } else {
+            syncFocusTickTimer()
+        }
         resizePopoverIfNeeded()
+    }
+
+    public func clearStatusAndApplyOffline(lastError: String?) {
+        currentStatus = nil
+        cachedAt = nil
+        completedFocusIds.removeAll()
+        stopFocusCompletionTimer()
+        applyOffline(lastError: lastError)
     }
 
     public func applyTrackingPaused(_ paused: Bool) {
@@ -171,11 +248,35 @@ public final class StatusItemController: NSObject, StatusPresenting {
         popover.animates = false
         popover.appearance = NSAppearance(named: .darkAqua)
         popover.contentSize = NSSize(width: 336, height: 520)
+    }
+
+    private func observeMenuBarPreferences() {
+        AppConfig.shared.$menuBarShowExtras
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.lastFormattedTitleKey = nil
+                self?.refreshTitle()
+            }
+            .store(in: &cancellables)
+        AppConfig.shared.$menuBarStyle
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.lastFormattedTitleKey = nil
+                self?.refreshTitle()
+            }
+            .store(in: &cancellables)
+    }
+
+    private func ensurePopoverContent() {
+        if hostingController != nil { return }
 
         let view = MenuBarPopoverView(
             model: model,
             onHydrateBottle: { [weak self] in self?.handleHydrate() },
             onHydrateHalf: { [weak self] in self?.handleHydrateHalf() },
+            onHydrateUndo: { [weak self] in self?.handleHydrateUndo() },
             onToggleFocus: { [weak self] in self?.handleToggleFocus() },
             onToggleHabit: { [weak self] habitId, completed in
                 self?.handleToggleHabit(habitId: habitId, completed: completed)
@@ -185,6 +286,10 @@ public final class StatusItemController: NSObject, StatusPresenting {
             },
             onPauseResumeFocus: { [weak self] in self?.handlePauseResumeFocus() },
             onStopFocusWithRating: { [weak self] rating in self?.handleStopFocusWithRating(rating) },
+            onCompleteTask: { [weak self] taskId in self?.handleCompleteTask(taskId) },
+            onStartMitFocus: { [weak self] title, taskId in
+                self?.handleStartMitFocus(title: title, taskId: taskId)
+            },
             onSyncWhoop: { [weak self] in self?.handleSyncWhoop() },
             onToggleFocusPill: { [weak self] in self?.handleToggleFocusPill() },
             onOpenSpotlight: { [weak self] in self?.handleOpenSpotlight() },
@@ -204,7 +309,21 @@ public final class StatusItemController: NSObject, StatusPresenting {
         popover.contentViewController = hosting
     }
 
+    @objc private func screensDidSleep(_ notification: Notification) {
+        screensAsleep = true
+        stopFocusTickTimer()
+    }
+
+    @objc private func screensDidWake(_ notification: Notification) {
+        screensAsleep = false
+        model.now = Date()
+        refreshTitle()
+        maybeFireFocusComplete(now: Date())
+        syncFocusTickTimer()
+    }
+
     @objc private func togglePopover(_ sender: Any?) {
+        ensurePopoverContent()
         if popover.isShown {
             popover.performClose(sender)
             return
@@ -226,6 +345,11 @@ public final class StatusItemController: NSObject, StatusPresenting {
     private func handleHydrateHalf() {
         showFeedback("Logging half bottle…")
         onHydrateHalf()
+    }
+
+    private func handleHydrateUndo() {
+        showFeedback("Undoing last bottle…")
+        onHydrateUndo()
     }
 
     private func handleToggleFocus() {
@@ -257,6 +381,16 @@ public final class StatusItemController: NSObject, StatusPresenting {
     private func handleStopFocusWithRating(_ rating: Int?) {
         showFeedback("Finishing focus…")
         onStopFocusWithRating(rating)
+    }
+
+    private func handleCompleteTask(_ taskId: String) {
+        showFeedback("Completing MIT…")
+        onCompleteTask(taskId)
+    }
+
+    private func handleStartMitFocus(title: String, taskId: String) {
+        showFeedback("Starting 50m focus…")
+        onStartMitFocus(title, taskId)
     }
 
     private func handleSyncWhoop() {
@@ -312,40 +446,52 @@ public final class StatusItemController: NSObject, StatusPresenting {
         guard let button = statusItem.button else { return }
         button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         let style = AppConfig.shared.menuBarStyle
-        if isOffline || currentStatus == nil {
-            button.attributedTitle = HUDTitleFormatter.attributedTitle(
+        let showExtras = AppConfig.shared.menuBarShowExtras
+        let title: NSAttributedString
+        if currentStatus == nil {
+            title = HUDTitleFormatter.attributedTitle(
                 status: nil,
                 offline: true,
-                style: style
+                style: style,
+                showExtras: showExtras
             )
         } else {
-            button.attributedTitle = HUDTitleFormatter.attributedTitle(
+            title = HUDTitleFormatter.attributedTitle(
                 status: currentStatus,
                 now: Date(),
-                offline: false,
-                style: style
+                offline: currentStatus == nil,
+                style: style,
+                showExtras: showExtras,
+                cachedOffline: isOffline
             )
         }
+        let zone = currentStatus?.vitals.recoveryZone.rawValue ?? "unknown"
+        let key = "\(title.string)|\(style.rawValue)|\(isOffline)|\(zone)|\(showExtras)"
+        if key == lastFormattedTitleKey { return }
+        lastFormattedTitleKey = key
+        button.attributedTitle = title
     }
 
     private func syncFocusTickTimer() {
         let shouldTick = currentStatus?.focus.active != nil
             && currentStatus?.focus.active?.pausedAt == nil
-            && !isOffline
         if shouldTick {
             startFocusTickTimer()
         } else {
             stopFocusTickTimer()
         }
+        syncFocusCompletionTimer()
     }
 
     private func startFocusTickTimer() {
         guard focusTickTimer == nil else { return }
+        guard !screensAsleep else { return }
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.tickFocusClock()
             }
         }
+        timer.tolerance = 0.25
         RunLoop.main.add(timer, forMode: .common)
         focusTickTimer = timer
     }
@@ -355,14 +501,92 @@ public final class StatusItemController: NSObject, StatusPresenting {
         focusTickTimer = nil
     }
 
+    private func syncFocusCompletionTimer() {
+        guard let active = currentStatus?.focus.active,
+              active.pausedAt == nil,
+              active.mode == "pomodoro" || active.mode == "countdown",
+              let plannedMin = active.plannedMin,
+              plannedMin > 0
+        else {
+            stopFocusCompletionTimer()
+            return
+        }
+
+        let now = Date()
+        let plannedMs = plannedMin * 60_000
+        let elapsedMs = HUDTitleFormatter.elapsedMilliseconds(focus: active, now: now)
+        let remainingMs = plannedMs - elapsedMs
+        guard remainingMs > 0 else {
+            stopFocusCompletionTimer()
+            return
+        }
+
+        stopFocusCompletionTimer()
+        let remaining = TimeInterval(remainingMs) / 1000.0
+        let sessionId = active.id
+        let timer = Timer(fire: Date().addingTimeInterval(remaining), interval: 0, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleFocusCompletionTimer(sessionId: sessionId)
+            }
+        }
+        timer.tolerance = 1.0
+        RunLoop.main.add(timer, forMode: .common)
+        focusCompletionTimer = timer
+    }
+
+    private func stopFocusCompletionTimer() {
+        focusCompletionTimer?.invalidate()
+        focusCompletionTimer = nil
+    }
+
+    private func handleFocusCompletionTimer(sessionId: String) {
+        focusCompletionTimer = nil
+        guard let active = currentStatus?.focus.active, active.id == sessionId else { return }
+        maybeFireFocusComplete(now: Date())
+    }
+
     private func tickFocusClock() {
-        model.now = Date()
+        let now = Date()
+        model.now = now
         refreshTitle()
+        maybeFireFocusComplete(now: now)
         let stillRunning = currentStatus?.focus.active != nil
             && currentStatus?.focus.active?.pausedAt == nil
-            && !isOffline
         if !stillRunning {
             stopFocusTickTimer()
+            stopFocusCompletionTimer()
+        }
+    }
+
+    private func pruneCompletedFocusIds(active: DesktopStatus.ActiveFocus?) {
+        if let active {
+            completedFocusIds = completedFocusIds.filter { $0 == active.id }
+        } else {
+            completedFocusIds.removeAll()
+        }
+    }
+
+    private func maybeFireFocusComplete(now: Date) {
+        guard let active = currentStatus?.focus.active else { return }
+        guard HUDTitleFormatter.plannedFocusHasElapsed(focus: active, now: now) else { return }
+        guard !completedFocusIds.contains(active.id) else { return }
+        completedFocusIds.insert(active.id)
+        stopFocusCompletionTimer()
+
+        let planned = active.plannedMin ?? 0
+        let subject = active.subject.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedSubject = subject.isEmpty ? "Focus" : subject
+        NotificationCenterClient.shared.post(
+            title: "Focus complete",
+            body: "\(planned)m \(resolvedSubject) finished.",
+            identifier: "malexos.focusComplete.\(active.id)"
+        )
+        if AppConfig.shared.focusChimeEnabled {
+            if let sound = NSSound(named: "Glass") {
+                sound.play()
+            } else {
+                NSSound.beep()
+            }
         }
     }
 

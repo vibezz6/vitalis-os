@@ -5,7 +5,13 @@ import {
   resolveCurrentVitals,
   shiftDayDate,
 } from '@/lib/analytics/insights';
-import { computeIllnessEarlyWarning } from '@/lib/analytics/physiology';
+import {
+  computeBedtimeGuidance,
+  computeHrPctOfMax,
+  computeIllnessEarlyWarning,
+  computeStrainBudget,
+  computeTotalSleepNeedMin,
+} from '@/lib/analytics/physiology';
 import { rollupDesktopDays } from '@/lib/analytics/desktop-physiology';
 import { getRecoveryZone } from '@/lib/gym/catalog';
 import {
@@ -20,6 +26,7 @@ import type {
   DesktopActivityBlock,
   DesktopDayRollup,
   DesktopStatusApiPayload,
+  HabitTimeOfDay,
   WhoopDailyMetric,
   WhoopErrorCode,
 } from '@/types/os';
@@ -145,15 +152,30 @@ function formatElapsedClock(elapsedSec: number): string {
   return `${hours}:${pad2(minutes)}:${pad2(seconds)}`;
 }
 
-function sleepNeedMin(metric: WhoopDailyMetric | null): number | null {
-  if (!metric) return null;
-  const parts = [
-    toNum(metric.sleep_need_baseline_min),
-    toNum(metric.sleep_debt_min),
-    toNum(metric.sleep_need_strain_min),
-  ];
-  if (parts.every((value) => value == null)) return null;
-  return parts.reduce<number>((sum, value) => sum + (value ?? 0), 0);
+function habitTimeOfDay(value: string | null | undefined): HabitTimeOfDay {
+  if (
+    value === 'morning' ||
+    value === 'afternoon' ||
+    value === 'evening' ||
+    value === 'night' ||
+    value === 'anytime'
+  ) {
+    return value;
+  }
+  return 'anytime';
+}
+
+/** Project a local clock minute onto tonight, rolling 00:00–05:59 onto the next calendar day. */
+function projectUpcomingClockAt(
+  minutes: number,
+  todayDate: string,
+  timezone: string,
+): string {
+  const wrapped = ((Math.round(minutes) % 1440) + 1440) % 1440;
+  const dayDate = wrapped < 360 ? shiftDayDate(todayDate, 1) : todayDate;
+  const hour = Math.floor(wrapped / 60);
+  const minute = wrapped % 60;
+  return zonedLocalToUtc(dayDate, hour, minute, timezone).toISOString();
 }
 
 function whoopIsStale(conn: {
@@ -212,7 +234,7 @@ export async function buildDesktopStatusPayload(
   const { data: profile } = await supabase
     .from('profiles')
     .select(
-      'display_name, timezone, water_bottle_ml, daily_water_goal_bottles, daily_water_goal_ml, active_focus',
+      'display_name, timezone, water_bottle_ml, daily_water_goal_bottles, daily_water_goal_ml, active_focus, max_hr',
     )
     .eq('id', userId)
     .maybeSingle();
@@ -220,7 +242,7 @@ export async function buildDesktopStatusPayload(
   const timezone = isValidTimeZone(profile?.timezone) ? profile.timezone : 'America/New_York';
   const todayDate = formatDateInTimeZone(now, timezone);
   const yesterdayDate = shiftDayDate(todayDate, -1);
-  const historyCutoff = shiftDayDate(todayDate, -40);
+  const historyCutoff = shiftDayDate(todayDate, -100);
 
   const [
     connRes,
@@ -232,6 +254,7 @@ export async function buildDesktopStatusPayload(
     devicesRes,
     blocksRes,
     todayMetricRes,
+    studySessionsRes,
   ] = await Promise.all([
     supabase
       .from('whoop_connections')
@@ -246,7 +269,7 @@ export async function buildDesktopStatusPayload(
       .eq('user_id', userId)
       .gte('day_date', historyCutoff)
       .order('day_date', { ascending: false })
-      .limit(50),
+      .limit(120),
     supabase
       .from('hydration_logs')
       .select('amount_ml')
@@ -260,7 +283,7 @@ export async function buildDesktopStatusPayload(
       .limit(200),
     supabase
       .from('habits')
-      .select('id, name, cadence, archived, sort_order')
+      .select('id, name, cadence, archived, sort_order, time_of_day')
       .eq('user_id', userId)
       .eq('archived', false)
       .order('sort_order', { ascending: true })
@@ -290,6 +313,11 @@ export async function buildDesktopStatusPayload(
       .eq('user_id', userId)
       .eq('day_date', todayDate)
       .maybeSingle(),
+    supabase
+      .from('study_sessions')
+      .select('duration_min')
+      .eq('user_id', userId)
+      .eq('day_date', todayDate),
   ]);
 
   const queryError =
@@ -301,7 +329,8 @@ export async function buildDesktopStatusPayload(
     habitLogsRes.error ||
     devicesRes.error ||
     blocksRes.error ||
-    todayMetricRes.error;
+    todayMetricRes.error ||
+    studySessionsRes.error;
   if (queryError) {
     throw new Error(queryError.message);
   }
@@ -353,6 +382,7 @@ export async function buildDesktopStatusPayload(
     id: habit.id,
     name: habit.name,
     completed: completedHabitIds.has(habit.id),
+    timeOfDay: habitTimeOfDay(habit.time_of_day),
   }));
   const remainingHabits = dailyHabits.filter((habit) => !settledHabitIds.has(habit.id)).length;
 
@@ -385,10 +415,50 @@ export async function buildDesktopStatusPayload(
 
   const localHour = getHourInTimeZone(now, timezone);
   const isLateNight = localHour >= 22 || localHour < 5;
-  const needMin = sleepNeedMin(primary);
+  const needMin = computeTotalSleepNeedMin(primary);
   const lastSleepStart =
     metrics.find((metric) => Boolean(metric.sleep_start))?.sleep_start ?? primary?.sleep_start ?? null;
-  const windDownAt = suggestedWindDownAt(lastSleepStart, needMin, todayDate, timezone);
+  const bedtime = computeBedtimeGuidance(metrics, primary, todayDate);
+  const windDownAt =
+    bedtime.state !== 'locked' && bedtime.windDownMin != null
+      ? projectUpcomingClockAt(bedtime.windDownMin, todayDate, timezone)
+      : suggestedWindDownAt(lastSleepStart, needMin, todayDate, timezone);
+  const targetBedtimeAt =
+    bedtime.state !== 'locked' && bedtime.bedMin != null
+      ? projectUpcomingClockAt(bedtime.bedMin, todayDate, timezone)
+      : null;
+  const sleepDebtPayoff = bedtime.payoff
+    ? {
+        debtMin: bedtime.payoff.debtMin,
+        extraPerNight: bedtime.payoff.extraPerNight,
+        nights: bedtime.payoff.nights,
+        payoffBedtimeAt:
+          bedtime.payoff.payoffBedMin != null
+            ? projectUpcomingClockAt(bedtime.payoff.payoffBedMin, todayDate, timezone)
+            : null,
+      }
+    : null;
+
+  const pendingCycle = currentVitals.pendingCycle;
+  const strainSource =
+    pendingCycle?.day_date === todayDate && toNum(pendingCycle.strain) != null
+      ? pendingCycle
+      : primary;
+  const strainLive =
+    pendingCycle?.day_date === todayDate && toNum(pendingCycle.strain) != null
+      ? toNum(pendingCycle.strain)
+      : toNum(primary?.strain);
+  const strainBudget = computeStrainBudget(metrics, currentVitals, todayDate);
+  const loggedMinToday = (studySessionsRes.data ?? []).reduce((sum, row) => {
+    const duration = toNum(row.duration_min);
+    return duration != null && duration > 0 ? sum + duration : sum;
+  }, 0);
+  const remainingSec =
+    activeFocus &&
+    (activeFocus.mode === 'pomodoro' || activeFocus.mode === 'countdown') &&
+    activeFocus.plannedMin != null
+      ? activeFocus.plannedMin * 60 - elapsedSec
+      : null;
 
   const exposureNightDate = localHour < 5 ? yesterdayDate : todayDate;
   const lateNightScreenMin =
@@ -436,11 +506,19 @@ export async function buildDesktopStatusPayload(
       rhrBpm: toNum(primary?.resting_heart_rate),
       sleepMin: toNum(primary?.sleep_duration_min),
       sleepNeedMin: needMin,
+      sleepNeedNapMin: toNum(primary?.sleep_need_nap_min),
       sleepDebtMin: toNum(primary?.sleep_debt_min),
       deepMin: toNum(primary?.deep_min),
       sleepStart: primary?.sleep_start ?? null,
       sleepEnd: primary?.sleep_end ?? null,
       strain: toNum(primary?.strain),
+      strainLive,
+      strainTarget: strainBudget.state === 'locked' ? null : strainBudget.target,
+      strainRemaining: strainBudget.state === 'locked' ? null : strainBudget.remaining,
+      strainTargetState: strainBudget.state,
+      strainTargetN: strainBudget.sampleDays,
+      maxHrBpm: toNum(profile?.max_hr),
+      dayPeakHrPct: computeHrPctOfMax(strainSource?.max_hr, profile?.max_hr),
       illnessActive: illness.active,
       isHistorical: currentVitals.isHistorical,
     },
@@ -454,11 +532,18 @@ export async function buildDesktopStatusPayload(
     focus: {
       active: activeFocus,
       elapsedSec,
+      remainingSec,
       displayClock: activeFocus ? formatElapsedClock(elapsedSec) : null,
+      loggedMinToday,
     },
     tasks: {
       openMitCount: openMits.length,
       openMitTitles: openMits.map((task) => task.title),
+      openMits: openMits.map((task) => ({
+        id: task.id,
+        title: task.title,
+        slot: task.priority_slot ?? null,
+      })),
       mitPlanned,
       mitCompleted,
     },
@@ -472,6 +557,9 @@ export async function buildDesktopStatusPayload(
       isLateNight,
       sleepNeedMin: needMin,
       suggestedWindDownAt: windDownAt,
+      targetBedtimeAt,
+      targetBedtimeState: bedtime.state,
+      sleepDebtPayoff,
       lateNightScreenMin,
       guard,
     },

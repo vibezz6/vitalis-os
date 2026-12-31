@@ -61,6 +61,9 @@ final class SpotlightHUDModel: ObservableObject {
     @Published var focusSubject: String = "Deep work"
     @Published var focusPreset: SpotlightFocusPreset = .stopwatch
     @Published var habits: [DesktopStatus.HabitItem] = []
+    @Published var openMits: [DesktopStatus.OpenMitItem] = []
+    @Published var selectedTaskId: String?
+    @Published var localHour: Int = Calendar.current.component(.hour, from: Date())
     @Published var feedback: String?
     @Published var feedbackIsError: Bool = false
     @Published var isSaving: Bool = false
@@ -68,7 +71,11 @@ final class SpotlightHUDModel: ObservableObject {
     @Published var contextURL: String?
 
     var uncheckedHabitChips: [DesktopStatus.HabitItem] {
-        Array(habits.filter { !$0.completed }.prefix(3))
+        HUDTitleFormatter.spotlightHabitChips(habits, localHour: localHour, limit: 3)
+    }
+
+    var focusMitChips: [DesktopStatus.OpenMitItem] {
+        Array(openMits.filter { !$0.id.isEmpty }.prefix(3))
     }
 
     func resetForOpen(title: String?, url: String?) {
@@ -79,11 +86,17 @@ final class SpotlightHUDModel: ObservableObject {
         linkNotes = ""
         focusSubject = "Deep work"
         focusPreset = .stopwatch
+        selectedTaskId = nil
         feedback = nil
         feedbackIsError = false
         isSaving = false
         contextTitle = title
         contextURL = url
+    }
+
+    func bindMit(_ mit: DesktopStatus.OpenMitItem) {
+        focusSubject = mit.title
+        selectedTaskId = mit.id.isEmpty ? nil : mit.id
     }
 
     func applyLinkContextIfNeeded() {
@@ -176,6 +189,32 @@ struct SpotlightHUDView: View {
                         HStack(spacing: 6) {
                             ForEach(SpotlightFocusPreset.allCases) { preset in
                                 durationPill(preset)
+                            }
+                        }
+                        if !model.focusMitChips.isEmpty {
+                            HStack(spacing: 6) {
+                                ForEach(model.focusMitChips) { mit in
+                                    Button {
+                                        model.bindMit(mit)
+                                    } label: {
+                                        Text(mit.title)
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(onSurface)
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(model.selectedTaskId == mit.id ? card : Color.clear)
+                                            .overlay(
+                                                Capsule().stroke(
+                                                    model.selectedTaskId == mit.id ? outline : hairline,
+                                                    lineWidth: 1
+                                                )
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(model.isSaving)
+                                }
+                                Spacer(minLength: 0)
                             }
                         }
                     }

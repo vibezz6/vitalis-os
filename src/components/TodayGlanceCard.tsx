@@ -89,7 +89,7 @@ export function TodayGlanceCard() {
     setFocusShort(false);
   }
   const liveFocus = Boolean(activeFocus && !activeFocus.pausedAt);
-  const nowMs = useLiveNowMs(liveFocus);
+  const nowMs = useLiveNowMs(liveFocus && activeFocus != null);
 
   useEffect(() => {
     if (!undo) return;

@@ -275,7 +275,8 @@ export function QuickCapturePalette({
   const freeMitSlot = todayDate && data ? nextFreeMitSlot(data.tasks, todayDate) : null;
   const showTop3Chip = mode === 'task' && freeMitSlot != null;
   const activeGoals = data?.goals.filter((goal) => goal.status === 'active') ?? [];
-  const liveFocusClock = Boolean(open && activeFocus && !activeFocus.pausedAt);
+  const liveFocus = Boolean(activeFocus && !activeFocus.pausedAt);
+  const liveFocusClock = Boolean(open && liveFocus);
   const nowMs = useLiveNowMs(liveFocusClock);
   const pendingTaskTitle = mode === 'note' ? taskCaptureTitle(note) : null;
   const searchIndex = useMemo(() => (data ? buildSearchIndex(data) : null), [data]);

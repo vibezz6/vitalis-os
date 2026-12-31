@@ -7,6 +7,10 @@ public final class ActivityMonitorService: TrackingControlling {
     public var isPaused: Bool = false
 
     public private(set) var latestSample: LiveSampleSnapshot?
+    public private(set) var lastFrontmostCoversScreen = false
+    public private(set) var lastFrontmostBundleID: String?
+    public private(set) var currentSampleIntervalSec: Int = 5
+    public private(set) var sensorModeLabel: String = "5s active"
 
     private let deviceIdProvider: () -> String
     private let idleThresholdProvider: () -> Int
@@ -17,10 +21,16 @@ public final class ActivityMonitorService: TrackingControlling {
     private let aggregator = ActivityBlockAggregator()
     private let queue = TelemetryQueueStore()
     private let uploader: TelemetryUploader
+    private let sensorQueue = DispatchQueue(label: "app.malexos.sensor", qos: .utility)
     private var wakeObserver: WakeObserver?
     private var timer: Timer?
     private var isRunning = false
     private var isSampling = false
+    private var isScreenLocked = false
+    private var lastSampleWasIdle = false
+    private var lastSampleWasCall = false
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var powerObserver: NSObjectProtocol?
 
     public init(
         api: DesktopAPIClienting,
@@ -54,37 +64,61 @@ public final class ActivityMonitorService: TrackingControlling {
 
     public func start() {
         isRunning = true
+        CallDetector.startMonitoring()
+        startWorkspaceObservers()
+        startPowerObserver()
         // Wake handling stays independent of tracking pause so morning WHOOP sync,
         // wake briefing, and Obsidian mirror still run after sleep.
         ensureWakeObserver()
         prefetchFrontmostBrowserContext()
-        if !isPaused {
+        refreshCadenceLabels()
+        if !isPaused && !isScreenLocked {
             startTimer()
-            Task { await uploader.flush(force: true) }
+            flushUploader(force: true)
         }
     }
 
     public func stop() {
         isRunning = false
         stopTimer()
+        stopWorkspaceObservers()
+        stopPowerObserver()
+        CallDetector.stopMonitoring()
         wakeObserver?.stop()
         wakeObserver = nil
         flushNow()
+        refreshCadenceLabels()
     }
 
     public func setPaused(_ paused: Bool) {
         isPaused = paused
         if paused {
             stopTimer()
-        } else if isRunning {
+        } else if isRunning && !isScreenLocked {
             startTimer()
         }
+        refreshCadenceLabels()
+    }
+
+    /// Distinct from user-facing `isPaused`. Lock flushes the open bucket and stops sampling.
+    public func setScreenLocked(_ locked: Bool) {
+        guard locked != isScreenLocked else { return }
+        isScreenLocked = locked
+        if locked {
+            let closed = aggregator.flush(at: Date())
+            queue.enqueue(closed)
+            flushUploader(force: true)
+            stopTimer()
+        } else if isRunning && !isPaused {
+            startTimer()
+        }
+        refreshCadenceLabels()
     }
 
     public func flushNow() {
         let closed = aggregator.flush(at: Date())
         queue.enqueue(closed)
-        Task { await uploader.flush(force: true) }
+        flushUploader(force: true)
     }
 
     public func currentFrontmostBrowserContext() -> (title: String?, url: String?) {
@@ -95,14 +129,45 @@ public final class ActivityMonitorService: TrackingControlling {
         await BrowserDomainReader.readFrontmostBrowserContextAsync()
     }
 
+    nonisolated public static func cadence(
+        isPaused: Bool,
+        isScreenLocked: Bool,
+        isIdle: Bool,
+        isCall: Bool,
+        lowPowerMode: Bool
+    ) -> (interval: Int, tolerance: TimeInterval, label: String) {
+        if isPaused {
+            return (0, 0, "paused")
+        }
+        if isScreenLocked {
+            return (0, 0, "paused (locked)")
+        }
+        if lowPowerMode {
+            return (15, 2.0, "15s low-power")
+        }
+        if isIdle && !isCall {
+            return (15, 2.0, "15s idle")
+        }
+        return (5, 1.0, "5s active")
+    }
+
     private func startTimer() {
         stopTimer()
-        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
+        refreshCadenceLabels()
+        let interval = TimeInterval(max(1, currentSampleIntervalSec))
+        let cadence = Self.cadence(
+            isPaused: isPaused,
+            isScreenLocked: isScreenLocked,
+            isIdle: lastSampleWasIdle,
+            isCall: lastSampleWasCall,
+            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
+        )
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.tick()
             }
         }
-        timer.tolerance = 0.4
+        timer.tolerance = cadence.tolerance
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
         tick()
@@ -114,30 +179,92 @@ public final class ActivityMonitorService: TrackingControlling {
     }
 
     private func tick() {
-        guard isRunning, !isPaused, !isSampling else { return }
+        guard isRunning, !isPaused, !isScreenLocked, !isSampling else { return }
+
+        if IdleMonitor.hadRecentInput(within: 1.0), currentSampleIntervalSec != 5,
+           !ProcessInfo.processInfo.isLowPowerModeEnabled {
+            lastSampleWasIdle = false
+            refreshCadenceLabels()
+            startTimer()
+            return
+        }
+
         isSampling = true
         let idleThreshold = idleThresholdProvider()
         let customRules = customRulesProvider()
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let collected = Self.collectSample(idleThreshold: idleThreshold, customRules: customRules)
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        let appName = frontmost?.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bundleId = frontmost?.bundleIdentifier
+        let pid = frontmost?.processIdentifier ?? 0
+        let idleSeconds = IdleMonitor.secondsSinceLastInput()
+
+        sensorQueue.async { [weak self] in
+            let collected = Self.collectSample(
+                appName: appName,
+                bundleId: bundleId,
+                pid: pid,
+                idleSeconds: idleSeconds,
+                idleThreshold: idleThreshold,
+                customRules: customRules
+            )
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.handleCollectedSample(collected)
                 self.isSampling = false
+                self.maybeRetuneTimer()
             }
         }
     }
 
     private func handleCollectedSample(_ collected: CollectedSensorSample) {
-        guard !isPaused else { return }
+        guard !isPaused, !isScreenLocked else { return }
+        lastFrontmostCoversScreen = collected.frontmostCoversScreen
+        lastFrontmostBundleID = collected.frontmostBundleID
+        lastSampleWasIdle = collected.isIdle
+        lastSampleWasCall = collected.isCall
         let closed = aggregator.ingest(collected.asActivitySample())
         if !closed.isEmpty {
             queue.enqueue(closed)
-            Task { await uploader.flush() }
+            flushUploader(force: false)
         }
         let snapshot = aggregator.snapshot(from: collected.asActivitySample())
         latestSample = snapshot
         onSample(snapshot)
+        refreshCadenceLabels()
+    }
+
+    private func maybeRetuneTimer() {
+        guard isRunning, !isPaused, !isScreenLocked else { return }
+        let next = Self.cadence(
+            isPaused: isPaused,
+            isScreenLocked: isScreenLocked,
+            isIdle: lastSampleWasIdle,
+            isCall: lastSampleWasCall,
+            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
+        )
+        if next.interval != currentSampleIntervalSec {
+            startTimer()
+        }
+    }
+
+    private func refreshCadenceLabels() {
+        let cadence = Self.cadence(
+            isPaused: isPaused || !isRunning,
+            isScreenLocked: isScreenLocked,
+            isIdle: lastSampleWasIdle,
+            isCall: lastSampleWasCall,
+            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
+        )
+        if isPaused {
+            currentSampleIntervalSec = 0
+            sensorModeLabel = "paused"
+        } else if isScreenLocked {
+            currentSampleIntervalSec = 0
+            sensorModeLabel = "paused (locked)"
+        } else {
+            currentSampleIntervalSec = cadence.interval
+            sensorModeLabel = cadence.label
+        }
     }
 
     private func ensureWakeObserver() {
@@ -164,27 +291,89 @@ public final class ActivityMonitorService: TrackingControlling {
         guard !isPaused else { return }
         let closed = aggregator.flush(at: Date())
         queue.enqueue(closed)
-        Task { await uploader.flush(force: true) }
+        flushUploader(force: true)
     }
 
     private func handleDidWake() {
         if !isPaused {
-            Task { await uploader.flush(force: true) }
+            flushUploader(force: true)
         }
         onMorningWake()
     }
 
+    private func flushUploader(force: Bool) {
+        Task {
+            await ActivityScope.withUserInitiatedActivity(reason: "MalexOS telemetry upload") {
+                await uploader.flush(force: force)
+            }
+        }
+    }
+
+    private func startWorkspaceObservers() {
+        guard workspaceObservers.isEmpty else { return }
+        let observer = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleApplicationActivated()
+            }
+        }
+        workspaceObservers.append(observer)
+    }
+
+    private func stopWorkspaceObservers() {
+        let center = NSWorkspace.shared.notificationCenter
+        for observer in workspaceObservers {
+            center.removeObserver(observer)
+        }
+        workspaceObservers.removeAll()
+    }
+
+    private func handleApplicationActivated() {
+        BrowserDomainReader.invalidateTelemetryCache()
+        lastSampleWasIdle = false
+        refreshCadenceLabels()
+        if isRunning && !isPaused && !isScreenLocked {
+            startTimer()
+        }
+    }
+
+    private func startPowerObserver() {
+        guard powerObserver == nil else { return }
+        powerObserver = NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshCadenceLabels()
+                if self?.isRunning == true, self?.isPaused == false, self?.isScreenLocked == false {
+                    self?.startTimer()
+                }
+            }
+        }
+    }
+
+    private func stopPowerObserver() {
+        if let powerObserver {
+            NotificationCenter.default.removeObserver(powerObserver)
+            self.powerObserver = nil
+        }
+    }
+
     nonisolated private static func collectSample(
+        appName: String?,
+        bundleId: String?,
+        pid: pid_t,
+        idleSeconds: TimeInterval,
         idleThreshold: Int,
         customRules: [CustomCategoryRule]
     ) -> CollectedSensorSample {
-        let frontmost = NSWorkspace.shared.frontmostApplication
-        let appName = frontmost?.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let bundleId = frontmost?.bundleIdentifier
-        let pid = frontmost?.processIdentifier ?? 0
-        var windowTitle = pid > 0 ? frontWindowTitle(pid: pid) : nil
+        let inspection = PresentationGuard.inspectFrontmostWindows(pid: pid)
+        var windowTitle = inspection.title
 
-        let idleSeconds = IdleMonitor.secondsSinceLastInput()
         let isIdle = idleSeconds >= TimeInterval(max(1, idleThreshold))
         let isCall = CallDetector.isAnyInputDeviceActive()
 
@@ -194,7 +383,11 @@ public final class ActivityMonitorService: TrackingControlling {
         var storedDomain: String?
 
         if BrowserDomainReader.isSupportedBrowser(bundleId: bundleId) {
-            let browser = BrowserDomainReader.readTelemetryContext(bundleId: bundleId)
+            let browser = BrowserDomainReader.readTelemetryContext(
+                bundleId: bundleId,
+                pid: pid,
+                windowTitle: windowTitle
+            )
             if let title = browser.windowTitle, !title.isEmpty {
                 windowTitle = title
             }
@@ -228,29 +421,10 @@ public final class ActivityMonitorService: TrackingControlling {
             appName: emitPrivate ? "Private" : (appName?.isEmpty == false ? appName! : "Unknown"),
             domain: emitPrivate ? nil : storedDomain,
             isCall: isCall,
-            isIdle: isIdle && !isCall
+            isIdle: isIdle && !isCall,
+            frontmostCoversScreen: inspection.coversScreen,
+            frontmostBundleID: bundleId
         )
-    }
-
-    nonisolated private static func frontWindowTitle(pid: pid_t) -> String? {
-        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-        guard let info = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
-            return nil
-        }
-        for entry in info {
-            let ownerPID = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
-                ?? (entry[kCGWindowOwnerPID as String] as? pid_t)
-            guard ownerPID == pid else { continue }
-            let layer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue
-                ?? (entry[kCGWindowLayer as String] as? Int)
-                ?? 0
-            guard layer == 0 else { continue }
-            if let name = entry[kCGWindowName as String] as? String {
-                let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty { return trimmed }
-            }
-        }
-        return nil
     }
 }
 
@@ -261,6 +435,8 @@ private struct CollectedSensorSample: Sendable {
     let domain: String?
     let isCall: Bool
     let isIdle: Bool
+    let frontmostCoversScreen: Bool
+    let frontmostBundleID: String?
 
     func asActivitySample() -> ActivitySample {
         ActivitySample(

@@ -1,6 +1,15 @@
 import Foundation
 import UserNotifications
 
+public enum NotificationCategoryID {
+    public static let hydrationNudge = "malexos.hydration.nudge"
+}
+
+public extension NotificationActionID {
+    static let hydrateBottle = "malexos.action.hydrateBottle"
+    static let hydrateHalf = "malexos.action.hydrateHalf"
+}
+
 /// Safe wrapper around `UNUserNotificationCenter`.
 /// Unbundled CLI / `swift test` processes have a nil bundle identifier and must never touch the real center.
 public final class NotificationCenterClient: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
@@ -40,9 +49,25 @@ public final class NotificationCenterClient: NSObject, UNUserNotificationCenterD
             intentIdentifiers: [],
             options: []
         )
+        let hydrateBottle = UNNotificationAction(
+            identifier: NotificationActionID.hydrateBottle,
+            title: "+1 Bottle",
+            options: []
+        )
+        let hydrateHalf = UNNotificationAction(
+            identifier: NotificationActionID.hydrateHalf,
+            title: "+½ Bottle",
+            options: []
+        )
+        let hydrationNudge = UNNotificationCategory(
+            identifier: NotificationCategoryID.hydrationNudge,
+            actions: [hydrateBottle, hydrateHalf],
+            intentIdentifiers: [],
+            options: []
+        )
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        center.setNotificationCategories([zoneNudge, lockResume])
+        center.setNotificationCategories([zoneNudge, lockResume, hydrationNudge])
     }
 
     public func authorizationGranted() async -> Bool {
@@ -119,6 +144,8 @@ public final class NotificationCenterClient: NSObject, UNUserNotificationCenterD
             return NotificationActionID.resumeFocus
         case NotificationActionID.categoryZoneNudge:
             return NotificationActionID.startFocus
+        case NotificationCategoryID.hydrationNudge:
+            return NotificationActionID.hydrateBottle
         default:
             return actionIdentifier
         }

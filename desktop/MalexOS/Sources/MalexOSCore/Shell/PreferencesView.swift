@@ -254,6 +254,9 @@ public struct PreferencesView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+
+                Toggle("Show strain, bedtime & counts in Full menu bar", isOn: $config.menuBarShowExtras)
+                    .toggleStyle(.switch)
             }
 
             section("Focus Automation") {
@@ -262,6 +265,10 @@ public struct PreferencesView: View {
                 Toggle("Resume Focus automatically on Unlock", isOn: $config.autoResumeFocusOnUnlock)
                     .toggleStyle(.switch)
                     .disabled(!config.autoPauseFocusOnLock)
+                Toggle("Auto-pause Focus on idle", isOn: $config.autoPauseFocusOnIdle)
+                    .toggleStyle(.switch)
+                Toggle("Chime when planned focus ends", isOn: $config.focusChimeEnabled)
+                    .toggleStyle(.switch)
                 Toggle("In-the-Zone 15m Focus Nudge", isOn: $config.autoFocusNudgeEnabled)
                     .toggleStyle(.switch)
             }
@@ -422,7 +429,15 @@ public struct PreferencesView: View {
                         .foregroundStyle(ObsidianTokens.mutedText)
                 }
                 diagnosticRow("Last status poll", timestampText(snapshot.lastPolledAt))
+                diagnosticRow(
+                    "Status cache",
+                    snapshot.statusIsStale
+                        ? HUDTitleFormatter.cachedOfflineLabel(cachedAt: snapshot.lastStatusCachedAt)
+                        : (snapshot.lastStatusCachedAt == nil ? "Live" : "Cached \(timestampText(snapshot.lastStatusCachedAt))")
+                )
             }
+
+            resourceMonitorCard(snapshot.resources)
 
             section("Actions") {
                 HStack(spacing: 8) {
@@ -438,6 +453,10 @@ public struct PreferencesView: View {
                         .buttonStyle(ObsidianButtonStyle())
                     Button("Refresh", action: onRefreshDiagnostics)
                         .buttonStyle(ObsidianButtonStyle())
+                    Button("Hibernate Window") {
+                        NotificationCenter.default.post(name: .malexHibernateWindow, object: nil)
+                    }
+                    .buttonStyle(ObsidianButtonStyle())
                 }
                 if !model.diagnosticsMessage.isEmpty {
                     Text(model.diagnosticsMessage)
@@ -484,6 +503,33 @@ public struct PreferencesView: View {
         }
     }
 
+    private func resourceMonitorCard(_ resources: DesktopResourceDiagnostics?) -> some View {
+        section("MacBook Resource Monitor") {
+            diagnosticRow("Native RAM", memoryText(resources?.hostMemoryMB))
+            diagnosticRow("WebKit children RAM", webKitMemoryText(resources))
+            diagnosticRow("Web lifecycle", resources?.webLifecycleState ?? "—")
+            diagnosticRow("App Nap", appNapText(resources))
+            diagnosticRow("Low Power Mode", boolText(resources?.lowPowerMode))
+            diagnosticRow("Thermal state", resources?.thermalState ?? "—")
+            diagnosticRow("Poll cadence", pollCadenceText(resources))
+            diagnosticRow("Sensor cadence", resources?.sensorModeLabel ?? "—")
+            diagnosticRow("Last hibernation", timestampText(resources?.lastHibernatedAt))
+            diagnosticRow("Last auth wake", timestampText(resources?.lastAuthWakeAt))
+            diagnosticRow("Last token renew", tokenRenewText(resources))
+
+            labeled("Auto-hibernate delay") {
+                Picker("Auto-hibernate delay", selection: $config.webHibernateDelaySec) {
+                    Text("2 min").tag(120)
+                    Text("5 min").tag(300)
+                    Text("10 min").tag(600)
+                    Text("Never").tag(0)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+        }
+    }
+
     private func diagnosticRow(_ title: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(title)
@@ -522,7 +568,7 @@ public struct PreferencesView: View {
         case .idle: category = "Idle"
         case .private: category = "Private"
         }
-        let idle = sample.isIdle ? "idle" : "idle 0s"
+        let idle = sample.isIdle ? "idle" : "active"
         return "\(category) · \(sample.appName) · \(idle)"
     }
 
@@ -539,6 +585,43 @@ public struct PreferencesView: View {
     private func timestampText(_ date: Date?) -> String {
         guard let date else { return "Never" }
         return Self.diagnosticsStamp.string(from: date)
+    }
+
+    private func memoryText(_ value: Double?) -> String {
+        guard let value else { return "—" }
+        return String(format: "%.1f MB", value)
+    }
+
+    private func webKitMemoryText(_ resources: DesktopResourceDiagnostics?) -> String {
+        guard let resources else { return "—" }
+        if resources.webLifecycleState == WebShellLifecycleState.hibernated.rawValue {
+            return "0 MB · Hibernated"
+        }
+        return String(format: "%.1f MB · %d proc", resources.webkitMemoryMB, resources.webkitProcessCount)
+    }
+
+    private func appNapText(_ resources: DesktopResourceDiagnostics?) -> String {
+        guard let resources else { return "—" }
+        return resources.appNapAllowed ? "Allowed" : "Active burst"
+    }
+
+    private func boolText(_ value: Bool?) -> String {
+        guard let value else { return "—" }
+        return value ? "On" : "Off"
+    }
+
+    private func pollCadenceText(_ resources: DesktopResourceDiagnostics?) -> String {
+        guard let resources else { return "—" }
+        return "\(resources.pollIntervalSec)s"
+    }
+
+    private func tokenRenewText(_ resources: DesktopResourceDiagnostics?) -> String {
+        guard let resources else { return "Never" }
+        let stamp = timestampText(resources.lastTokenRenewAt)
+        if let source = resources.lastTokenRenewSource, !source.isEmpty, resources.lastTokenRenewAt != nil {
+            return "\(stamp) · \(source)"
+        }
+        return stamp
     }
 
     private func refreshHotKeyWarnings() {

@@ -989,6 +989,8 @@ export function OSProvider({ children }: { children: ReactNode }) {
   }, [insightTodayDate, insightMetrics]);
 
   const fetchOS = useCallback(async (force = false) => {
+    // Every call starts a fresh request so `refresh()` / `refresh(true)` still
+    // supersede an in-flight load. `force` is accepted for existing callers.
     void force;
     if (isPublicRoute) return;
     const seq = ++fetchSeqRef.current;
@@ -1015,7 +1017,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       if (lastMutationAtRef.current > startedAt) {
         if (!staleFetchRetryRef.current) {
           staleFetchRetryRef.current = true;
-          void fetchOSRef.current();
+          void fetchOSRef.current(true);
         } else {
           staleFetchRetryRef.current = false;
         }
@@ -1064,7 +1066,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       setLoading(false);
       setError(null);
       if (!payload.profile.timezone && getClientTimeZone() !== payload.timezone) {
-        void fetchOS();
+        void fetchOS(true);
       }
     },
     [fetchOS, isPublicRoute],
@@ -1091,7 +1093,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
         };
         if (!res.ok || !json.ok) {
           // Refresh state so persistent server error badge updates accurately
-          await fetchOS();
+          await fetchOS(true);
           return {
             ok: false,
             code: json.code,
@@ -1099,7 +1101,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
             error: json.error || 'WHOOP sync could not complete.',
           };
         }
-        await fetchOS();
+        await fetchOS(true);
         return {
           ok: true,
           syncedDays: json.syncedDays ?? 0,
@@ -1221,7 +1223,11 @@ export function OSProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (isPublicRoute) return;
     const intervalId = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && !syncingRef.current) {
+      if (
+        document.visibilityState === 'visible' &&
+        document.documentElement.dataset.malexBg !== '1' &&
+        !syncingRef.current
+      ) {
         void fetchOS(true);
       }
     }, 30 * 60_000);
@@ -1231,13 +1237,8 @@ export function OSProvider({ children }: { children: ReactNode }) {
   // Refresh quietly when returning to tab after >10m or after midnight date rollover
   useEffect(() => {
     if (isPublicRoute) return;
-    const onVisible = () => {
-      if (document.visibilityState === 'hidden') {
-        hiddenAtMsRef.current = Date.now();
-        return;
-      }
-      if (document.visibilityState !== 'visible') return;
-      setLiveDayTick((tick) => tick + 1);
+
+    const resumeVisibleSurface = () => {
       const hiddenForMs =
         hiddenAtMsRef.current > 0 ? Date.now() - hiddenAtMsRef.current : 0;
       hiddenAtMsRef.current = 0;
@@ -1246,14 +1247,49 @@ export function OSProvider({ children }: { children: ReactNode }) {
       }
       const nowToday = getClientTodayDate(serverData?.timezone);
       const dayChanged = Boolean(serverData && serverData.todayDate !== nowToday);
+      if (dayChanged) {
+        setLiveDayTick((tick) => tick + 1);
+      }
       const staleView = Date.now() - lastFetchedAtRef.current > 10 * 60_000;
       if (dayChanged || staleView) {
         lastAutoSyncAttemptMsRef.current = 0;
         void fetchOS(true);
       }
     };
+
+    const onVisible = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAtMsRef.current = Date.now();
+        return;
+      }
+      if (document.visibilityState !== 'visible') return;
+      if (document.documentElement.dataset.malexBg === '1') return;
+      resumeVisibleSurface();
+    };
+
+    const onDesktopVisibility = (event: Event) => {
+      const detail = (
+        event as CustomEvent<
+          { name?: string; payload?: { hidden?: boolean; hibernating?: boolean } } | undefined
+        >
+      ).detail;
+      if (detail?.name !== 'visibility') return;
+      if (detail.payload?.hidden) {
+        hiddenAtMsRef.current = Date.now();
+        if (detail.payload.hibernating) {
+          void flushDurableMutations();
+        }
+        return;
+      }
+      resumeVisibleSurface();
+    };
+
     document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
+    window.addEventListener('malex-desktop', onDesktopVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('malex-desktop', onDesktopVisibility);
+    };
   }, [fetchOS, isPublicRoute, serverData]);
 
   // Native Menu Bar / Spotlight / OCR events refresh the live WKWebView window

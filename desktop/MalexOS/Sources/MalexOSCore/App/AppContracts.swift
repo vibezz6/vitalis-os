@@ -1,5 +1,76 @@
 import Foundation
 
+/// Short-lived `.userInitiatedAllowingIdleSystemSleep` tokens so App Nap can
+/// coalesce idle timers while telemetry, status, OCR, pairing, and auth-wake run.
+public enum ActivityScope {
+    private static let lock = NSLock()
+    private static var tokens: [UUID: NSObjectProtocol] = [:]
+
+    public static var isElevated: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !tokens.isEmpty
+    }
+
+    @discardableResult
+    public static func begin(reason: String) -> UUID {
+        let token = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep],
+            reason: reason
+        )
+        let id = UUID()
+        lock.lock()
+        tokens[id] = token
+        lock.unlock()
+        return id
+    }
+
+    public static func end(_ id: UUID) {
+        lock.lock()
+        let token = tokens.removeValue(forKey: id)
+        lock.unlock()
+        if let token {
+            ProcessInfo.processInfo.endActivity(token)
+        }
+    }
+
+    public static func withUserInitiatedActivity<T>(
+        reason: String,
+        _ body: () throws -> T
+    ) rethrows -> T {
+        let id = begin(reason: reason)
+        defer { end(id) }
+        return try body()
+    }
+
+    public static func withUserInitiatedActivity<T>(
+        reason: String,
+        _ body: () async throws -> T
+    ) async rethrows -> T {
+        let id = begin(reason: reason)
+        defer { end(id) }
+        return try await body()
+    }
+}
+
+public enum WebShellLifecycleState: String, Sendable, Equatable {
+    case liveVisible
+    case liveHidden
+    case hibernated
+    case authWake
+    case tearingDown
+}
+
+public enum TokenRenewalOutcome: Sendable, Equatable {
+    case renewed(DesktopSessionCredentials)
+    case signedOut
+    case transientFailure(String)
+}
+
+public extension Notification.Name {
+    static let malexHibernateWindow = Notification.Name("malexos.hibernateWindow")
+}
+
 public enum DesktopAPIError: Error, LocalizedError, Equatable, Sendable {
     case notAuthenticated
     case unauthorized
@@ -39,6 +110,15 @@ public protocol WebShellControlling: AnyObject {
     func triggerWebPairIfSignedIn()
     func requestFreshAccessToken() async -> DesktopSessionCredentials?
     func evaluateDesktopEvent(_ name: String, payloadJSON: String)
+}
+
+public extension WebShellControlling {
+    func requestFreshAccessTokenResult() async -> TokenRenewalOutcome {
+        if let credentials = await requestFreshAccessToken() {
+            return .renewed(credentials)
+        }
+        return .transientFailure("Token renewal did not return credentials.")
+    }
 }
 
 public protocol DesktopAPIClienting: Sendable {

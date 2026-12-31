@@ -11,6 +11,8 @@ OCRAndGuardTests.run(runner)
 FocusAutomationTests.run(runner)
 MenuBarCompanionTests.run(runner)
 CraftPolishTests.run(runner)
+PerfEngineTests.run(runner)
+Wave19HUDTests.run(runner)
 
 print("\nSummary: \(runner.passed) passed, \(runner.failed) failed")
 if runner.failed > 0 {

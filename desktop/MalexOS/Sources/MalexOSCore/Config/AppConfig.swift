@@ -31,7 +31,14 @@ public final class AppConfig: ObservableObject {
         nonisolated public static let hotkeyBottleEnabled = "malexos.hotkeyBottleEnabled"
         nonisolated public static let hotkeyFocusEnabled = "malexos.hotkeyFocusEnabled"
         nonisolated public static let lastFocusNudgeAt = "malexos.lastFocusNudgeAt"
+        nonisolated public static let webHibernateDelaySec = "malexos.webHibernateDelaySec"
+        nonisolated public static let focusChimeEnabled = "malexos.focusChimeEnabled"
+        nonisolated public static let autoPauseFocusOnIdle = "malexos.autoPauseFocusOnIdle"
+        nonisolated public static let menuBarShowExtras = "malexos.menuBarShowExtras"
     }
+
+    nonisolated public static let webHibernateDelayChoices = [0, 120, 300, 600]
+    nonisolated public static let defaultWebHibernateDelaySec = 300
 
     private let defaults: UserDefaults
 
@@ -145,6 +152,29 @@ public final class AppConfig: ObservableObject {
         didSet { defaults.set(hotkeyFocusEnabled, forKey: Keys.hotkeyFocusEnabled) }
     }
 
+    @Published public var webHibernateDelaySec: Int {
+        didSet {
+            let resolved = Self.clampWebHibernateDelay(webHibernateDelaySec)
+            if resolved != webHibernateDelaySec {
+                webHibernateDelaySec = resolved
+                return
+            }
+            defaults.set(resolved, forKey: Keys.webHibernateDelaySec)
+        }
+    }
+
+    @Published public var focusChimeEnabled: Bool {
+        didSet { defaults.set(focusChimeEnabled, forKey: Keys.focusChimeEnabled) }
+    }
+
+    @Published public var autoPauseFocusOnIdle: Bool {
+        didSet { defaults.set(autoPauseFocusOnIdle, forKey: Keys.autoPauseFocusOnIdle) }
+    }
+
+    @Published public var menuBarShowExtras: Bool {
+        didSet { defaults.set(menuBarShowExtras, forKey: Keys.menuBarShowExtras) }
+    }
+
     public var hotKeyEnablement: HotKeyEnablement {
         HotKeyEnablement(
             masterEnabled: hotkeysEnabled,
@@ -243,6 +273,20 @@ public final class AppConfig: ObservableObject {
         self.hotkeyFocusEnabled = defaults.object(forKey: Keys.hotkeyFocusEnabled) != nil
             ? defaults.bool(forKey: Keys.hotkeyFocusEnabled)
             : true
+        if defaults.object(forKey: Keys.webHibernateDelaySec) != nil {
+            self.webHibernateDelaySec = Self.clampWebHibernateDelay(defaults.integer(forKey: Keys.webHibernateDelaySec))
+        } else {
+            self.webHibernateDelaySec = Self.defaultWebHibernateDelaySec
+        }
+        self.focusChimeEnabled = defaults.object(forKey: Keys.focusChimeEnabled) != nil
+            ? defaults.bool(forKey: Keys.focusChimeEnabled)
+            : true
+        self.autoPauseFocusOnIdle = defaults.object(forKey: Keys.autoPauseFocusOnIdle) != nil
+            ? defaults.bool(forKey: Keys.autoPauseFocusOnIdle)
+            : true
+        self.menuBarShowExtras = defaults.object(forKey: Keys.menuBarShowExtras) != nil
+            ? defaults.bool(forKey: Keys.menuBarShowExtras)
+            : true
 
         let serviceEnabled = SMAppService.mainApp.status == .enabled
         if defaults.object(forKey: Keys.launchAtLogin) != nil {
@@ -283,6 +327,10 @@ public final class AppConfig: ObservableObject {
 
     nonisolated public static func clampIdleThreshold(_ value: Int) -> Int {
         min(idleThresholdRange.upperBound, max(idleThresholdRange.lowerBound, value))
+    }
+
+    nonisolated public static func clampWebHibernateDelay(_ value: Int) -> Int {
+        webHibernateDelayChoices.contains(value) ? value : defaultWebHibernateDelaySec
     }
 
     nonisolated public static func normalizeBaseURLString(_ raw: String) -> String {

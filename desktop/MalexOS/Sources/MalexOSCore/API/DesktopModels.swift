@@ -67,8 +67,39 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         public let strain: Double?
         public let illnessActive: Bool
         public let isHistorical: Bool
+        public let sleepNeedNapMin: Double?
+        public let strainLive: Double?
+        public let strainTarget: Double?
+        public let strainRemaining: Double?
+        public let strainTargetState: String?
+        public let strainTargetN: Int?
+        public let maxHrBpm: Double?
+        public let dayPeakHrPct: Int?
 
-        public init(dayDate: String?, recoveryScore: Double?, recoveryZone: RecoveryZone, hrvMs: Double?, rhrBpm: Double?, sleepMin: Double?, sleepNeedMin: Double?, sleepDebtMin: Double?, deepMin: Double?, sleepStart: String?, sleepEnd: String?, strain: Double?, illnessActive: Bool, isHistorical: Bool) {
+        public init(
+            dayDate: String?,
+            recoveryScore: Double?,
+            recoveryZone: RecoveryZone,
+            hrvMs: Double?,
+            rhrBpm: Double?,
+            sleepMin: Double?,
+            sleepNeedMin: Double?,
+            sleepDebtMin: Double?,
+            deepMin: Double?,
+            sleepStart: String?,
+            sleepEnd: String?,
+            strain: Double?,
+            illnessActive: Bool,
+            isHistorical: Bool,
+            sleepNeedNapMin: Double? = nil,
+            strainLive: Double? = nil,
+            strainTarget: Double? = nil,
+            strainRemaining: Double? = nil,
+            strainTargetState: String? = nil,
+            strainTargetN: Int? = nil,
+            maxHrBpm: Double? = nil,
+            dayPeakHrPct: Int? = nil
+        ) {
             self.dayDate = dayDate
             self.recoveryScore = recoveryScore
             self.recoveryZone = recoveryZone
@@ -83,6 +114,14 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
             self.strain = strain
             self.illnessActive = illnessActive
             self.isHistorical = isHistorical
+            self.sleepNeedNapMin = sleepNeedNapMin
+            self.strainLive = strainLive
+            self.strainTarget = strainTarget
+            self.strainRemaining = strainRemaining
+            self.strainTargetState = strainTargetState
+            self.strainTargetN = strainTargetN
+            self.maxHrBpm = maxHrBpm
+            self.dayPeakHrPct = dayPeakHrPct
         }
     }
 
@@ -132,11 +171,33 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         public let active: ActiveFocus?
         public let elapsedSec: Int
         public let displayClock: String?
+        public let remainingSec: Int?
+        public let loggedMinToday: Int?
 
-        public init(active: ActiveFocus?, elapsedSec: Int, displayClock: String?) {
+        public init(
+            active: ActiveFocus?,
+            elapsedSec: Int,
+            displayClock: String?,
+            remainingSec: Int? = nil,
+            loggedMinToday: Int? = nil
+        ) {
             self.active = active
             self.elapsedSec = elapsedSec
             self.displayClock = displayClock
+            self.remainingSec = remainingSec
+            self.loggedMinToday = loggedMinToday
+        }
+    }
+
+    public struct OpenMitItem: Codable, Equatable, Sendable, Identifiable {
+        public let id: String
+        public let title: String
+        public let slot: Int?
+
+        public init(id: String, title: String, slot: Int? = nil) {
+            self.id = id
+            self.title = title
+            self.slot = slot
         }
     }
 
@@ -145,12 +206,30 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         public let openMitTitles: [String]
         public let mitPlanned: Int
         public let mitCompleted: Int
+        public let openMits: [OpenMitItem]?
 
-        public init(openMitCount: Int, openMitTitles: [String], mitPlanned: Int, mitCompleted: Int) {
+        public init(
+            openMitCount: Int,
+            openMitTitles: [String],
+            mitPlanned: Int,
+            mitCompleted: Int,
+            openMits: [OpenMitItem]? = nil
+        ) {
             self.openMitCount = openMitCount
             self.openMitTitles = openMitTitles
             self.mitPlanned = mitPlanned
             self.mitCompleted = mitCompleted
+            self.openMits = openMits
+        }
+
+        /// Prefer Wave 19 `openMits`; fall back to Wave 17.5 titles without ids.
+        public var resolvedOpenMits: [OpenMitItem] {
+            if let openMits, !openMits.isEmpty {
+                return openMits
+            }
+            return openMitTitles.enumerated().map { index, title in
+                OpenMitItem(id: "", title: title, slot: index + 1)
+            }
         }
     }
 
@@ -158,11 +237,13 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         public let id: String
         public let name: String
         public let completed: Bool
+        public let timeOfDay: String?
 
-        public init(id: String, name: String, completed: Bool) {
+        public init(id: String, name: String, completed: Bool, timeOfDay: String? = nil) {
             self.id = id
             self.name = name
             self.completed = completed
+            self.timeOfDay = timeOfDay
         }
     }
 
@@ -183,19 +264,60 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         public let suggestedWindDownAt: String?
         public let lateNightScreenMin: Double
         public let guardState: String
+        public let targetBedtimeAt: String?
+        public let targetBedtimeState: String?
+        public let sleepDebtPayoff: SleepDebtPayoff?
 
         enum CodingKeys: String, CodingKey {
             case localHour, isLateNight, sleepNeedMin, suggestedWindDownAt, lateNightScreenMin
             case guardState = "guard"
+            case targetBedtimeAt, targetBedtimeState, sleepDebtPayoff
         }
 
-        public init(localHour: Int, isLateNight: Bool, sleepNeedMin: Double?, suggestedWindDownAt: String?, lateNightScreenMin: Double, guardState: String) {
+        public init(
+            localHour: Int,
+            isLateNight: Bool,
+            sleepNeedMin: Double?,
+            suggestedWindDownAt: String?,
+            lateNightScreenMin: Double,
+            guardState: String,
+            targetBedtimeAt: String? = nil,
+            targetBedtimeState: String? = nil,
+            sleepDebtPayoff: SleepDebtPayoff? = nil
+        ) {
             self.localHour = localHour
             self.isLateNight = isLateNight
             self.sleepNeedMin = sleepNeedMin
             self.suggestedWindDownAt = suggestedWindDownAt
             self.lateNightScreenMin = lateNightScreenMin
             self.guardState = guardState
+            self.targetBedtimeAt = targetBedtimeAt
+            self.targetBedtimeState = targetBedtimeState
+            self.sleepDebtPayoff = sleepDebtPayoff
+        }
+    }
+
+    public struct SleepDebtPayoff: Codable, Equatable, Sendable {
+        public let debtMin: Int
+        public let extraPerNight: Int
+        public let nights: Int
+        public let payoffBedtimeAt: String?
+
+        public init(debtMin: Int, extraPerNight: Int, nights: Int, payoffBedtimeAt: String? = nil) {
+            self.debtMin = debtMin
+            self.extraPerNight = extraPerNight
+            self.nights = nights
+            self.payoffBedtimeAt = payoffBedtimeAt
+        }
+    }
+
+    public struct TopAppEntry: Codable, Equatable, Sendable {
+        public let appName: String
+        public let minutes: Int
+
+        public init(appName: String, minutes: Int) {
+            self.appName = appName
+            self.minutes = minutes
         }
     }
 
@@ -209,8 +331,20 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         public let activeMin: Double
         public let contextSwitches: Int
         public let lateNightScreenMin: Double
+        public let topApps: [TopAppEntry]?
 
-        public init(dayDate: String, deepWorkMin: Double, shallowMin: Double, commsMin: Double, callMin: Double, distractionMin: Double, activeMin: Double, contextSwitches: Int, lateNightScreenMin: Double) {
+        public init(
+            dayDate: String,
+            deepWorkMin: Double,
+            shallowMin: Double,
+            commsMin: Double,
+            callMin: Double,
+            distractionMin: Double,
+            activeMin: Double,
+            contextSwitches: Int,
+            lateNightScreenMin: Double,
+            topApps: [TopAppEntry]? = nil
+        ) {
             self.dayDate = dayDate
             self.deepWorkMin = deepWorkMin
             self.shallowMin = shallowMin
@@ -220,6 +354,7 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
             self.activeMin = activeMin
             self.contextSwitches = contextSwitches
             self.lateNightScreenMin = lateNightScreenMin
+            self.topApps = topApps
         }
     }
 
@@ -334,6 +469,8 @@ public struct QuickActionRequest: Codable, Equatable, Sendable {
     public var habitId: String?
     public var completed: Bool?
     public var paused: Bool?
+    public var taskId: String?
+    public var done: Bool?
 
     public init(
         action: String,
@@ -352,7 +489,9 @@ public struct QuickActionRequest: Codable, Equatable, Sendable {
         day_date: String? = nil,
         habitId: String? = nil,
         completed: Bool? = nil,
-        paused: Bool? = nil
+        paused: Bool? = nil,
+        taskId: String? = nil,
+        done: Bool? = nil
     ) {
         self.action = action
         self.id = id
@@ -371,6 +510,8 @@ public struct QuickActionRequest: Codable, Equatable, Sendable {
         self.habitId = habitId
         self.completed = completed
         self.paused = paused
+        self.taskId = taskId
+        self.done = done
     }
 }
 
@@ -464,6 +605,52 @@ public struct CustomCategoryRule: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+public struct DesktopResourceDiagnostics: Sendable, Equatable {
+    public let hostMemoryMB: Double
+    public let webkitMemoryMB: Double
+    public let webkitProcessCount: Int
+    public let webLifecycleState: String
+    public let lastHibernatedAt: Date?
+    public let lastAuthWakeAt: Date?
+    public let lastTokenRenewAt: Date?
+    public let lastTokenRenewSource: String?
+    public let appNapAllowed: Bool
+    public let lowPowerMode: Bool
+    public let thermalState: String
+    public let pollIntervalSec: Int
+    public let sensorModeLabel: String
+
+    public init(
+        hostMemoryMB: Double,
+        webkitMemoryMB: Double,
+        webkitProcessCount: Int,
+        webLifecycleState: String,
+        lastHibernatedAt: Date?,
+        lastAuthWakeAt: Date?,
+        lastTokenRenewAt: Date?,
+        lastTokenRenewSource: String?,
+        appNapAllowed: Bool,
+        lowPowerMode: Bool,
+        thermalState: String,
+        pollIntervalSec: Int,
+        sensorModeLabel: String
+    ) {
+        self.hostMemoryMB = hostMemoryMB
+        self.webkitMemoryMB = webkitMemoryMB
+        self.webkitProcessCount = webkitProcessCount
+        self.webLifecycleState = webLifecycleState
+        self.lastHibernatedAt = lastHibernatedAt
+        self.lastAuthWakeAt = lastAuthWakeAt
+        self.lastTokenRenewAt = lastTokenRenewAt
+        self.lastTokenRenewSource = lastTokenRenewSource
+        self.appNapAllowed = appNapAllowed
+        self.lowPowerMode = lowPowerMode
+        self.thermalState = thermalState
+        self.pollIntervalSec = pollIntervalSec
+        self.sensorModeLabel = sensorModeLabel
+    }
+}
+
 public struct DesktopDiagnosticsSnapshot: Equatable, Sendable {
     public let paired: Bool
     public let deviceId: String
@@ -474,6 +661,9 @@ public struct DesktopDiagnosticsSnapshot: Equatable, Sendable {
     public let lastUploadError: String?
     public let lastPolledAt: Date?
     public let currentSample: LiveSampleSnapshot?
+    public let resources: DesktopResourceDiagnostics?
+    public let statusIsStale: Bool
+    public let lastStatusCachedAt: Date?
 
     public init(
         paired: Bool,
@@ -484,7 +674,10 @@ public struct DesktopDiagnosticsSnapshot: Equatable, Sendable {
         lastUploadedAt: Date?,
         lastUploadError: String?,
         lastPolledAt: Date?,
-        currentSample: LiveSampleSnapshot?
+        currentSample: LiveSampleSnapshot?,
+        resources: DesktopResourceDiagnostics? = nil,
+        statusIsStale: Bool = false,
+        lastStatusCachedAt: Date? = nil
     ) {
         self.paired = paired
         self.deviceId = deviceId
@@ -495,6 +688,9 @@ public struct DesktopDiagnosticsSnapshot: Equatable, Sendable {
         self.lastUploadError = lastUploadError
         self.lastPolledAt = lastPolledAt
         self.currentSample = currentSample
+        self.resources = resources
+        self.statusIsStale = statusIsStale
+        self.lastStatusCachedAt = lastStatusCachedAt
     }
 }
 
