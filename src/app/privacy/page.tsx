@@ -122,7 +122,29 @@ export default function PrivacyPage() {
           </p>
         </Section>
 
-        <Section index="06" title="Contact">
+        <Section index="06" title="MalexOS Desktop (macOS Companion)">
+          <p>
+            Pairing a Mac is optional. When you connect MalexOS Desktop, the companion uploads only
+            5-minute aggregated app categories and hostnames. It never uploads screenshots, keystrokes,
+            or window titles.
+          </p>
+          <p>
+            Password managers, banking apps, and private browsing windows are automatically redacted.
+            On-demand ⌘⇧V Vision OCR runs entirely on-device; only the text you confirm is saved.
+          </p>
+          <p>
+            You can pause tracking or revoke a paired Mac instantly from{' '}
+            <Link
+              href="/settings#malexos-desktop"
+              className="rounded text-on-surface underline decoration-outline underline-offset-4 transition-colors duration-100 hover:decoration-on-surface"
+            >
+              Settings
+            </Link>
+            .
+          </p>
+        </Section>
+
+        <Section index="07" title="Contact">
           <p>Questions about a particular deployment should go to the owner who hosts that instance.</p>
         </Section>
       </div>

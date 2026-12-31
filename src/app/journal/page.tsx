@@ -20,6 +20,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, Search } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { useOS } from '@/components/OSProvider';
 import { OverflowMenu } from '@/components/ui/OverflowMenu';
+import { MacWorkdayTimeline } from '@/components/journal/MacWorkdayTimeline';
 import { StudyQuickLogger } from '@/components/StudyQuickLogger';
 import { WaterBottleCard } from '@/components/WaterBottleCard';
 import { isoWeekStartMonday, shiftDayDate } from '@/lib/analytics/insights';
@@ -2345,6 +2346,12 @@ function DayWorkspace({
 
         <WaterBottleCard dayDate={selectedDate} variant="inline" />
       </section>
+
+      <MacWorkdayTimeline
+        selectedDate={selectedDate}
+        timezone={data.timezone}
+        blocks={data.desktopActivity?.blocks ?? []}
+      />
 
       <section
         aria-labelledby={`${uid}-bullets`}

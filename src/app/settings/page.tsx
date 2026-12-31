@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { useOS, type ProfileUpdateInput } from '@/components/OSProvider';
+import { DesktopCompanionCard } from '@/components/settings/DesktopCompanionCard';
 import {
   formatDateShort,
   formatHeightFeetInches,
@@ -69,6 +70,7 @@ const SECTIONS = [
   { id: 'life-os', label: 'Life OS' },
   { id: 'commitments', label: 'Commitments' },
   { id: 'exercises-data', label: 'Exercises & Data' },
+  { id: 'malexos-desktop', label: 'MalexOS Desktop' },
   { id: 'account', label: 'Account' },
 ] as const;
 
@@ -332,6 +334,7 @@ function SettingsView() {
             <LifeOSCard data={data} />
             <CommitmentsCard data={data} />
             <ExercisesDataCard data={data} />
+            <DesktopCompanionCard />
             <AccountCard email={data.user.email} />
           </>
         ) : loading ? (

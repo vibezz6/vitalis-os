@@ -5,7 +5,14 @@ export const BACKUP_MAX_PAGES = 50;
 export const BACKUP_SCHEMA_VERSION = 1;
 
 const FORMULA_PREFIXES = new Set(['=', '+', '-', '@', '\t', '\r']);
-const SECRET_KEYS = new Set(['whoop_connections', 'access_token', 'refresh_token']);
+const SECRET_KEYS = new Set([
+  'whoop_connections',
+  'access_token',
+  'refresh_token',
+  'token_hash',
+  'desktop_tokens',
+  'plaintext',
+]);
 
 const BackupRowSchema = z.record(z.string(), z.unknown());
 const BackupObjectSchema = z.record(z.string(), z.unknown());
@@ -31,7 +38,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** Recursively drop WHOOP OAuth secrets if a backup ever includes them. */
+/** Recursively drop WHOOP OAuth secrets and desktop pairing tokens if a backup ever includes them. */
 export function stripBackupSecrets(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(stripBackupSecrets);
@@ -131,6 +138,7 @@ const BackupPayloadObjectSchema = z.object({
   decisions: z.array(BackupRowSchema).optional(),
   bodyMetrics: z.array(BackupRowSchema).optional(),
   benchmarks: z.array(BackupRowSchema).optional(),
+  desktopActivityBlocks: z.array(BackupRowSchema).optional(),
 });
 
 export const BackupPayloadSchema = z.preprocess(stripBackupSecrets, BackupPayloadObjectSchema);
@@ -163,6 +171,7 @@ export type BackupCounts = {
   decisions: number;
   bodyMetrics: number;
   benchmarks: number;
+  desktopActivityBlocks: number;
 };
 
 function arrayCount(value: BackupRow[] | undefined): number {
@@ -202,6 +211,7 @@ export function summarizeBackupCounts(payload: BackupPayload): BackupCounts {
     decisions: arrayCount(payload.decisions),
     bodyMetrics: arrayCount(payload.bodyMetrics),
     benchmarks: arrayCount(payload.benchmarks),
+    desktopActivityBlocks: arrayCount(payload.desktopActivityBlocks),
   };
 }
 

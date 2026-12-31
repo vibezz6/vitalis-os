@@ -614,6 +614,169 @@ export interface DaySummary {
   entry: DailyEntry | null;
 }
 
+
+export type DesktopActivityCategory =
+  | 'deep_work'
+  | 'shallow'
+  | 'comms'
+  | 'call'
+  | 'distraction'
+  | 'idle'
+  | 'private';
+
+export type DesktopDevice = Tables<'desktop_devices'>;
+export type DesktopActivityBlock = Tables<'desktop_activity_blocks'>;
+
+export interface DesktopAppShare {
+  appName: string;
+  minutes: number;
+}
+
+export interface DesktopDayRollup {
+  dayDate: string;
+  deepWorkMin: number;
+  shallowMin: number;
+  commsMin: number;
+  callMin: number;
+  distractionMin: number;
+  idleMin: number;
+  privateMin: number;
+  activeMin: number;
+  contextSwitches: number;
+  contextSwitchesPerHour: number | null;
+  lateNightScreenMin: number;
+  topApps: DesktopAppShare[];
+  blockCount: number;
+}
+
+export interface DesktopStatusSummary {
+  connected: boolean;
+  lastSeenAt: string | null;
+  activeDeviceCount: number;
+  trackingPaused: boolean;
+  presence: 'active' | 'idle' | 'unpaired';
+  today: DesktopDayRollup | null;
+}
+
+export interface DesktopActivityPayload {
+  windowDays: 90;
+  truncated: boolean;
+  blocks: DesktopActivityBlock[];
+  days: DesktopDayRollup[];
+}
+
+export interface DesktopZoneFocusRow {
+  zone: 'green' | 'amber' | 'red';
+  days: number;
+  avgDeepWorkMin: number | null;
+  avgContextSwitchesPerHour: number | null;
+}
+
+export interface DesktopRecoveryFocusCorrelation {
+  state: InsightReadiness;
+  zones: DesktopZoneFocusRow[];
+  summary: string;
+}
+
+export interface DesktopLateNightSleepCorrelation {
+  state: InsightReadiness;
+  pairedDays: number;
+  pearsonLateNightVsNextHrv: number | null;
+  pearsonLateNightVsNextDeepMin: number | null;
+  highLateNightDays: number;
+  lowLateNightDays: number;
+  highAvgNextHrv: number | null;
+  lowAvgNextHrv: number | null;
+  highAvgNextDeepMin: number | null;
+  lowAvgNextDeepMin: number | null;
+  deltaNextHrv: number | null;
+  deltaNextDeepMin: number | null;
+  summary: string;
+}
+
+export interface DesktopPhysiology {
+  hasTelemetry: boolean;
+  today: DesktopDayRollup | null;
+  last7: DesktopDayRollup[];
+  last14: DesktopDayRollup[];
+  recoveryFocus: DesktopRecoveryFocusCorrelation;
+  lateNightSleep: DesktopLateNightSleepCorrelation;
+}
+
+export interface DesktopStatusApiPayload {
+  ok: true;
+  serverTime: string;
+  todayDate: string;
+  timezone: string;
+  displayName: string;
+  desktop: {
+    connected: boolean;
+    deviceId: string | null;
+    label: string | null;
+    lastSeenAt: string | null;
+    activeDeviceCount: number;
+    trackingPaused: boolean;
+    presence: 'active' | 'idle' | 'unpaired';
+  };
+  whoop: {
+    connected: boolean;
+    isStale: boolean;
+    lastSyncedAt: string | null;
+    lastSyncErrorCode: WhoopErrorCode | null;
+  };
+  vitals: {
+    dayDate: string | null;
+    recoveryScore: number | null;
+    recoveryZone: 'green' | 'amber' | 'red' | 'unknown';
+    hrvMs: number | null;
+    rhrBpm: number | null;
+    sleepMin: number | null;
+    sleepNeedMin: number | null;
+    sleepDebtMin: number | null;
+    deepMin: number | null;
+    sleepStart: string | null;
+    sleepEnd: string | null;
+    strain: number | null;
+    illnessActive: boolean;
+    isHistorical: boolean;
+  };
+  hydration: {
+    todayMl: number;
+    goalMl: number;
+    bottleSizeMl: number;
+    todayBottles: number;
+    goalBottles: number;
+  };
+  focus: {
+    active: ActiveFocusSession | null;
+    elapsedSec: number;
+    displayClock: string | null;
+  };
+  tasks: {
+    openMitCount: number;
+    openMitTitles: string[];
+    mitPlanned: number;
+    mitCompleted: number;
+  };
+  habits: {
+    remaining: number;
+    items: Array<{ id: string; name: string; completed: boolean }>;
+  };
+  todayMac: DesktopDayRollup | null;
+  circadian: {
+    localHour: number;
+    isLateNight: boolean;
+    sleepNeedMin: number | null;
+    suggestedWindDownAt: string | null;
+    lateNightScreenMin: number;
+    guard: 'watch' | 'clear' | 'unknown';
+  };
+  wakeBriefing: {
+    ready: boolean;
+    firstMorningSyncNeeded: boolean;
+  };
+}
+
 export interface OSPayload {
   user: {
     id: string;
@@ -679,4 +842,6 @@ export interface OSPayload {
     weeklyTasksCompleted: number;
     habitAdherence7d: number | null;
   };
+  desktopActivity?: DesktopActivityPayload;
+  desktopStatus?: DesktopStatusSummary;
 }

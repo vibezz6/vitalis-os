@@ -6,6 +6,7 @@ import {
   isSubstantiveWhoopDay,
   normalizeDailyEntry,
 } from '@/lib/analytics/insights';
+import { rollupDesktopDays } from '@/lib/analytics/desktop-physiology';
 import { formatDateInTimeZone, isValidTimeZone } from '@/lib/format';
 import {
   BACKUP_SCHEMA_VERSION,
@@ -32,6 +33,7 @@ import type {
   Task,
   VaultItem,
   WeeklyReviewRow,
+  DesktopActivityBlock,
   WhoopDailyMetric,
   WhoopWorkout,
   WorkoutSession,
@@ -85,6 +87,7 @@ export async function GET(request: Request) {
       decisions,
       bodyMetrics,
       benchmarks,
+      desktopActivityBlocks,
     ] = await Promise.all([
       supabase.from('profiles').select('*').eq('id', user.id).maybeSingle(),
       fetchAllPages<WhoopDailyMetric>(() =>
@@ -275,6 +278,14 @@ export async function GET(request: Request) {
           .order('day_date', { ascending: false })
           .order('id', { ascending: true }),
       ),
+      fetchAllPages<DesktopActivityBlock>(() =>
+        supabase
+          .from('desktop_activity_blocks')
+          .select('*')
+          .eq('user_id', user.id)
+          .order('started_at', { ascending: false })
+          .order('id', { ascending: true }),
+      ),
     ]);
 
     const queryError =
@@ -302,7 +313,8 @@ export async function GET(request: Request) {
       commitments.error ||
       decisions.error ||
       bodyMetrics.error ||
-      benchmarks.error;
+      benchmarks.error ||
+      desktopActivityBlocks.error;
     if (queryError) {
       return NextResponse.json(
         { error: queryError.message },
@@ -316,6 +328,18 @@ export async function GET(request: Request) {
     const normalizedEntries = (dailyEntries.data ?? [])
       .map(normalizeDailyEntry)
       .filter((entry) => entry.deleted_at == null);
+    const exportDesktopBlocks = (desktopActivityBlocks.data ?? []).map((block) => ({
+      ...block,
+      device_id: null,
+    }));
+    const exportTimezone = isValidTimeZone(profile.data?.timezone)
+      ? profile.data.timezone
+      : 'America/New_York';
+    const desktopDaysByDate = new Map(
+      rollupDesktopDays(desktopActivityBlocks.data ?? [], daily.data ?? [], exportTimezone).map(
+        (day) => [day.dayDate, day],
+      ),
+    );
 
     if (format === 'md-zip') {
       const liveEntries = normalizedEntries;
@@ -425,6 +449,7 @@ export async function GET(request: Request) {
           );
         }
       }
+      for (const dayDate of desktopDaysByDate.keys()) dateSet.add(dayDate);
 
       const headers = [
         'day_date',
@@ -450,6 +475,9 @@ export async function GET(request: Request) {
         'mood',
         'quick_notes_count',
         'journal_markdown',
+        'mac_deep_work_min',
+        'mac_late_night_min',
+        'mac_context_switches',
       ];
 
       const sortedDates = Array.from(dateSet).sort((a, b) => (a < b ? 1 : -1));
@@ -467,6 +495,7 @@ export async function GET(request: Request) {
         const habitsCompleted = habitsCompletedByDate.get(d) ?? 0;
         const habitCompletionPct =
           habitsLogged > 0 ? Math.round((habitsCompleted / habitsLogged) * 1000) / 10 : '';
+        const macDay = desktopDaysByDate.get(d);
         lines.push(
           [
             d,
@@ -492,6 +521,9 @@ export async function GET(request: Request) {
             e?.mood ?? '',
             e?.quick_notes.length ?? 0,
             e?.journal_markdown ?? '',
+            macDay ? macDay.deepWorkMin : '',
+            macDay ? macDay.lateNightScreenMin : '',
+            macDay ? macDay.contextSwitches : '',
           ]
             .map(csvEscape)
             .join(','),
@@ -538,6 +570,7 @@ export async function GET(request: Request) {
       decisions: decisions.data ?? [],
       bodyMetrics: bodyMetrics.data ?? [],
       benchmarks: benchmarks.data ?? [],
+      desktopActivityBlocks: exportDesktopBlocks,
     };
 
     outcome = 'success';

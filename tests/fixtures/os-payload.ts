@@ -284,6 +284,20 @@ export function makeOsPayload(overrides: Partial<OSPayload> = {}): OSPayload {
       weeklyTasksCompleted: 0,
       habitAdherence7d: null,
     },
+    desktopActivity: {
+      windowDays: 90,
+      truncated: false,
+      blocks: [],
+      days: [],
+    },
+    desktopStatus: {
+      connected: false,
+      lastSeenAt: null,
+      activeDeviceCount: 0,
+      trackingPaused: false,
+      presence: 'unpaired',
+      today: null,
+    },
     ...overrides,
   };
 }

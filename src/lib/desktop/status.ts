@@ -1,0 +1,404 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import {
+  computeHotHomeInsights,
+  parseActiveFocus,
+  resolveCurrentVitals,
+  shiftDayDate,
+} from '@/lib/analytics/insights';
+import { computeIllnessEarlyWarning } from '@/lib/analytics/physiology';
+import { rollupDesktopDays } from '@/lib/analytics/desktop-physiology';
+import { getRecoveryZone } from '@/lib/gym/catalog';
+import {
+  formatDateInTimeZone,
+  getHourInTimeZone,
+  getTimeOfDayFromHour,
+  isValidTimeZone,
+} from '@/lib/format';
+import type { Database } from '@/types/database';
+import type {
+  ActiveFocusSession,
+  DesktopActivityBlock,
+  DesktopDayRollup,
+  DesktopStatusApiPayload,
+  WhoopDailyMetric,
+  WhoopErrorCode,
+} from '@/types/os';
+
+const STALE_SYNC_MS = 30 * 60_000;
+const ERROR_BACKOFF_MS = 15 * 60_000;
+const ACTIVE_PRESENCE_MS = 5 * 60_000;
+
+function toNum(value: number | string | null | undefined): number | null {
+  if (value == null) return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+function zonedLocalToUtc(dayDate: string, hour: number, minute: number, timeZone: string): Date {
+  const probe = new Date(`${dayDate}T${pad2(hour)}:${pad2(minute)}:00.000Z`);
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: isValidTimeZone(timeZone) ? timeZone : 'UTC',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(probe);
+  const read = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find((part) => part.type === type)?.value ?? '0');
+  const asUtc = Date.UTC(
+    read('year'),
+    read('month') - 1,
+    read('day'),
+    read('hour') === 24 ? 0 : read('hour'),
+    read('minute'),
+    read('second'),
+  );
+  const offset = asUtc - probe.getTime();
+  return new Date(probe.getTime() - offset);
+}
+
+function elapsedFocusMs(session: ActiveFocusSession, nowMs: number): number {
+  if (session.pausedAt) return Math.max(0, session.accumulatedMs);
+  const started = Date.parse(session.startedAt);
+  const extra = Number.isFinite(started) ? Math.max(0, nowMs - started) : 0;
+  return Math.max(0, session.accumulatedMs + extra);
+}
+
+function formatElapsedClock(elapsedSec: number): string {
+  const total = Math.max(0, Math.floor(elapsedSec));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  if (hours <= 0) return `${pad2(minutes)}:${pad2(seconds)}`;
+  return `${hours}:${pad2(minutes)}:${pad2(seconds)}`;
+}
+
+function sleepNeedMin(metric: WhoopDailyMetric | null): number | null {
+  if (!metric) return null;
+  const parts = [
+    toNum(metric.sleep_need_baseline_min),
+    toNum(metric.sleep_debt_min),
+    toNum(metric.sleep_need_strain_min),
+  ];
+  if (parts.every((value) => value == null)) return null;
+  return parts.reduce<number>((sum, value) => sum + (value ?? 0), 0);
+}
+
+function whoopIsStale(conn: {
+  last_synced_at: string | null;
+  last_sync_attempt_at: string | null;
+  last_sync_error: string | null;
+  last_sync_error_code: string | null;
+  sync_locked_until: string | null;
+} | null): boolean {
+  if (!conn) return false;
+  const nowMs = Date.now();
+  const lastSyncedMs = conn.last_synced_at ? Date.parse(conn.last_synced_at) : 0;
+  const lastAttemptMs = conn.last_sync_attempt_at ? Date.parse(conn.last_sync_attempt_at) : 0;
+  const lockUntilMs = conn.sync_locked_until ? Date.parse(conn.sync_locked_until) : 0;
+  const locked = Number.isFinite(lockUntilMs) && lockUntilMs > nowMs;
+  const inErrorBackoff =
+    Boolean(conn.last_sync_error) &&
+    Number.isFinite(lastAttemptMs) &&
+    nowMs - lastAttemptMs < ERROR_BACKOFF_MS;
+  const needsReconnect = conn.last_sync_error_code === 'reconnect_required';
+  return (
+    !locked &&
+    !inErrorBackoff &&
+    !needsReconnect &&
+    (!lastSyncedMs || nowMs - lastSyncedMs > STALE_SYNC_MS)
+  );
+}
+
+export async function buildDesktopStatusPayload(
+  supabase: SupabaseClient<Database>,
+  userId: string,
+  activeDeviceId: string | null,
+): Promise<DesktopStatusApiPayload> {
+  const now = new Date();
+  const nowMs = now.getTime();
+
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select(
+      'display_name, timezone, water_bottle_ml, daily_water_goal_bottles, daily_water_goal_ml, active_focus',
+    )
+    .eq('id', userId)
+    .maybeSingle();
+
+  const timezone = isValidTimeZone(profile?.timezone) ? profile.timezone : 'America/New_York';
+  const todayDate = formatDateInTimeZone(now, timezone);
+  const historyCutoff = shiftDayDate(todayDate, -40);
+
+  const [
+    connRes,
+    metricsRes,
+    hydrationRes,
+    tasksRes,
+    habitsRes,
+    habitLogsRes,
+    devicesRes,
+    blocksRes,
+    todayMetricRes,
+  ] = await Promise.all([
+    supabase
+      .from('whoop_connections')
+      .select(
+        'last_synced_at, last_sync_attempt_at, last_sync_error, last_sync_error_code, sync_locked_until',
+      )
+      .eq('user_id', userId)
+      .maybeSingle(),
+    supabase
+      .from('whoop_daily_metrics')
+      .select('*')
+      .eq('user_id', userId)
+      .gte('day_date', historyCutoff)
+      .order('day_date', { ascending: false })
+      .limit(50),
+    supabase
+      .from('hydration_logs')
+      .select('amount_ml')
+      .eq('user_id', userId)
+      .eq('day_date', todayDate),
+    supabase
+      .from('tasks')
+      .select('id, title, status, is_priority, scheduled_date, completed_day_date, priority_slot')
+      .eq('user_id', userId)
+      .or(`status.eq.todo,completed_day_date.eq.${todayDate},scheduled_date.eq.${todayDate}`)
+      .limit(200),
+    supabase
+      .from('habits')
+      .select('id, name, cadence, archived, sort_order')
+      .eq('user_id', userId)
+      .eq('archived', false)
+      .order('sort_order', { ascending: true })
+      .limit(80),
+    supabase
+      .from('habit_logs')
+      .select('habit_id, completed, exempt_reason, day_date')
+      .eq('user_id', userId)
+      .eq('day_date', todayDate),
+    supabase
+      .from('desktop_devices')
+      .select('id, label, tracking_paused, last_seen_at, revoked_at, created_at')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+      .limit(20),
+    supabase
+      .from('desktop_activity_blocks')
+      .select('*')
+      .eq('user_id', userId)
+      .eq('day_date', todayDate)
+      .order('started_at', { ascending: true })
+      .limit(288),
+    supabase
+      .from('whoop_daily_metrics')
+      .select('day_date, recovery_score, sleep_end')
+      .eq('user_id', userId)
+      .eq('day_date', todayDate)
+      .maybeSingle(),
+  ]);
+
+  const queryError =
+    connRes.error ||
+    metricsRes.error ||
+    hydrationRes.error ||
+    tasksRes.error ||
+    habitsRes.error ||
+    habitLogsRes.error ||
+    devicesRes.error ||
+    blocksRes.error ||
+    todayMetricRes.error;
+  if (queryError) {
+    throw new Error(queryError.message);
+  }
+
+  const metrics = (metricsRes.data ?? []) as WhoopDailyMetric[];
+  const currentVitals = resolveCurrentVitals(metrics, todayDate);
+  const primary = currentVitals.primary;
+  const hotInsights = computeHotHomeInsights({ todayDate, allMetrics: metrics });
+  const illness = computeIllnessEarlyWarning(metrics, hotInsights.baselines, todayDate);
+
+  const bottleSizeMl = profile?.water_bottle_ml || 500;
+  const goalBottles = profile?.daily_water_goal_bottles || 7;
+  const goalMl = profile?.daily_water_goal_ml || bottleSizeMl * goalBottles;
+  const todayMl = (hydrationRes.data ?? []).reduce((sum, row) => sum + (row.amount_ml || 0), 0);
+  const todayBottles = bottleSizeMl > 0 ? Math.round((todayMl / bottleSizeMl) * 2) / 2 : 0;
+
+  const activeFocus = parseActiveFocus(profile?.active_focus ?? null);
+  const elapsedMs = activeFocus ? elapsedFocusMs(activeFocus, nowMs) : 0;
+  const elapsedSec = Math.floor(elapsedMs / 1000);
+
+  const tasks = tasksRes.data ?? [];
+  const openMits = tasks
+    .filter(
+      (task) =>
+        task.status === 'todo' && task.is_priority === true && task.scheduled_date === todayDate,
+    )
+    .sort((a, b) => (a.priority_slot ?? 99) - (b.priority_slot ?? 99));
+  const mitPlanned = tasks.filter(
+    (task) => task.is_priority === true && task.scheduled_date === todayDate,
+  ).length;
+  const mitCompleted = tasks.filter(
+    (task) =>
+      task.is_priority === true &&
+      task.status === 'done' &&
+      (task.scheduled_date === todayDate || task.completed_day_date === todayDate),
+  ).length;
+
+  const habitLogs = habitLogsRes.data ?? [];
+  const settledHabitIds = new Set(
+    habitLogs
+      .filter((log) => log.completed === true || Boolean(log.exempt_reason))
+      .map((log) => log.habit_id),
+  );
+  const completedHabitIds = new Set(
+    habitLogs.filter((log) => log.completed === true).map((log) => log.habit_id),
+  );
+  const dailyHabits = (habitsRes.data ?? []).filter((habit) => habit.cadence === 'daily');
+  const habitItems = dailyHabits.map((habit) => ({
+    id: habit.id,
+    name: habit.name,
+    completed: completedHabitIds.has(habit.id),
+  }));
+  const remainingHabits = dailyHabits.filter((habit) => !settledHabitIds.has(habit.id)).length;
+
+  const devices = devicesRes.data ?? [];
+  const activeDevices = devices.filter((device) => device.revoked_at == null);
+  const selectedDevice =
+    (activeDeviceId
+      ? activeDevices.find((device) => device.id === activeDeviceId)
+      : null) ??
+    [...activeDevices].sort((a, b) => {
+      const aSeen = a.last_seen_at ? Date.parse(a.last_seen_at) : 0;
+      const bSeen = b.last_seen_at ? Date.parse(b.last_seen_at) : 0;
+      return bSeen - aSeen;
+    })[0] ??
+    null;
+
+  const lastSeenAt = selectedDevice?.last_seen_at ?? null;
+  const lastSeenMs = lastSeenAt ? Date.parse(lastSeenAt) : 0;
+  const presence: DesktopStatusApiPayload['desktop']['presence'] =
+    activeDevices.length === 0
+      ? 'unpaired'
+      : Number.isFinite(lastSeenMs) && nowMs - lastSeenMs <= ACTIVE_PRESENCE_MS
+        ? 'active'
+        : 'idle';
+
+  const blocks = (blocksRes.data ?? []) as DesktopActivityBlock[];
+  const rollups = rollupDesktopDays(blocks, metrics, timezone);
+  const todayMac: DesktopDayRollup | null =
+    rollups.find((day) => day.dayDate === todayDate) ?? null;
+
+  const localHour = getHourInTimeZone(now, timezone);
+  const isLateNight = localHour >= 22 || localHour < 5;
+  const needMin = sleepNeedMin(primary);
+  const lastSleepStart =
+    metrics.find((metric) => Boolean(metric.sleep_start))?.sleep_start ?? primary?.sleep_start ?? null;
+  let suggestedWindDownAt: string | null = null;
+  if (lastSleepStart && Number.isFinite(Date.parse(lastSleepStart))) {
+    suggestedWindDownAt = new Date(Date.parse(lastSleepStart) - 90 * 60_000).toISOString();
+  } else if (needMin != null) {
+    suggestedWindDownAt = zonedLocalToUtc(todayDate, 21, 30, timezone).toISOString();
+  }
+
+  const lateNightScreenMin = todayMac?.lateNightScreenMin ?? 0;
+  const guard: DesktopStatusApiPayload['circadian']['guard'] =
+    isLateNight && lateNightScreenMin >= 15 ? 'watch' : isLateNight ? 'clear' : 'unknown';
+
+  const todayMetric = todayMetricRes.data;
+  const wakeReady =
+    toNum(todayMetric?.recovery_score) != null || Boolean(todayMetric?.sleep_end);
+  const conn = connRes.data;
+  const morningCutoff = zonedLocalToUtc(todayDate, 4, 0, timezone).getTime();
+  const lastSyncedMs = conn?.last_synced_at ? Date.parse(conn.last_synced_at) : NaN;
+  const firstMorningSyncNeeded =
+    Boolean(conn) && (!conn?.last_synced_at || !Number.isFinite(lastSyncedMs) || lastSyncedMs < morningCutoff);
+
+  const recoveryScore = toNum(primary?.recovery_score);
+
+  return {
+    ok: true,
+    serverTime: now.toISOString(),
+    todayDate,
+    timezone,
+    displayName: profile?.display_name?.trim() || 'Alex',
+    desktop: {
+      connected: activeDevices.length > 0,
+      deviceId: selectedDevice?.id ?? activeDeviceId,
+      label: selectedDevice?.label ?? null,
+      lastSeenAt,
+      activeDeviceCount: activeDevices.length,
+      trackingPaused: selectedDevice?.tracking_paused ?? false,
+      presence,
+    },
+    whoop: {
+      connected: Boolean(conn),
+      isStale: whoopIsStale(conn),
+      lastSyncedAt: conn?.last_synced_at ?? null,
+      lastSyncErrorCode: (conn?.last_sync_error_code as WhoopErrorCode | null) ?? null,
+    },
+    vitals: {
+      dayDate: primary?.day_date ?? null,
+      recoveryScore,
+      recoveryZone: getRecoveryZone(recoveryScore),
+      hrvMs: toNum(primary?.hrv_rmssd_milli),
+      rhrBpm: toNum(primary?.resting_heart_rate),
+      sleepMin: toNum(primary?.sleep_duration_min),
+      sleepNeedMin: needMin,
+      sleepDebtMin: toNum(primary?.sleep_debt_min),
+      deepMin: toNum(primary?.deep_min),
+      sleepStart: primary?.sleep_start ?? null,
+      sleepEnd: primary?.sleep_end ?? null,
+      strain: toNum(primary?.strain),
+      illnessActive: illness.active,
+      isHistorical: currentVitals.isHistorical,
+    },
+    hydration: {
+      todayMl,
+      goalMl,
+      bottleSizeMl,
+      todayBottles,
+      goalBottles,
+    },
+    focus: {
+      active: activeFocus,
+      elapsedSec,
+      displayClock: activeFocus ? formatElapsedClock(elapsedSec) : null,
+    },
+    tasks: {
+      openMitCount: openMits.length,
+      openMitTitles: openMits.map((task) => task.title),
+      mitPlanned,
+      mitCompleted,
+    },
+    habits: {
+      remaining: remainingHabits,
+      items: habitItems,
+    },
+    todayMac,
+    circadian: {
+      localHour,
+      isLateNight,
+      sleepNeedMin: needMin,
+      suggestedWindDownAt,
+      lateNightScreenMin,
+      guard,
+    },
+    wakeBriefing: {
+      ready: wakeReady,
+      firstMorningSyncNeeded,
+    },
+  };
+}
+
+export function focusTimeOfDay(iso: string, timezone: string) {
+  return getTimeOfDayFromHour(getHourInTimeZone(iso, timezone));
+}

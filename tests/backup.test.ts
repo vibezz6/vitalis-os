@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BackupPayloadSchema,
   csvEscape,
+  stripBackupSecrets,
   summarizeBackupCounts,
   totalBackupRows,
 } from '@/lib/os/backup';
@@ -74,6 +75,53 @@ describe('BackupPayloadSchema', () => {
     expect(JSON.stringify(parsed.data)).not.toContain('live-refresh');
     expect(JSON.stringify(parsed.data)).not.toContain('nested-access');
   });
+
+  it('accepts an optional desktopActivityBlocks array', () => {
+    const parsed = BackupPayloadSchema.safeParse({
+      ...validBackup,
+      desktopActivityBlocks: [
+        {
+          id: '22222222-2222-4222-8222-222222222222',
+          day_date: '2026-12-30',
+          started_at: '2026-12-30T15:00:00.000Z',
+          ended_at: '2026-12-30T15:05:00.000Z',
+          duration_sec: 300,
+          category: 'deep_work',
+          app_name: 'Cursor',
+          device_id: null,
+        },
+      ],
+    });
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+    expect(parsed.data.desktopActivityBlocks).toHaveLength(1);
+  });
+});
+
+describe('stripBackupSecrets', () => {
+  it('strips desktop pairing secrets and token material', () => {
+    const cleaned = stripBackupSecrets({
+      app: 'MalexOS',
+      token_hash: 'hashed-desktop-token',
+      desktop_tokens: [{ token_hash: 'nested-hash', plaintext: 'pair-code' }],
+      plaintext: 'raw-desktop-token',
+      refresh_token: 'live-refresh',
+      nested: {
+        token_hash: 'inner-hash',
+        keep: true,
+      },
+    }) as Record<string, unknown>;
+
+    expect(cleaned).not.toHaveProperty('token_hash');
+    expect(cleaned).not.toHaveProperty('desktop_tokens');
+    expect(cleaned).not.toHaveProperty('plaintext');
+    expect(cleaned).not.toHaveProperty('refresh_token');
+    expect(cleaned.nested).toEqual({ keep: true });
+    expect(JSON.stringify(cleaned)).not.toContain('hashed-desktop-token');
+    expect(JSON.stringify(cleaned)).not.toContain('pair-code');
+    expect(JSON.stringify(cleaned)).not.toContain('raw-desktop-token');
+    expect(JSON.stringify(cleaned)).not.toContain('live-refresh');
+  });
 });
 
 describe('summarizeBackupCounts', () => {
@@ -99,6 +147,7 @@ describe('summarizeBackupCounts', () => {
     expect(counts.scratchpad).toBe(1);
     expect(counts.vaultItems).toBe(1);
     expect(counts.whoopWorkouts).toBe(0);
+    expect(counts.desktopActivityBlocks).toBe(0);
     expect(totalBackupRows(counts)).toBe(11);
   });
 });

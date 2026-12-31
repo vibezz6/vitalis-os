@@ -742,6 +742,28 @@ function EveningShutdownStrip({ data }: { data: OSPayload }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const eveningDone = Boolean(todayEntry?.ritual_evening_done_at);
+  const macToday = data.desktopStatus?.today;
+  const macDeepWorkMin = macToday != null ? Number(macToday.deepWorkMin) : 0;
+  const macTopApps = (macToday?.topApps ?? [])
+    .map((app) => app.appName?.trim())
+    .filter((name): name is string => Boolean(name))
+    .slice(0, 2);
+  const macTopAppsText = macTopApps.length > 0 ? ` · ${macTopApps.join(', ')}` : '';
+  const macReflection =
+    macToday != null && Number.isFinite(macDeepWorkMin) && macDeepWorkMin > 0
+      ? `Mac saw ${formatMinutes(Math.round(macDeepWorkMin))} Deep Work${macTopAppsText}`
+      : null;
+
+  function insertMacReflection() {
+    if (!macReflection) return;
+    setOpen(true);
+    setWins((current) => {
+      const trimmed = current.trim();
+      if (!trimmed) return macReflection.slice(0, 1000);
+      if (trimmed.includes(macReflection)) return current;
+      return `${trimmed} ${macReflection}`.slice(0, 1000);
+    });
+  }
 
   async function saveEvening() {
     setBusy(true);
@@ -794,6 +816,15 @@ function EveningShutdownStrip({ data }: { data: OSPayload }) {
           </dd>
         </div>
       </dl>
+      {macReflection ? (
+        <button
+          type="button"
+          onClick={insertMacReflection}
+          className={`mt-3 inline-flex min-h-11 max-w-full items-center rounded-lg border border-outline-subtle bg-surface px-3 py-1.5 text-left font-body text-[12px] leading-4 text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
+        >
+          {macReflection} · Insert into reflection
+        </button>
+      ) : null}
       <button
         type="button"
         className={`mt-3 inline-flex min-h-11 items-center font-body text-[14px] text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
@@ -1001,6 +1032,11 @@ function TodayWorkbench({
                 className={`inline-block h-2 w-2 rounded-full ${getRecoveryBgClass(recovery)}`}
               />
               <span className={getRecoveryColorClass(recovery)}>{Math.round(recovery)}% recovery</span>
+            </span>
+          ) : null}
+          {data.desktopStatus?.presence === 'active' ? (
+            <span className="inline-flex items-center rounded-full border border-outline/40 px-3 py-1 font-body text-[12px] text-on-surface-variant">
+              Mac active
             </span>
           ) : null}
         </div>

@@ -1,9 +1,29 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
+import { isDesktopBearerAuthHeader } from '@/lib/supabase/desktop-auth';
 
 const PUBLIC_PATHS = ['/login', '/privacy', '/auth/callback', '/api/whoop/webhook', '/api/auth/setup'];
 const METADATA_PATHS = new Set(['/manifest.webmanifest', '/icon', '/apple-icon', '/robots.txt', '/sitemap.xml']);
 const SCHEDULE_CE_TYPE = 'com.vercel.schedule.v1beta';
+export const DESKTOP_BEARER_PATHS = [
+  '/api/desktop/status',
+  '/api/desktop/telemetry',
+  '/api/desktop/quick-action',
+  '/api/desktop/sync-whoop',
+  '/api/desktop/day-markdown',
+] as const;
+
+export function isDesktopAuthBypass(
+  pathname: string,
+  method: string,
+  authorization: string | null,
+): boolean {
+  if (pathname === '/api/desktop/refresh' && method === 'POST') return true;
+  return (
+    (DESKTOP_BEARER_PATHS as readonly string[]).includes(pathname) &&
+    isDesktopBearerAuthHeader(authorization)
+  );
+}
 
 function isPublicPath(pathname: string): boolean {
   return PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`));
@@ -91,8 +111,13 @@ export async function proxy(request: NextRequest) {
   }
 
   const scheduleReconcile = isScheduleReconcile(request, pathname);
+  const desktopBypass = isDesktopAuthBypass(
+    pathname,
+    request.method,
+    request.headers.get('authorization'),
+  );
 
-  if (!user && !isPublicPath(pathname) && !scheduleReconcile) {
+  if (!user && !isPublicPath(pathname) && !scheduleReconcile && !desktopBypass) {
     if (pathname.startsWith('/api/')) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }

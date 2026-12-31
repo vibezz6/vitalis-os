@@ -13,6 +13,7 @@ import {
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { ConsistencyHeatmap } from '@/components/charts/ConsistencyHeatmap';
+import { MacFocusPhysiologyCard } from '@/components/charts/MacFocusPhysiologyCard';
 import { useOS } from '@/components/OSProvider';
 import {
   computeHorizonExecution,
@@ -817,6 +818,14 @@ function ChartsContent({
       />
 
       <WeeklySnapshotCard data={data} insights={insights} />
+
+      <MacFocusPhysiologyCard
+        todayDate={todayDate}
+        timezone={data.timezone}
+        range={range}
+        blocks={data.desktopActivity?.blocks ?? []}
+        metrics={data.allHistoryMetrics}
+      />
 
       <BodyMetricsPanel data={data} />
 

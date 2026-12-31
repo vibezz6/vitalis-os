@@ -310,6 +310,103 @@ export type Database = {
           },
         ]
       }
+      desktop_activity_blocks: {
+        Row: {
+          app_name: string
+          category: string
+          context_switches: number
+          created_at: string
+          day_date: string
+          device_id: string | null
+          domain: string | null
+          duration_sec: number
+          ended_at: string
+          id: string
+          is_late_night: boolean
+          started_at: string
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          app_name: string
+          category: string
+          context_switches?: number
+          created_at?: string
+          day_date: string
+          device_id?: string | null
+          domain?: string | null
+          duration_sec: number
+          ended_at: string
+          id?: string
+          is_late_night?: boolean
+          started_at: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          app_name?: string
+          category?: string
+          context_switches?: number
+          created_at?: string
+          day_date?: string
+          device_id?: string | null
+          domain?: string | null
+          duration_sec?: number
+          ended_at?: string
+          id?: string
+          is_late_night?: boolean
+          started_at?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "desktop_activity_blocks_device_id_fkey"
+            columns: ["device_id"]
+            isOneToOne: false
+            referencedRelation: "desktop_devices"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      desktop_devices: {
+        Row: {
+          app_version: string | null
+          created_at: string
+          id: string
+          label: string
+          last_seen_at: string | null
+          revoked_at: string | null
+          tracking_paused: boolean
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          app_version?: string | null
+          created_at?: string
+          id?: string
+          label?: string
+          last_seen_at?: string | null
+          revoked_at?: string | null
+          tracking_paused?: boolean
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          app_version?: string | null
+          created_at?: string
+          id?: string
+          label?: string
+          last_seen_at?: string | null
+          revoked_at?: string | null
+          tracking_paused?: boolean
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       experiment_days: {
         Row: {
           adhered: boolean
@@ -2093,6 +2190,10 @@ export type Database = {
           isOneToOne: true
           isSetofReturn: false
         }
+      }
+      upsert_desktop_activity_blocks: {
+        Args: { p_blocks: Json; p_device_id?: string }
+        Returns: number
       }
       upsert_weekly_review: {
         Args: {

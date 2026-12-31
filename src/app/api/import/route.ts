@@ -17,6 +17,17 @@ export const maxDuration = 300;
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' } as const;
 const UPSERT_CHUNK = 250;
+const DESKTOP_UPSERT_CHUNK = 200;
+const DESKTOP_CATEGORIES = new Set([
+  'deep_work',
+  'shallow',
+  'comms',
+  'call',
+  'distraction',
+  'idle',
+  'private',
+]);
+const DESKTOP_DOMAIN_RE = /^[^/:?#\s]{1,253}$/;
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -66,7 +77,8 @@ type RestorableTable =
   | 'habit_logs'
   | 'hydration_logs'
   | 'workout_sets'
-  | 'experiment_days';
+  | 'experiment_days'
+  | 'desktop_activity_blocks';
 
 type RestoreStats = {
   restored: Record<string, number>;
@@ -465,6 +477,22 @@ const TABLE_COLUMNS: Record<RestorableTable, readonly string[]> = {
     'created_at',
     'updated_at',
   ],
+  desktop_activity_blocks: [
+    'id',
+    'user_id',
+    'device_id',
+    'day_date',
+    'started_at',
+    'ended_at',
+    'duration_sec',
+    'category',
+    'app_name',
+    'domain',
+    'context_switches',
+    'is_late_night',
+    'created_at',
+    'updated_at',
+  ],
 };
 
 function jsonResponse(body: unknown, status: number) {
@@ -509,7 +537,14 @@ function emptyStats(): RestoreStats {
 function pickColumns(row: BackupRow, columns: readonly string[]): Record<string, unknown> {
   const picked: Record<string, unknown> = {};
   for (const column of columns) {
-    if (column === 'access_token' || column === 'refresh_token' || column === 'whoop_connections') {
+    if (
+      column === 'access_token' ||
+      column === 'refresh_token' ||
+      column === 'whoop_connections' ||
+      column === 'token_hash' ||
+      column === 'desktop_tokens' ||
+      column === 'plaintext'
+    ) {
       continue;
     }
     if (column in row && row[column] !== undefined) {
@@ -1036,7 +1071,143 @@ async function restoreBackup(
     stats,
   );
 
+  await restoreDesktopActivityBlocks(supabase, payload.desktopActivityBlocks, userId, stats);
+
   return stats;
+}
+
+function isValidDesktopDomain(value: unknown): boolean {
+  if (value == null || value === '') return true;
+  if (typeof value !== 'string') return false;
+  const domain = value.trim().toLowerCase();
+  return domain.length >= 1 && domain.length <= 253 && DESKTOP_DOMAIN_RE.test(domain);
+}
+
+function prepareDesktopActivityBlocks(
+  rows: BackupRow[] | undefined,
+  userId: string,
+  stats: RestoreStats,
+): Record<string, unknown>[] {
+  const prepared: Record<string, unknown>[] = [];
+  for (const row of rows ?? []) {
+    const picked = pickColumns(row, TABLE_COLUMNS.desktop_activity_blocks);
+    picked.user_id = userId;
+    picked.device_id = null;
+
+    if (picked.id != null && !isUuid(picked.id)) {
+      bump(stats.skipped, 'desktop_activity_blocks');
+      stats.warnings.push('desktop_activity_blocks skipped a row with an invalid id');
+      continue;
+    }
+
+    const category = typeof picked.category === 'string' ? picked.category : '';
+    const durationSec = Number(picked.duration_sec);
+    const appName = typeof picked.app_name === 'string' ? picked.app_name.trim() : '';
+    const startedAt = typeof picked.started_at === 'string' ? picked.started_at : '';
+    const endedAt = typeof picked.ended_at === 'string' ? picked.ended_at : '';
+    const startedMs = Date.parse(startedAt);
+    const endedMs = Date.parse(endedAt);
+    const switches =
+      picked.context_switches == null || picked.context_switches === ''
+        ? 0
+        : Number(picked.context_switches);
+    const domainRaw =
+      picked.domain == null || picked.domain === ''
+        ? null
+        : typeof picked.domain === 'string'
+          ? picked.domain.trim().toLowerCase()
+          : picked.domain;
+
+    const valid =
+      isDayDate(picked.day_date) &&
+      DESKTOP_CATEGORIES.has(category) &&
+      Number.isInteger(durationSec) &&
+      durationSec >= 1 &&
+      durationSec <= 300 &&
+      appName.length >= 1 &&
+      appName.length <= 64 &&
+      Number.isFinite(startedMs) &&
+      Number.isFinite(endedMs) &&
+      endedMs > startedMs &&
+      Number.isInteger(switches) &&
+      switches >= 0 &&
+      switches <= 500 &&
+      isValidDesktopDomain(domainRaw);
+
+    if (!valid) {
+      bump(stats.skipped, 'desktop_activity_blocks');
+      stats.warnings.push(
+        'desktop_activity_blocks skipped a row with an invalid category, duration, domain, or timestamps',
+      );
+      continue;
+    }
+
+    picked.category = category;
+    picked.duration_sec = durationSec;
+    picked.app_name = appName;
+    picked.domain = domainRaw;
+    picked.context_switches = switches;
+    picked.is_late_night = picked.is_late_night === true;
+    prepared.push(picked);
+  }
+  return prepared;
+}
+
+async function restoreDesktopActivityBlocks(
+  supabase: OwnerClient,
+  rows: BackupRow[] | undefined,
+  userId: string,
+  stats: RestoreStats,
+): Promise<void> {
+  const prepared = prepareDesktopActivityBlocks(rows, userId, stats);
+  if (prepared.length === 0) return;
+
+  for (let index = 0; index < prepared.length; index += DESKTOP_UPSERT_CHUNK) {
+    const chunk = prepared.slice(index, index + DESKTOP_UPSERT_CHUNK);
+    const batchError = await upsertChunk(
+      supabase,
+      'desktop_activity_blocks',
+      chunk,
+      'user_id,started_at',
+    );
+    if (!batchError) {
+      bump(stats.restored, 'desktop_activity_blocks', chunk.length);
+      continue;
+    }
+
+    stats.warnings.push(`desktop_activity_blocks batch upsert failed: ${batchError.message}`);
+    for (const row of chunk) {
+      const singleError = await upsertChunk(
+        supabase,
+        'desktop_activity_blocks',
+        [row],
+        'user_id,started_at',
+      );
+      if (!singleError) {
+        bump(stats.restored, 'desktop_activity_blocks');
+        continue;
+      }
+
+      if (typeof row.id === 'string') {
+        const withoutId = { ...row };
+        delete withoutId.id;
+        const retryError = await upsertChunk(
+          supabase,
+          'desktop_activity_blocks',
+          [withoutId],
+          'user_id,started_at',
+        );
+        if (!retryError) {
+          bump(stats.restored, 'desktop_activity_blocks');
+          stats.warnings.push('desktop_activity_blocks restored a row without its original id');
+          continue;
+        }
+      }
+
+      bump(stats.skipped, 'desktop_activity_blocks');
+      stats.warnings.push(`desktop_activity_blocks skipped a row: ${singleError.message}`);
+    }
+  }
 }
 
 export async function POST(request: Request) {

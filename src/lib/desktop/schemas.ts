@@ -1,0 +1,286 @@
+import { z } from 'zod';
+import { formatDateInTimeZone, getHourInTimeZone } from '@/lib/format';
+import type { DesktopActivityCategory } from '@/types/os';
+
+export const PRIVACY_FORBIDDEN_KEYS = [
+  'screenshot',
+  'image',
+  'ocr',
+  'ocr_text',
+  'window_title',
+  'windowTitle',
+  'url',
+  'href',
+  'password',
+  'clipboard',
+  'path',
+  'file_path',
+] as const;
+
+const PRIVACY_FORBIDDEN_KEY_SET = new Set<string>(PRIVACY_FORBIDDEN_KEYS);
+
+const DateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const UuidString = z.string().uuid();
+const IsoTimestamp = z.string().refine((value) => Number.isFinite(Date.parse(value)), {
+  message: 'Invalid timestamp',
+});
+
+const DESKTOP_CATEGORIES = [
+  'deep_work',
+  'shallow',
+  'comms',
+  'call',
+  'distraction',
+  'idle',
+  'private',
+] as const;
+
+const HOSTNAME_RE =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+export type NormalizedDesktopBlock = {
+  day_date: string;
+  started_at: string;
+  ended_at: string;
+  duration_sec: number;
+  category: DesktopActivityCategory;
+  app_name: string;
+  domain: string | null;
+  context_switches: number;
+  is_late_night: boolean;
+};
+
+export class DesktopTelemetryError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DesktopTelemetryError';
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function hasForbiddenPrivacyKey(obj: unknown): string | null {
+  if (Array.isArray(obj)) {
+    for (const item of obj) {
+      const hit = hasForbiddenPrivacyKey(item);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  if (!isPlainObject(obj)) return null;
+
+  for (const [key, value] of Object.entries(obj)) {
+    if (PRIVACY_FORBIDDEN_KEY_SET.has(key)) return key;
+    const nested = hasForbiddenPrivacyKey(value);
+    if (nested) return nested;
+  }
+
+  return null;
+}
+
+export function sanitizeAppName(raw: string): string | null {
+  const cleaned = raw.replace(/[/\\]/g, '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return null;
+  return cleaned.slice(0, 64);
+}
+
+export function sanitizeDomain(raw: string | null | undefined): string | null {
+  if (raw == null) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+
+  let host = trimmed;
+  try {
+    if (trimmed.includes('://')) {
+      host = new URL(trimmed).hostname;
+    } else {
+      host = trimmed.split('/')[0]?.split('?')[0]?.split('#')[0] ?? '';
+      if (host.includes(':') && !host.startsWith('[')) {
+        host = host.split(':')[0] ?? '';
+      }
+    }
+  } catch {
+    return null;
+  }
+
+  host = host.toLowerCase().replace(/\.$/, '');
+  if (host.startsWith('www.')) host = host.slice(4);
+  if (!host || host.length > 253 || !HOSTNAME_RE.test(host)) return null;
+  return host;
+}
+
+const DesktopTelemetryBlockSchema = z
+  .object({
+    started_at: IsoTimestamp,
+    ended_at: IsoTimestamp,
+    category: z.enum(DESKTOP_CATEGORIES),
+    app_name: z.string().min(1).max(128),
+    domain: z.string().max(253).nullable().optional(),
+    context_switches: z.number().int().min(0).max(500).optional().default(0),
+    duration_sec: z.number().int().optional(),
+    day_date: DateString.optional(),
+    is_late_night: z.boolean().optional(),
+  })
+  .strict();
+
+export const DesktopTelemetrySchema = z
+  .object({
+    blocks: z.array(DesktopTelemetryBlockSchema).min(1).max(288),
+    deviceId: UuidString.optional(),
+    sentAt: IsoTimestamp.optional(),
+  })
+  .strict();
+
+export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('hydrate_bottle') }).strict(),
+  z.object({ action: z.literal('hydrate_half') }).strict(),
+  z.object({ action: z.literal('hydrate_undo') }).strict(),
+  z
+    .object({
+      action: z.literal('focus_start'),
+      subject: z.string().trim().min(1).max(80),
+      kind: z.enum(['study', 'deep_work', 'reading', 'building']).optional().default('deep_work'),
+      mode: z.enum(['stopwatch', 'pomodoro', 'countdown']).optional().default('stopwatch'),
+      plannedMin: z.number().int().min(1).max(720).nullable().optional(),
+      taskId: UuidString.nullable().optional(),
+      goalId: UuidString.nullable().optional(),
+    })
+    .strict(),
+  z.object({ action: z.literal('focus_pause') }).strict(),
+  z.object({ action: z.literal('focus_resume') }).strict(),
+  z
+    .object({
+      action: z.literal('focus_stop'),
+      notes: z.string().trim().max(1000).nullable().optional(),
+      focusRating: z.number().int().min(1).max(5).nullable().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('capture_note'),
+      text: z.string().trim().min(1).max(600),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('capture_task'),
+      title: z.string().trim().min(1).max(200),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('vault_ocr'),
+      title: z.string().trim().min(1).max(200),
+      notes: z.string().max(4000).nullable().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('journal_ocr'),
+      text: z.string().trim().min(1).max(600),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('toggle_habit'),
+      habitId: UuidString,
+      completed: z.boolean().optional(),
+    })
+    .strict(),
+  z.object({ action: z.literal('whoop_sync') }).strict(),
+  z
+    .object({
+      action: z.literal('pause_tracking'),
+      paused: z.boolean(),
+      deviceId: UuidString.optional(),
+    })
+    .strict(),
+]);
+
+export const DesktopPairSchema = z
+  .object({
+    label: z.string().trim().min(1).max(40).optional().default('Mac'),
+    deviceId: UuidString.optional(),
+    appVersion: z.string().trim().min(1).max(32).optional(),
+  })
+  .strict();
+
+export const DesktopRefreshSchema = z
+  .object({
+    refreshToken: z.string().min(10).max(4096),
+    deviceId: UuidString,
+  })
+  .strict();
+
+export const DesktopDevicePatchSchema = z
+  .object({
+    id: UuidString,
+    tracking_paused: z.boolean().optional(),
+    label: z.string().trim().min(1).max(40).optional(),
+  })
+  .strict()
+  .refine((value) => value.tracking_paused !== undefined || value.label !== undefined, {
+    message: 'Provide tracking_paused or label',
+  });
+
+function clampDurationSec(startedAt: string, endedAt: string): number {
+  const elapsedMs = Date.parse(endedAt) - Date.parse(startedAt);
+  const rawSec = Math.round(elapsedMs / 1000);
+  return Math.min(300, Math.max(1, rawSec));
+}
+
+export function normalizeTelemetryBlocks(
+  blocks: unknown,
+  timezone: string,
+  now: Date = new Date(),
+): NormalizedDesktopBlock[] {
+  const parsed = z.array(DesktopTelemetryBlockSchema).min(1).max(288).safeParse(blocks);
+  if (!parsed.success) {
+    throw new DesktopTelemetryError('Invalid telemetry blocks');
+  }
+
+  const nowMs = now.getTime();
+  const futureLimit = nowMs + 36 * 60 * 60 * 1000;
+  const pastLimit = nowMs - 90 * 24 * 60 * 60 * 1000;
+  const byStartedAt = new Map<string, NormalizedDesktopBlock>();
+
+  for (const block of parsed.data) {
+    const startedMs = Date.parse(block.started_at);
+    const endedMs = Date.parse(block.ended_at);
+    if (!Number.isFinite(startedMs) || !Number.isFinite(endedMs) || endedMs <= startedMs) {
+      throw new DesktopTelemetryError('Invalid block timestamps');
+    }
+    if (startedMs > futureLimit || endedMs > futureLimit) {
+      throw new DesktopTelemetryError('Telemetry timestamp is too far in the future');
+    }
+    if (startedMs < pastLimit || endedMs < pastLimit) {
+      throw new DesktopTelemetryError('Telemetry timestamp is too far in the past');
+    }
+
+    const sanitizedApp = sanitizeAppName(block.app_name);
+    if (!sanitizedApp) {
+      throw new DesktopTelemetryError('Invalid app name');
+    }
+
+    const isPrivate = block.category === 'private';
+    const localHour = getHourInTimeZone(block.started_at, timezone);
+    const normalized: NormalizedDesktopBlock = {
+      day_date: formatDateInTimeZone(block.started_at, timezone),
+      started_at: new Date(startedMs).toISOString(),
+      ended_at: new Date(endedMs).toISOString(),
+      duration_sec: clampDurationSec(block.started_at, block.ended_at),
+      category: block.category,
+      app_name: isPrivate ? 'Private' : sanitizedApp,
+      domain: isPrivate ? null : sanitizeDomain(block.domain),
+      context_switches: block.context_switches ?? 0,
+      is_late_night: localHour >= 22 || localHour < 5,
+    };
+
+    byStartedAt.set(normalized.started_at, normalized);
+  }
+
+  return Array.from(byStartedAt.values());
+}

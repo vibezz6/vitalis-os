@@ -16,8 +16,12 @@ import {
   shiftDayDate,
 } from '@/lib/analytics/insights';
 import { formatDateInTimeZone, isValidTimeZone } from '@/lib/format';
-import { fetchAllPages } from '@/lib/os/backup';
+import { rollupDesktopDays } from '@/lib/analytics/desktop-physiology';
+import { BACKUP_PAGE_SIZE, fetchAllPages } from '@/lib/os/backup';
 import type {
+  DesktopActivityBlock,
+  DesktopDevice,
+  DesktopStatusSummary,
   HabitLog,
   HydrationLog,
   OSPayload,
@@ -30,6 +34,114 @@ import type {
 
 const STALE_SYNC_MS = 30 * 60_000;
 const ERROR_BACKOFF_MS = 15 * 60_000;
+const DESKTOP_BLOCK_MAX_PAGES = 20;
+const DESKTOP_PRESENCE_ACTIVE_MS = 10 * 60_000;
+
+type DesktopDeviceStatusRow = Pick<
+  DesktopDevice,
+  'id' | 'label' | 'tracking_paused' | 'last_seen_at' | 'revoked_at'
+>;
+
+function isPageCeilingError(error: { message: string } | null): boolean {
+  return Boolean(error?.message.includes('safety ceiling'));
+}
+
+async function fetchNewestDesktopBlocks(
+  supabase: SupabaseClient<Database>,
+  userId: string,
+  windowStart: string,
+): Promise<{ data: DesktopActivityBlock[] | null; error: { message: string } | null }> {
+  const rows: DesktopActivityBlock[] = [];
+  for (let page = 0; page < DESKTOP_BLOCK_MAX_PAGES; page += 1) {
+    const from = page * BACKUP_PAGE_SIZE;
+    const to = from + BACKUP_PAGE_SIZE - 1;
+    const { data, error } = await supabase
+      .from('desktop_activity_blocks')
+      .select('*')
+      .eq('user_id', userId)
+      .gte('day_date', windowStart)
+      .order('started_at', { ascending: false })
+      .order('id', { ascending: false })
+      .range(from, to);
+    if (error) return { data: null, error };
+    const chunk = data ?? [];
+    rows.push(...chunk);
+    if (chunk.length < BACKUP_PAGE_SIZE) {
+      return { data: rows, error: null };
+    }
+  }
+  return { data: rows, error: null };
+}
+
+async function loadDesktopActivityBlocks(
+  supabase: SupabaseClient<Database>,
+  userId: string,
+  todayDate: string,
+): Promise<{ blocks: DesktopActivityBlock[]; truncated: boolean; error: { message: string } | null }> {
+  const windowStart = shiftDayDate(todayDate, -89);
+  const first = await fetchAllPages<DesktopActivityBlock>(
+    () =>
+      supabase
+        .from('desktop_activity_blocks')
+        .select('*')
+        .eq('user_id', userId)
+        .gte('day_date', windowStart)
+        .order('day_date', { ascending: true })
+        .order('started_at', { ascending: true })
+        .order('id', { ascending: true }),
+    { maxPages: DESKTOP_BLOCK_MAX_PAGES },
+  );
+  if (!first.error) {
+    return { blocks: first.data ?? [], truncated: false, error: null };
+  }
+  if (!isPageCeilingError(first.error)) {
+    return { blocks: [], truncated: false, error: first.error };
+  }
+
+  const newest = await fetchNewestDesktopBlocks(supabase, userId, windowStart);
+  if (newest.error) {
+    return { blocks: [], truncated: true, error: newest.error };
+  }
+  return { blocks: newest.data ?? [], truncated: true, error: null };
+}
+
+function newestLastSeenAt(devices: DesktopDeviceStatusRow[]): string | null {
+  let newest: string | null = null;
+  let newestMs = Number.NEGATIVE_INFINITY;
+  for (const device of devices) {
+    if (!device.last_seen_at) continue;
+    const ms = Date.parse(device.last_seen_at);
+    if (!Number.isFinite(ms) || ms < newestMs) continue;
+    newestMs = ms;
+    newest = device.last_seen_at;
+  }
+  return newest;
+}
+
+function buildDesktopStatus(
+  devices: DesktopDeviceStatusRow[],
+  today: DesktopStatusSummary['today'],
+  nowMs: number,
+): DesktopStatusSummary {
+  const activeDevices = devices.filter((device) => !device.revoked_at);
+  const connected = activeDevices.length > 0;
+  const lastSeenAt = newestLastSeenAt(activeDevices);
+  const lastSeenMs = lastSeenAt ? Date.parse(lastSeenAt) : Number.NaN;
+  const presence: DesktopStatusSummary['presence'] = !connected
+    ? 'unpaired'
+    : Number.isFinite(lastSeenMs) && nowMs - lastSeenMs <= DESKTOP_PRESENCE_ACTIVE_MS
+      ? 'active'
+      : 'idle';
+
+  return {
+    connected,
+    lastSeenAt,
+    activeDeviceCount: activeDevices.length,
+    trackingPaused: connected && activeDevices.every((device) => device.tracking_paused === true),
+    presence,
+    today,
+  };
+}
 
 /** Prefer working sets for ghosts/recency; if a session only logged warm-ups, keep those sets. */
 function sessionsForWorkingSetStats(
@@ -122,6 +234,8 @@ export async function loadOSPayloadForUser(
     decisionsRes,
     bodyMetricsRes,
     benchmarksRes,
+    desktopDevicesRes,
+    desktopBlocksRes,
   ] = await Promise.all([
     supabase
       .from('whoop_connections')
@@ -295,6 +409,11 @@ export async function loadOSPayloadForUser(
       .eq('user_id', user.id)
       .order('day_date', { ascending: false })
       .limit(200),
+    supabase
+      .from('desktop_devices')
+      .select('id, label, tracking_paused, last_seen_at, revoked_at')
+      .eq('user_id', user.id),
+    loadDesktopActivityBlocks(supabase, user.id, todayDate),
   ]);
 
   const queryError =
@@ -322,7 +441,9 @@ export async function loadOSPayloadForUser(
     commitmentsRes.error ||
     decisionsRes.error ||
     bodyMetricsRes.error ||
-    benchmarksRes.error;
+    benchmarksRes.error ||
+    desktopDevicesRes.error ||
+    desktopBlocksRes.error;
   if (queryError) {
     throw new Error(queryError.message || 'Database query failed');
   }
@@ -378,6 +499,14 @@ export async function loadOSPayloadForUser(
     (!lastSyncedMs || nowMs - lastSyncedMs > STALE_SYNC_MS);
 
   const allHistoryMetrics = dailyRes.data ?? [];
+  const desktopBlocks = desktopBlocksRes.blocks;
+  const desktopDays = rollupDesktopDays(desktopBlocks, allHistoryMetrics, timezone);
+  const desktopToday = desktopDays.find((row) => row.dayDate === todayDate) ?? null;
+  const desktopStatus = buildDesktopStatus(
+    desktopDevicesRes.data ?? [],
+    desktopToday,
+    nowMs,
+  );
   const currentVitals = resolveCurrentVitals(allHistoryMetrics, todayDate);
   const whoopWorkouts = whoopWorkoutsRes.data ?? [];
 
@@ -562,5 +691,12 @@ export async function loadOSPayloadForUser(
       weeklyTasksCompleted,
       habitAdherence7d,
     },
+    desktopActivity: {
+      windowDays: 90,
+      truncated: desktopBlocksRes.truncated,
+      blocks: desktopBlocks,
+      days: desktopDays,
+    },
+    desktopStatus,
   };
 }
