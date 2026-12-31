@@ -1,9 +1,18 @@
 'use client';
 
-import { useEffect, useId, useMemo, useState, type KeyboardEvent } from 'react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent,
+} from 'react';
+import { formatFocusClock } from '@/components/AmbientTabController';
 import { useOS } from '@/components/OSProvider';
 import { formatMinutes } from '@/lib/format';
-import type { ActiveFocusSession, FocusKind, FocusMode, Goal, Task } from '@/types/os';
+import type { ActiveFocusSession, FocusKind, FocusMode, Goal, OSPayload, Task } from '@/types/os';
 
 const FOCUS_CLASS =
   'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
@@ -42,6 +51,26 @@ const PRESETS: ReadonlyArray<{
 ];
 
 const DEFAULT_PRESET_ID = '50';
+
+interface DocumentPictureInPictureLike {
+  requestWindow: (options?: { width?: number; height?: number }) => Promise<Window>;
+  readonly window: Window | null;
+}
+
+interface WindowWithDocumentPiP extends Window {
+  documentPictureInPicture?: DocumentPictureInPictureLike;
+}
+
+interface PipLiveState {
+  activeFocus: ActiveFocusSession | null;
+  data: OSPayload | null;
+  pauseFocus: () => void;
+  resumeFocus: () => void;
+}
+
+function isImeComposing(event: KeyboardEvent<HTMLInputElement>): boolean {
+  return event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+}
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
@@ -90,9 +119,109 @@ function openTodayMits(tasks: Task[], todayDate: string): Task[] {
     .sort((a, b) => (a.priority_slot ?? 9) - (b.priority_slot ?? 9));
 }
 
+function getDocumentPiP(): DocumentPictureInPictureLike | null {
+  if (typeof window === 'undefined') return null;
+  if (!('documentPictureInPicture' in window)) return null;
+  return (window as WindowWithDocumentPiP).documentPictureInPicture ?? null;
+}
+
+function subscribePipSupport(): () => void {
+  return () => undefined;
+}
+
+function getPipSupportSnapshot(): boolean {
+  return typeof window !== 'undefined' && 'documentPictureInPicture' in window;
+}
+
+function getPipSupportServerSnapshot(): boolean {
+  return false;
+}
+
+function toScore(value: number | string | null | undefined): number | null {
+  if (value == null) return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function recoveryPipColor(score: number | null): string {
+  if (score == null) return '#F2F2F2';
+  if (score >= 67) return '#1FD66C';
+  if (score >= 34) return '#F59E0B';
+  return '#EF4444';
+}
+
+function bottleFillLabel(data: OSPayload): string {
+  const size = data.hydration.bottleSizeMl || 500;
+  const filled = size > 0 ? data.hydration.todayMl / size : 0;
+  const rounded = Math.round(filled * 10) / 10;
+  const filledText = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+  return `${filledText}/${data.hydration.goalBottles || 7}`;
+}
+
+function setPipText(doc: Document, id: string, value: string) {
+  const el = doc.getElementById(id);
+  if (el) el.textContent = value;
+}
+
+function mountPipDocument(pip: Window, onToggle: () => void) {
+  const doc = pip.document;
+  doc.title = 'Focus';
+  doc.body.replaceChildren();
+  doc.body.style.cssText =
+    'margin:0;padding:12px 14px;background:#0E0E0E;color:#F2F2F2;font-family:system-ui,sans-serif;box-sizing:border-box;';
+
+  const clock = doc.createElement('div');
+  clock.id = 'pip-clock';
+  clock.style.cssText = 'font-variant-numeric:tabular-nums;font-size:28px;line-height:1.1;';
+
+  const subject = doc.createElement('div');
+  subject.id = 'pip-subject';
+  subject.style.cssText =
+    'margin-top:4px;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+
+  const meta = doc.createElement('div');
+  meta.style.cssText = 'margin-top:8px;display:flex;gap:12px;align-items:center;font-size:12px;';
+
+  const recovery = doc.createElement('span');
+  recovery.id = 'pip-recovery';
+
+  const water = doc.createElement('span');
+  water.id = 'pip-water';
+  water.style.color = '#22D3EE';
+
+  meta.append(recovery, water);
+
+  const toggle = doc.createElement('button');
+  toggle.id = 'pip-toggle';
+  toggle.type = 'button';
+  toggle.style.cssText =
+    'margin-top:10px;min-height:32px;border:1px solid #47464B;border-radius:999px;background:#1C1B1C;color:#F2F2F2;padding:0 12px;font:inherit;cursor:pointer;';
+  toggle.addEventListener('click', onToggle);
+
+  doc.body.append(clock, subject, meta, toggle);
+}
+
+function updatePipDocument(pip: Window, live: PipLiveState) {
+  const session = live.activeFocus;
+  const data = live.data;
+  if (!session || !data || pip.closed) return;
+  const doc = pip.document;
+  setPipText(doc, 'pip-clock', formatFocusClock(session, Date.now()));
+  setPipText(doc, 'pip-subject', session.subject);
+  const score = toScore(data.currentVitals.primary?.recovery_score);
+  const recoveryEl = doc.getElementById('pip-recovery');
+  if (recoveryEl) {
+    recoveryEl.textContent = score == null ? 'Recovery —' : `Recovery ${Math.round(score)}%`;
+    recoveryEl.style.color = recoveryPipColor(score);
+  }
+  setPipText(doc, 'pip-water', bottleFillLabel(data));
+  setPipText(doc, 'pip-toggle', session.pausedAt ? 'Resume' : 'Pause');
+}
+
 export function FocusBar() {
   const {
     data,
+    insights,
     activeFocus,
     startFocus,
     pauseFocus,
@@ -100,11 +229,13 @@ export function FocusBar() {
     discardFocus,
     completeFocus,
     deleteStudySession,
+    toggleTaskComplete,
   } = useOS();
   const subjectId = useId();
   const mitSelectId = useId();
   const goalSelectId = useId();
   const noteId = useId();
+  const markMitId = useId();
 
   const [presetId, setPresetId] = useState(DEFAULT_PRESET_ID);
   const [kind, setKind] = useState<FocusKind>('deep_work');
@@ -121,6 +252,19 @@ export function FocusBar() {
   const [finishError, setFinishError] = useState<string | null>(null);
   const [discardConfirm, setDiscardConfirm] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [markMitDone, setMarkMitDone] = useState(false);
+  const pipSupported = useSyncExternalStore(
+    subscribePipSupport,
+    getPipSupportSnapshot,
+    getPipSupportServerSnapshot,
+  );
+  const pipWindowRef = useRef<Window | null>(null);
+  const pipLiveRef = useRef<PipLiveState>({
+    activeFocus: null,
+    data: null,
+    pauseFocus: () => undefined,
+    resumeFocus: () => undefined,
+  });
 
   const todayDate = data?.todayDate ?? '';
   const todayMits = useMemo(
@@ -139,6 +283,17 @@ export function FocusBar() {
   const selectedMit = todayMits.find((task) => task.id === taskId) ?? null;
   const defaultSubject = selectedMit?.title || 'Deep work';
   const subjectValue = subjectTouched ? subject : defaultSubject;
+  const linkedOpenTask =
+    activeFocus?.taskId != null
+      ? (data?.tasks.find((task) => task.id === activeFocus.taskId && task.status === 'todo') ?? null)
+      : null;
+  const circadian = insights?.circadianFocusWindow;
+  const showCircadianHint = Boolean(
+    circadian?.bestBucket &&
+      circadian.label &&
+      circadian.avgFocus != null &&
+      circadian.ratedSessions >= circadian.minRequired,
+  );
 
   const todaySessions = useMemo(
     () =>
@@ -151,6 +306,10 @@ export function FocusBar() {
   const todayFocusMin = todaySessions.reduce((acc, session) => acc + session.duration_min, 0);
 
   useEffect(() => {
+    pipLiveRef.current = { activeFocus, data, pauseFocus, resumeFocus };
+  }, [activeFocus, data, pauseFocus, resumeFocus]);
+
+  useEffect(() => {
     if (!activeFocus || activeFocus.pausedAt) return;
     const timeout = window.setTimeout(() => setNow(Date.now()), 0);
     const interval = window.setInterval(() => setNow(Date.now()), 1000);
@@ -160,6 +319,38 @@ export function FocusBar() {
     };
   }, [activeFocus]);
 
+  useEffect(() => {
+    const pip = pipWindowRef.current;
+    if (!pip || pip.closed) return;
+    if (!activeFocus) {
+      pip.close();
+      pipWindowRef.current = null;
+      return;
+    }
+    updatePipDocument(pip, pipLiveRef.current);
+  }, [activeFocus, data]);
+
+  useEffect(() => {
+    if (!activeFocus) return;
+    const interval = window.setInterval(() => {
+      const pip = pipWindowRef.current;
+      if (!pip || pip.closed) {
+        pipWindowRef.current = null;
+        return;
+      }
+      updatePipDocument(pip, pipLiveRef.current);
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [activeFocus]);
+
+  useEffect(() => {
+    return () => {
+      const pip = pipWindowRef.current;
+      if (pip && !pip.closed) pip.close();
+      pipWindowRef.current = null;
+    };
+  }, []);
+
   function resetFinishState() {
     setFinishOpen(false);
     setRating(null);
@@ -167,6 +358,7 @@ export function FocusBar() {
     setFinishError(null);
     setDiscardConfirm(false);
     setSaving(false);
+    setMarkMitDone(false);
   }
 
   if (!data) return null;
@@ -199,13 +391,15 @@ export function FocusBar() {
   }
 
   function handleSubjectEnter(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+    if (event.key === 'Enter' && !isImeComposing(event)) {
       event.preventDefault();
       handleStart();
     }
   }
 
   async function handleSaveSession(allowShort = false) {
+    const shouldMarkMit = markMitDone;
+    const linked = linkedOpenTask;
     setSaving(true);
     setFinishError(null);
     const result = await completeFocus({
@@ -213,11 +407,21 @@ export function FocusBar() {
       notes: note.trim() || null,
       allowShort,
     });
-    setSaving(false);
     if (!result.ok) {
+      setSaving(false);
       setFinishError(result.error || 'Could not save this session.');
       return;
     }
+    if (shouldMarkMit && linked) {
+      const marked = await toggleTaskComplete(linked.id, true, todayDate);
+      if (!marked.ok) {
+        setSaving(false);
+        resetFinishState();
+        setDeleteError(marked.error || 'Session saved, but the linked task could not be marked done.');
+        return;
+      }
+    }
+    setSaving(false);
     resetFinishState();
   }
 
@@ -236,6 +440,33 @@ export function FocusBar() {
     setDeleteError(null);
     const result = await deleteStudySession(id);
     if (!result.ok) setDeleteError(result.error || 'Could not remove this block.');
+  }
+
+  async function openPip() {
+    const api = getDocumentPiP();
+    if (!api) return;
+    const existing = pipWindowRef.current;
+    if (existing && !existing.closed) {
+      existing.focus();
+      updatePipDocument(existing, pipLiveRef.current);
+      return;
+    }
+    try {
+      const pip = await api.requestWindow({ width: 320, height: 170 });
+      pipWindowRef.current = pip;
+      mountPipDocument(pip, () => {
+        const session = pipLiveRef.current.activeFocus;
+        if (!session) return;
+        if (session.pausedAt) pipLiveRef.current.resumeFocus();
+        else pipLiveRef.current.pauseFocus();
+      });
+      pip.addEventListener('pagehide', () => {
+        if (pipWindowRef.current === pip) pipWindowRef.current = null;
+      });
+      updatePipDocument(pip, pipLiveRef.current);
+    } catch {
+      pipWindowRef.current = null;
+    }
   }
 
   if (activeFocus) {
@@ -284,6 +515,11 @@ export function FocusBar() {
                 Pause
               </button>
             )}
+            {pipSupported ? (
+              <button type="button" className={QUIET_PILL_CLASS} onClick={() => void openPip()}>
+                Float
+              </button>
+            ) : null}
             <button
               type="button"
               className={PRIMARY_PILL_CLASS}
@@ -340,6 +576,21 @@ export function FocusBar() {
               placeholder="One line about this block"
               className={`${INPUT_CLASS} mt-1.5`}
             />
+            {linkedOpenTask ? (
+              <label
+                htmlFor={markMitId}
+                className="mt-3 flex min-h-11 items-center gap-2 font-body text-[13px] text-on-surface"
+              >
+                <input
+                  id={markMitId}
+                  type="checkbox"
+                  checked={markMitDone}
+                  onChange={(event) => setMarkMitDone(event.target.checked)}
+                  className={`h-4 w-4 rounded border-outline bg-surface ${FOCUS_CLASS}`}
+                />
+                Also mark &apos;{linkedOpenTask.title}&apos; done
+              </label>
+            ) : null}
             {tooShort ? (
               <p className="mt-2 font-body text-[13px] text-on-surface-variant">
                 This block is under 30 seconds. Keep running, discard, or log 1 min anyway.
@@ -421,6 +672,13 @@ export function FocusBar() {
           </button>
         ))}
       </div>
+
+      {showCircadianHint && circadian?.label && circadian.avgFocus != null ? (
+        <p className="mt-2 font-body text-[12px] text-on-surface-muted">
+          Best focus window · {circadian.label} ({circadian.avgFocus.toFixed(1)}/5, n=
+          {circadian.ratedSessions})
+        </p>
+      ) : null}
 
       <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Focus kind">
         {KIND_OPTIONS.map((item) => (

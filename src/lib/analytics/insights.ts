@@ -3,6 +3,7 @@ import type {
   ActiveFocusSession,
   BaselineMetric,
   CalibrationProgress,
+  CircadianFocusWindow,
   CurrentVitals,
   DailyEntry,
   DailyEntryRow,
@@ -19,6 +20,7 @@ import type {
   HydrationCorrelation,
   HydrationLog,
   InsightReadiness,
+  InsightUnlockHint,
   OSRange,
   PersonalBaselines,
   PersonalInsights,
@@ -58,6 +60,8 @@ const BASELINE_PROVISIONAL_DAYS = 7;
 const BASELINE_READY_DAYS = 14;
 const CORRELATION_PROVISIONAL_N = 3;
 const CORRELATION_READY_N = 5;
+const CIRCADIAN_MIN_REQUIRED = 5;
+const CIRCADIAN_MIN_BUCKET_SESSIONS = 2;
 
 function parseOffsetMin(offset?: string | null): number {
   if (!offset) return 0;
@@ -606,6 +610,7 @@ export function computeHabitAdherenceWindow(params: {
   timezone?: string;
 }): { completed: number; eligible: number; rate: number | null } {
   const activeDaily = params.habits.filter((h) => !h.archived && h.cadence === 'daily');
+  const activeWeekly = params.habits.filter((h) => !h.archived && h.cadence === 'weekly');
   const completedKeys = new Set(
     params.habitLogs
       .filter((log) => log.completed === true)
@@ -615,12 +620,31 @@ export function computeHabitAdherenceWindow(params: {
   let eligible = 0;
   let completed = 0;
   const days = eachDayInclusive(params.startDate, params.endDate);
+  const windowDays = days.length;
   for (const habit of activeDaily) {
     const createdDay = habitCreatedLocalDay(habit.created_at, params.timezone);
     for (const day of days) {
       if (createdDay > day || day > params.endDate) continue;
       eligible += 1;
       if (completedKeys.has(`${habit.id}:${day}`)) completed += 1;
+    }
+  }
+
+  if (windowDays >= 7 && activeWeekly.length > 0) {
+    for (const habit of activeWeekly) {
+      const createdDay = habitCreatedLocalDay(habit.created_at, params.timezone);
+      if (createdDay > params.endDate) continue;
+      const target = Math.max(
+        1,
+        Math.round((windowDays / 7) * Math.max(0, habit.target_days_per_week)),
+      );
+      let done = 0;
+      for (const day of days) {
+        if (createdDay > day) continue;
+        if (completedKeys.has(`${habit.id}:${day}`)) done += 1;
+      }
+      eligible += target;
+      completed += Math.min(done, target);
     }
   }
 
@@ -636,6 +660,92 @@ function mean(values: number[], decimals = 1): number | null {
   const total = values.reduce((acc, v) => acc + v, 0);
   const factor = 10 ** decimals;
   return Math.round((total / values.length) * factor) / factor;
+}
+
+function totalSleepNeedMin(metric: WhoopDailyMetric): number | null {
+  const baseline = toNum(metric.sleep_need_baseline_min);
+  if (baseline == null) return null;
+  // WHOOP stores sleep-debt need on sleep_debt_min (need_from_sleep_debt).
+  return baseline + (toNum(metric.sleep_debt_min) ?? 0) + (toNum(metric.sleep_need_strain_min) ?? 0);
+}
+
+function isStudyKind(session: StudySession): boolean {
+  return (session.kind ?? 'study') === 'study';
+}
+
+function resolveStudyTimeOfDay(session: StudySession, timezone?: string): TimeOfDay | null {
+  if (
+    session.time_of_day === 'morning' ||
+    session.time_of_day === 'afternoon' ||
+    session.time_of_day === 'evening' ||
+    session.time_of_day === 'night'
+  ) {
+    return session.time_of_day;
+  }
+  if (!session.started_at) return null;
+  if (timezone) return getTimeOfDayFromHour(getHourInTimeZone(session.started_at, timezone));
+  return localDateAndTimeFromOffset(session.started_at, null).timeOfDay;
+}
+
+function computeCircadianFocusWindow(
+  sessions: StudySession[],
+  timezone?: string,
+): CircadianFocusWindow {
+  const buckets = new Map<TimeOfDay, { focus: number[]; minutes: number; count: number }>();
+  for (const tod of TIME_OF_DAY_ORDER) {
+    buckets.set(tod, { focus: [], minutes: 0, count: 0 });
+  }
+
+  let ratedSessions = 0;
+  for (const session of sessions) {
+    if (session.focus_rating == null) continue;
+    const tod = resolveStudyTimeOfDay(session, timezone);
+    if (!tod) continue;
+    const acc = buckets.get(tod);
+    if (!acc) continue;
+    acc.focus.push(session.focus_rating);
+    acc.minutes += session.duration_min;
+    acc.count += 1;
+    ratedSessions += 1;
+  }
+
+  const locked: CircadianFocusWindow = {
+    bestBucket: null,
+    label: null,
+    avgFocus: null,
+    ratedSessions,
+    totalMinutes: 0,
+    minRequired: CIRCADIAN_MIN_REQUIRED,
+  };
+  if (ratedSessions < CIRCADIAN_MIN_REQUIRED) return locked;
+
+  const candidates = TIME_OF_DAY_ORDER.map((bucket) => {
+    const acc = buckets.get(bucket)!;
+    return {
+      bucket,
+      count: acc.count,
+      avgFocus: mean(acc.focus, 1),
+      totalMinutes: acc.minutes,
+    };
+  }).filter(
+    (row): row is { bucket: TimeOfDay; count: number; avgFocus: number; totalMinutes: number } =>
+      row.count >= CIRCADIAN_MIN_BUCKET_SESSIONS && row.avgFocus != null,
+  );
+
+  if (candidates.length === 0) return locked;
+
+  candidates.sort(
+    (a, b) => b.avgFocus - a.avgFocus || b.totalMinutes - a.totalMinutes,
+  );
+  const best = candidates[0];
+  return {
+    bestBucket: best.bucket,
+    label: TIME_OF_DAY_LABELS[best.bucket],
+    avgFocus: best.avgFocus,
+    ratedSessions,
+    totalMinutes: best.totalMinutes,
+    minRequired: CIRCADIAN_MIN_REQUIRED,
+  };
 }
 
 function toNum(value: number | string | null | undefined): number | null {
@@ -898,6 +1008,10 @@ export function computePersonalInsights(params: {
   const distList = rangeMetrics
     .map((m) => toNum(m.sleep_disturbances))
     .filter((v): v is number => v != null);
+  const needList = rangeMetrics
+    .filter((m) => toNum(m.sleep_duration_min) != null)
+    .map((m) => totalSleepNeedMin(m))
+    .filter((v): v is number => v != null);
 
   const latestSleepRow = rangeMetrics.find((m) => toNum(m.sleep_duration_min) != null) ?? latest;
 
@@ -909,6 +1023,7 @@ export function computePersonalInsights(params: {
     avgAwakeMin: mean(awakeList, 0),
     avgEfficiency: mean(effList, 0),
     avgConsistency: mean(consList, 0),
+    avgNeedMin: mean(needList, 0),
     latestDebtMin: toNum(latestSleepRow?.sleep_debt_min),
     avgCycles: mean(cyclesList, 1),
     avgDisturbances: mean(distList, 1),
@@ -1181,6 +1296,7 @@ export function computePersonalInsights(params: {
     sleepStudySummary = `${prefix}7.5h+ sleep averaged ${highSleepAvgFocus}/5 focus (n=${highSleepFocus.length}) vs ${lowSleepAvgFocus}/5 under 7h (n=${lowSleepFocus.length}, ${diff >= 0 ? `+${diff}` : diff}).`;
   }
 
+  const studyOnlySessions = rangeStudies.filter(isStudyKind);
   const sleepToStudy: SleepStudyCorrelation = {
     state: sleepStudyState,
     minGroupSamples: CORRELATION_READY_N,
@@ -1196,12 +1312,16 @@ export function computePersonalInsights(params: {
     lowSleepAvgDayRating: mean(lowSleepRatings, 1),
     totalStudyMinutes: rangeStudies.reduce((acc, s) => acc + s.duration_min, 0),
     totalStudySessions: rangeStudies.length,
+    studyOnlyMinutes: studyOnlySessions.reduce((acc, s) => acc + s.duration_min, 0),
+    studyOnlySessions: studyOnlySessions.length,
     avgStudyFocus: mean(allStudyFocus, 1),
     byTimeOfDay: studyByTod,
     bySubject,
     bestStudyWindow,
     summary: sleepStudySummary,
   };
+
+  const circadianFocusWindow = computeCircadianFocusWindow(rangeStudies, timezone);
 
   // 7. Hydration -> Next-Day Recovery & RHR
   const waterByDay = new Map<string, number>();
@@ -1570,6 +1690,43 @@ export function computePersonalInsights(params: {
     .map((m) => toNum(m.resting_heart_rate))
     .filter((v): v is number => v != null);
 
+  const nextUnlocks: InsightUnlockHint[] = [];
+  if (!calibration.isBaselineReady) {
+    nextUnlocks.push({
+      id: 'baseline',
+      label: '30-day baselines',
+      remaining: `${Math.max(1, calibration.baselineTargetDays - calibration.priorBaselineDays)} more synced days`,
+    });
+  }
+  if (timingState === 'locked') {
+    nextUnlocks.push({
+      id: 'workout-timing',
+      label: 'Workout timing impact',
+      remaining: `${Math.max(1, CORRELATION_READY_N * 2 - unifiedWorkouts.length)} more workouts across 2 windows`,
+    });
+  }
+  if (habitRecoveryImpact.state === 'locked') {
+    nextUnlocks.push({
+      id: 'habit-impact',
+      label: 'Habit → recovery impact',
+      remaining: 'Log both completed & skipped habit days (n ≥ 3 each)',
+    });
+  }
+  if (sleepToStudy.state === 'locked') {
+    nextUnlocks.push({
+      id: 'sleep-focus',
+      label: 'Sleep → focus link',
+      remaining: 'Rate 1–5 focus across high & low sleep nights',
+    });
+  }
+  if (hydrationImpact.state === 'locked') {
+    nextUnlocks.push({
+      id: 'hydration',
+      label: 'Hydration → recovery',
+      remaining: `${Math.max(1, 6 - hydrationImpact.loggedDays)} more logged water days`,
+    });
+  }
+
   return {
     range,
     syncedDaysInRange: rangeMetrics.length,
@@ -1591,6 +1748,8 @@ export function computePersonalInsights(params: {
     habitRecoveryImpact,
     recoveryZoneExecution,
     executionConsistency,
+    circadianFocusWindow,
+    nextUnlocks: nextUnlocks.slice(0, 3),
     hrvPeak: rangeHrvs.length > 0 ? Math.round(Math.max(...rangeHrvs)) : null,
     rhrFloor: rangeRhrs.length > 0 ? Math.round(Math.min(...rangeRhrs)) : null,
   };

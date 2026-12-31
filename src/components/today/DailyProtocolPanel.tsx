@@ -3,7 +3,7 @@
 import { useMemo, useState, type KeyboardEvent } from 'react';
 import { useOS } from '@/components/OSProvider';
 import { isoWeekStartMonday, shiftDayDate } from '@/lib/analytics/insights';
-import type { Habit, HabitCadence } from '@/types/os';
+import type { Habit, HabitCadence, HabitTimeOfDay } from '@/types/os';
 
 const FOCUS_CLASS =
   'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
@@ -15,6 +15,68 @@ const CHECK_CLASS = `inline-flex min-h-11 min-w-11 shrink-0 items-center justify
 
 const STARTER_HABITS = ['Sunlight', 'Creatine', 'Read 20m', 'No phone in bed', 'Stretch'] as const;
 const WEEKLY_TARGETS = [1, 2, 3, 4, 5, 6] as const;
+const WINDOW_OPTIONS: ReadonlyArray<{ value: HabitTimeOfDay; label: string }> = [
+  { value: 'anytime', label: 'Anytime' },
+  { value: 'morning', label: 'Morning' },
+  { value: 'afternoon', label: 'Afternoon' },
+  { value: 'evening', label: 'Evening' },
+];
+const WINDOW_GROUPS: ReadonlyArray<{
+  key: 'morning' | 'afternoon' | 'evening' | 'night' | 'anytime';
+  label: string;
+}> = [
+  { key: 'morning', label: 'Morning' },
+  { key: 'afternoon', label: 'Afternoon' },
+  { key: 'evening', label: 'Evening' },
+  { key: 'night', label: 'Night' },
+  { key: 'anytime', label: 'Anytime' },
+];
+
+function isImeComposing(event: KeyboardEvent<HTMLInputElement>): boolean {
+  return event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+}
+
+function asHabitWindow(value: string | null | undefined): HabitTimeOfDay {
+  if (
+    value === 'morning' ||
+    value === 'afternoon' ||
+    value === 'evening' ||
+    value === 'night' ||
+    value === 'anytime'
+  ) {
+    return value;
+  }
+  return 'anytime';
+}
+
+function WindowSelect({
+  value,
+  onChange,
+  label,
+}: {
+  value: HabitTimeOfDay;
+  onChange: (next: HabitTimeOfDay) => void;
+  label: string;
+}) {
+  const options =
+    value === 'night'
+      ? [...WINDOW_OPTIONS, { value: 'night' as const, label: 'Night' }]
+      : WINDOW_OPTIONS;
+  return (
+    <select
+      value={value}
+      onChange={(event) => onChange(asHabitWindow(event.target.value))}
+      aria-label={label}
+      className={`${INPUT_CLASS} max-w-[160px]`}
+    >
+      {options.map((option) => (
+        <option key={option.value} value={option.value}>
+          {option.label}
+        </option>
+      ))}
+    </select>
+  );
+}
 
 function CheckMark({ checked }: { checked: boolean }) {
   return (
@@ -81,10 +143,12 @@ export function DailyProtocolPanel() {
   const [name, setName] = useState('');
   const [cadence, setCadence] = useState<HabitCadence>('daily');
   const [weeklyTarget, setWeeklyTarget] = useState(3);
+  const [timeOfDay, setTimeOfDay] = useState<HabitTimeOfDay>('anytime');
   const [error, setError] = useState<string | null>(null);
   const [archiveId, setArchiveId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
+  const [editTimeOfDay, setEditTimeOfDay] = useState<HabitTimeOfDay>('anytime');
   const [restoreConflictId, setRestoreConflictId] = useState<string | null>(null);
   const [restoreName, setRestoreName] = useState('');
 
@@ -115,10 +179,32 @@ export function DailyProtocolPanel() {
   const doneTodayCount = activeHabits.filter(
     (habit) => completedMap.get(`${habit.id}:${todayDate}`) === true,
   ).length;
+  const shouldGroup = activeHabits.some((habit) => {
+    const window = asHabitWindow(habit.time_of_day);
+    return window !== 'anytime';
+  });
+  const groupedHabits = useMemo(() => {
+    const groups: Record<'morning' | 'afternoon' | 'evening' | 'night' | 'anytime', Habit[]> = {
+      morning: [],
+      afternoon: [],
+      evening: [],
+      night: [],
+      anytime: [],
+    };
+    for (const habit of activeHabits) {
+      groups[asHabitWindow(habit.time_of_day)].push(habit);
+    }
+    return groups;
+  }, [activeHabits]);
 
   if (!data) return null;
 
-  async function addHabit(habitName: string, nextCadence: HabitCadence = 'daily', target = 7) {
+  async function addHabit(
+    habitName: string,
+    nextCadence: HabitCadence = 'daily',
+    target = 7,
+    nextWindow: HabitTimeOfDay = 'anytime',
+  ) {
     const trimmed = habitName.trim();
     if (!trimmed) return;
     setError(null);
@@ -126,19 +212,21 @@ export function DailyProtocolPanel() {
       name: trimmed,
       cadence: nextCadence,
       target_days_per_week: nextCadence === 'daily' ? 7 : target,
+      time_of_day: nextWindow,
     });
     if (!result.ok) {
       setError(result.error || 'Could not add habit.');
       return;
     }
     setName('');
+    setTimeOfDay('anytime');
     setAddOpen(false);
   }
 
   function onNameEnter(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+    if (event.key === 'Enter' && !isImeComposing(event)) {
       event.preventDefault();
-      void addHabit(name, cadence, weeklyTarget);
+      void addHabit(name, cadence, weeklyTarget, timeOfDay);
     }
   }
 
@@ -178,8 +266,21 @@ export function DailyProtocolPanel() {
     setEditingId(null);
   }
 
+  async function saveWindow(habit: Habit, nextWindow: HabitTimeOfDay) {
+    if (asHabitWindow(habit.time_of_day) === nextWindow) return;
+    setError(null);
+    const result = await updateHabit(habit.id, { time_of_day: nextWindow });
+    if (!result.ok) setError(result.error || 'Could not update habit window.');
+  }
+
+  function beginEdit(habit: Habit) {
+    setEditingId(habit.id);
+    setEditName(habit.name);
+    setEditTimeOfDay(asHabitWindow(habit.time_of_day));
+  }
+
   function onRenameKey(event: KeyboardEvent<HTMLInputElement>, habit: Habit) {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+    if (event.key === 'Enter' && !isImeComposing(event)) {
       event.preventDefault();
       void saveRename(habit);
     }
@@ -210,7 +311,7 @@ export function DailyProtocolPanel() {
   }
 
   function onRestoreRenameKey(event: KeyboardEvent<HTMLInputElement>, habit: Habit) {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+    if (event.key === 'Enter' && !isImeComposing(event)) {
       event.preventDefault();
       const next = restoreName.trim();
       if (!next) return;
@@ -220,6 +321,117 @@ export function DailyProtocolPanel() {
       event.preventDefault();
       setRestoreConflictId(null);
     }
+  }
+
+  function renderHabitRow(habit: Habit) {
+    const key = `${habit.id}:${todayDate}`;
+    const checked = completedMap.get(key) === true;
+    const logged = loggedKeys.has(key);
+    const skipped = logged && !checked;
+    const completedIn14 = days.filter(
+      (day) => completedMap.get(`${habit.id}:${day}`) === true,
+    ).length;
+    const streak = habitStreak(habit.id, todayDate, completedMap);
+    const weekDone = weeklyDoneCount(habit.id, todayDate, completedMap);
+    const progressLabel =
+      habit.cadence === 'weekly'
+        ? `${weekDone}/${habit.target_days_per_week} wk`
+        : streak > 0
+          ? `${streak}d`
+          : '—';
+    return (
+      <li key={habit.id} className="flex flex-wrap items-center gap-1 py-0.5">
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={checked}
+          aria-label={checked ? `Uncheck ${habit.name}` : `Complete ${habit.name}`}
+          className={CHECK_CLASS}
+          onClick={() => void handleToggle(habit, skipped ? true : undefined)}
+        >
+          <CheckMark checked={checked} />
+        </button>
+        <div className="min-w-0 flex-1">
+          {editingId === habit.id ? (
+            <div className="flex flex-col gap-1.5">
+              <input
+                value={editName}
+                onChange={(event) => setEditName(event.target.value)}
+                onKeyDown={(event) => onRenameKey(event, habit)}
+                aria-label={`Rename ${habit.name}`}
+                maxLength={80}
+                autoFocus
+                className={INPUT_CLASS}
+              />
+              <WindowSelect
+                value={editTimeOfDay}
+                label={`Window for ${habit.name}`}
+                onChange={(next) => {
+                  setEditTimeOfDay(next);
+                  void saveWindow(habit, next);
+                }}
+              />
+            </div>
+          ) : (
+            <button
+              type="button"
+              className={`block max-w-full truncate text-left font-body text-[14px] text-on-surface ${FOCUS_CLASS}`}
+              onClick={() => beginEdit(habit)}
+            >
+              {habit.name}
+            </button>
+          )}
+          <div
+            className="mt-1 flex items-center gap-[3px]"
+            role="img"
+            aria-label={`${completedIn14} of 14 days completed`}
+            title={`${completedIn14} of 14 days completed`}
+          >
+            {days.map((day) => {
+              const done = completedMap.get(`${habit.id}:${day}`) === true;
+              const isToday = day === todayDate;
+              return (
+                <span
+                  key={day}
+                  className={`h-2 w-2 rounded-[2px] ${
+                    done ? 'bg-on-surface' : 'bg-surface-container-high'
+                  } ${isToday ? 'ring-1 ring-on-surface-muted' : ''}`}
+                />
+              );
+            })}
+          </div>
+          {skipped ? (
+            <p className="mt-0.5 font-body text-[12px] text-on-surface-muted">Skipped</p>
+          ) : null}
+        </div>
+        <span className="shrink-0 font-mono text-[12px] tabular-nums text-on-surface-muted">
+          {progressLabel}
+        </span>
+        {habit.cadence === 'daily' && !logged ? (
+          <button
+            type="button"
+            className={QUIET_PILL_CLASS}
+            onClick={() => void handleToggle(habit, false)}
+          >
+            Skip
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className={QUIET_PILL_CLASS}
+          onClick={() => beginEdit(habit)}
+        >
+          Rename
+        </button>
+        <button
+          type="button"
+          className={QUIET_PILL_CLASS}
+          onClick={() => void handleArchive(habit)}
+        >
+          {archiveId === habit.id ? 'Confirm' : 'Archive'}
+        </button>
+      </li>
+    );
   }
 
   const showForm = addOpen || activeHabits.length === 0;
@@ -265,115 +477,23 @@ export function DailyProtocolPanel() {
             ))}
           </div>
         </div>
-      ) : (
-        <ul className="mt-3 flex flex-col">
-          {activeHabits.map((habit) => {
-            const key = `${habit.id}:${todayDate}`;
-            const checked = completedMap.get(key) === true;
-            const logged = loggedKeys.has(key);
-            const skipped = logged && !checked;
-            const completedIn14 = days.filter(
-              (day) => completedMap.get(`${habit.id}:${day}`) === true,
-            ).length;
-            const streak = habitStreak(habit.id, todayDate, completedMap);
-            const weekDone = weeklyDoneCount(habit.id, todayDate, completedMap);
-            const progressLabel =
-              habit.cadence === 'weekly'
-                ? `${weekDone}/${habit.target_days_per_week} wk`
-                : streak > 0
-                  ? `${streak}d`
-                  : '—';
+      ) : shouldGroup ? (
+        <div className="mt-3 flex flex-col gap-3">
+          {WINDOW_GROUPS.map((group) => {
+            const habits = groupedHabits[group.key];
+            if (habits.length === 0) return null;
             return (
-              <li key={habit.id} className="flex flex-wrap items-center gap-1 py-0.5">
-                <button
-                  type="button"
-                  role="checkbox"
-                  aria-checked={checked}
-                  aria-label={checked ? `Uncheck ${habit.name}` : `Complete ${habit.name}`}
-                  className={CHECK_CLASS}
-                  onClick={() => void handleToggle(habit, skipped ? true : undefined)}
-                >
-                  <CheckMark checked={checked} />
-                </button>
-                <div className="min-w-0 flex-1">
-                  {editingId === habit.id ? (
-                    <input
-                      value={editName}
-                      onChange={(event) => setEditName(event.target.value)}
-                      onKeyDown={(event) => onRenameKey(event, habit)}
-                      aria-label={`Rename ${habit.name}`}
-                      maxLength={80}
-                      autoFocus
-                      className={INPUT_CLASS}
-                    />
-                  ) : (
-                    <button
-                      type="button"
-                      className={`block max-w-full truncate text-left font-body text-[14px] text-on-surface ${FOCUS_CLASS}`}
-                      onClick={() => {
-                        setEditingId(habit.id);
-                        setEditName(habit.name);
-                      }}
-                    >
-                      {habit.name}
-                    </button>
-                  )}
-                  <div
-                    className="mt-1 flex items-center gap-[3px]"
-                    role="img"
-                    aria-label={`${completedIn14} of 14 days completed`}
-                    title={`${completedIn14} of 14 days completed`}
-                  >
-                    {days.map((day) => {
-                      const done = completedMap.get(`${habit.id}:${day}`) === true;
-                      const isToday = day === todayDate;
-                      return (
-                        <span
-                          key={day}
-                          className={`h-2 w-2 rounded-[2px] ${
-                            done ? 'bg-on-surface' : 'bg-surface-container-high'
-                          } ${isToday ? 'ring-1 ring-on-surface-muted' : ''}`}
-                        />
-                      );
-                    })}
-                  </div>
-                  {skipped ? (
-                    <p className="mt-0.5 font-body text-[12px] text-on-surface-muted">Skipped</p>
-                  ) : null}
-                </div>
-                <span className="shrink-0 font-mono text-[12px] tabular-nums text-on-surface-muted">
-                  {progressLabel}
-                </span>
-                {habit.cadence === 'daily' && !logged ? (
-                  <button
-                    type="button"
-                    className={QUIET_PILL_CLASS}
-                    onClick={() => void handleToggle(habit, false)}
-                  >
-                    Skip
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className={QUIET_PILL_CLASS}
-                  onClick={() => {
-                    setEditingId(habit.id);
-                    setEditName(habit.name);
-                  }}
-                >
-                  Rename
-                </button>
-                <button
-                  type="button"
-                  className={QUIET_PILL_CLASS}
-                  onClick={() => void handleArchive(habit)}
-                >
-                  {archiveId === habit.id ? 'Confirm' : 'Archive'}
-                </button>
-              </li>
+              <div key={group.key}>
+                <h3 className="font-body text-[12px] font-medium tracking-wide text-on-surface-muted">
+                  {group.label}
+                </h3>
+                <ul className="mt-1 flex flex-col">{habits.map((habit) => renderHabitRow(habit))}</ul>
+              </div>
             );
           })}
-        </ul>
+        </div>
+      ) : (
+        <ul className="mt-3 flex flex-col">{activeHabits.map((habit) => renderHabitRow(habit))}</ul>
       )}
 
       {showForm ? (
@@ -392,31 +512,33 @@ export function DailyProtocolPanel() {
             maxLength={80}
             className={INPUT_CLASS}
           />
-          {addOpen ? (
+          {addOpen || activeHabits.length === 0 ? (
             <>
-              <div className="flex flex-wrap gap-2" role="group" aria-label="Cadence">
-                <button
-                  type="button"
-                  aria-pressed={cadence === 'daily'}
-                  className={`${CHIP_CLASS} ${
-                    cadence === 'daily' ? 'border-outline text-on-surface' : ''
-                  }`}
-                  onClick={() => setCadence('daily')}
-                >
-                  Daily
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={cadence === 'weekly'}
-                  className={`${CHIP_CLASS} ${
-                    cadence === 'weekly' ? 'border-outline text-on-surface' : ''
-                  }`}
-                  onClick={() => setCadence('weekly')}
-                >
-                  Weekly
-                </button>
-              </div>
-              {cadence === 'weekly' ? (
+              {addOpen ? (
+                <div className="flex flex-wrap gap-2" role="group" aria-label="Cadence">
+                  <button
+                    type="button"
+                    aria-pressed={cadence === 'daily'}
+                    className={`${CHIP_CLASS} ${
+                      cadence === 'daily' ? 'border-outline text-on-surface' : ''
+                    }`}
+                    onClick={() => setCadence('daily')}
+                  >
+                    Daily
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={cadence === 'weekly'}
+                    className={`${CHIP_CLASS} ${
+                      cadence === 'weekly' ? 'border-outline text-on-surface' : ''
+                    }`}
+                    onClick={() => setCadence('weekly')}
+                  >
+                    Weekly
+                  </button>
+                </div>
+              ) : null}
+              {addOpen && cadence === 'weekly' ? (
                 <div className="flex flex-wrap gap-2" role="group" aria-label="Days per week">
                   {WEEKLY_TARGETS.map((value) => (
                     <button
@@ -436,13 +558,18 @@ export function DailyProtocolPanel() {
                   </span>
                 </div>
               ) : null}
+              <WindowSelect
+                value={timeOfDay}
+                label="Habit window"
+                onChange={setTimeOfDay}
+              />
             </>
           ) : null}
           <button
             type="button"
             className={`${PRIMARY_PILL_CLASS} self-start`}
             disabled={!name.trim()}
-            onClick={() => void addHabit(name, addOpen ? cadence : 'daily', weeklyTarget)}
+            onClick={() => void addHabit(name, addOpen ? cadence : 'daily', weeklyTarget, timeOfDay)}
           >
             Add
           </button>

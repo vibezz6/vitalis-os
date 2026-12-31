@@ -30,5 +30,14 @@ export default function manifest(): MetadataRoute.Manifest {
       { name: 'Workout', url: '/workout', description: 'WHOOP workouts and training log' },
       { name: 'Charts', url: '/charts', description: 'Trends and physiological architecture' },
     ],
+    share_target: {
+      action: '/capture',
+      method: 'GET',
+      params: {
+        title: 'title',
+        text: 'notes',
+        url: 'url',
+      },
+    },
   };
 }

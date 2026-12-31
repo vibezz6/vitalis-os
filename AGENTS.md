@@ -1,16 +1,32 @@
 # MalexOS — Project Architecture Brief
 
-Open-source, self-hosted personal operating system powered by **Next.js 16 (App Router + Tailwind v4)**, **Supabase (Auth + Postgres + RLS)**, and the **WHOOP Developer API v2**.
+Open-source, self-hosted personal operating system powered by **Next.js 16 (App Router + Tailwind v4)**, **Supabase (Auth + Postgres + RLS)**, and the **WHOOP Developer API v2**. Wave 6.1 / Wave 7 keep the product on real synced data, atomic RPCs, and a quiet monochrome shell.
 
 ## Design System (`docs/DESIGN.md` — Monochrome Obsidian)
 - Quiet obsidian tonal surfaces (`#0E0E0E` → `#141313` → `#1C1B1C` → `#201F20`) with `1px` hairline borders (`#47464B`, `#2A292D`).
 - Typography: `Alata` (display/headings), `Instrument Sans` (UI & journaling), `Source Code Pro` (tabular telemetry & timestamps).
 - Biological signal colors (`#1FD66C`, `#F59E0B`, `#EF4444`, `#818CF8`, `#22D3EE`) are strictly reserved for WHOOP physiological telemetry and hydration.
-- Floating top pill navigation: `Home` (`/`), `Workout` (`/workout`), `Journal` (`/journal`), `Charts` (`/charts`) + WHOOP Sync status + Settings gear (`/settings`).
+- Floating top pill navigation: `Home` (`/`), `Today` (`/today`), `Workout` (`/workout`), `Journal` (`/journal`), `Charts` (`/charts`) + WHOOP Sync status + Settings gear (`/settings`).
+- Settings and the ambient focus strip stay monochrome. Color on those surfaces is reserved for the WHOOP recovery status dot.
+
+## Routes
+- `/` Home — WHOOP vitals, hydration, Today glance, quick journal, quiet `#hologram-mount`.
+- `/today` — Daily Protocol, tasks / Top 3, Horizons, scratchpad, Focus Timer + Document PiP, Vault (`?view=vault`).
+- `/workout` — WHOOP workouts + training log with 120-day ghost history.
+- `/journal` — Day archive, bullets → markdown, study sessions, Weekly Review (`?view=review`).
+- `/charts` — 14D / 30D / 90D intelligence matrix.
+- `/settings` — WHOOP sync, profile, Life OS restore, focus alerts, Vault clipper, exports, account (email + privacy + sign out).
+- `/capture` — Web clipper landing page for the Settings bookmarklet.
+- `/login` — `"Welcome, Alex"` owner sign-in / claim. No password-reset UI.
+- `/privacy` — Public privacy policy.
 
 ## Core Rules
-1. **100% Real Data Only:** No mock/demo telemetry modes, no simulated heart rate, no browser Web Bluetooth gimmicks. Always show real WHOOP cloud syncs with exact timestamps or calm empty states.
-2. **Quiet Hologram Mount:** Keep `src/components/HologramMount.tsx` minimal and decoupled so custom hologram ideas can be dropped in cleanly later.
+1. **100% Real Data Only:** No mock/demo telemetry modes, no simulated heart rate, no browser Web Bluetooth gimmicks. Always show real WHOOP cloud syncs with exact timestamps or calm empty states. Persist through Supabase Postgres with RLS.
+2. **Quiet Hologram Mount:** Keep `src/components/HologramMount.tsx` and `#hologram-mount` minimal and decoupled so custom hologram ideas can be dropped in cleanly later.
 3. **Public GitHub Repo — Zero Secrets:** Never commit `.env*` (except `.env.example`), `.local/`, tokens, or personal emails.
-4. **Strict Supabase RLS:** Every table in `public` enforces `TO authenticated` per-user RLS (`(select auth.uid()) = user_id`). Keep SQL migrations in `supabase/migrations/`.
-5. **Clean Builds:** `pnpm lint` and `pnpm build` must pass with zero errors.
+4. **Strict Supabase RLS:** Every table in `public` enforces `TO authenticated` per-user RLS (`(select auth.uid()) = user_id`). Keep SQL migrations in `supabase/migrations/` and apply them in order `01` → `09`.
+5. **Token handling:** WHOOP access and refresh tokens are stored with AES-256-GCM. Never log or document real tokens, webhook secrets, or owner emails.
+6. **Atomic writes:** Journal, task, habit, vault, and related mutations go through `SECURITY INVOKER` RPCs so RLS stays in force.
+7. **Universal capture:** `⌘K` / `Ctrl+K` opens Quick Capture (`Search | Note | Task | Link`) from anywhere in the shell.
+8. **Clean Builds:** `pnpm lint` and `pnpm build` must pass with zero errors.
+9. **Account surface:** Settings `AccountCard` stays email + privacy policy + sign out. Do not add password-reset UI.

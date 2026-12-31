@@ -1,9 +1,11 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type ClipboardEvent,
@@ -14,6 +16,7 @@ import { Plus, Undo2, X } from 'lucide-react';
 import { computeElapsedMs, formatFocusClock, useLiveNowMs } from '@/components/AmbientTabController';
 import { useOS } from '@/components/OSProvider';
 import { formatBottlesLabel, formatDateShort, getClientTodayDate } from '@/lib/format';
+import { searchOS, type OSSearchResult } from '@/lib/os/search';
 import type { Goal, Task, VaultKind } from '@/types/os';
 
 const FOCUS_CLASS =
@@ -42,7 +45,19 @@ const VAULT_KINDS: Array<{ id: VaultKind; label: string }> = [
   { id: 'reference', label: 'Reference' },
 ];
 
-type CaptureMode = 'note' | 'task' | 'link';
+export type CaptureTab = 'search' | 'note' | 'task' | 'link';
+
+type CaptureMode = CaptureTab;
+
+type PaletteCommand = {
+  id: string;
+  label: string;
+  run: () => void;
+};
+
+type PaletteRow =
+  | { id: string; type: 'command'; command: PaletteCommand }
+  | { id: string; type: 'result'; result: OSSearchResult };
 
 function nextFreeMitSlot(tasks: Task[], todayDate: string): 1 | 2 | 3 | null {
   const used = new Set(
@@ -79,6 +94,24 @@ function hostnameTitle(url: string): string {
   }
 }
 
+function isImeComposing(event: KeyboardEvent<HTMLElement>): boolean {
+  return event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+}
+
+function taskCaptureTitle(text: string): string | null {
+  const lower = text.toLowerCase();
+  if (lower.startsWith('[] ')) return text.slice(3);
+  if (lower.startsWith('todo ')) return text.slice(5);
+  return null;
+}
+
+function commandMatches(label: string, query: string): boolean {
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+  const haystack = label.toLowerCase();
+  return tokens.every((token) => haystack.includes(token));
+}
+
 function HorizonSelect({
   goals,
   value,
@@ -111,10 +144,13 @@ function HorizonSelect({
 export function QuickCapturePalette({
   open,
   onOpenChange,
+  initialTab = 'note',
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  initialTab?: CaptureTab;
 }) {
+  const router = useRouter();
   const {
     data,
     activeFocus,
@@ -128,16 +164,20 @@ export function QuickCapturePalette({
     resumeFocus,
     completeFocus,
     discardFocus,
+    syncWhoop,
   } = useOS();
   const titleId = useId();
   const noteInputId = useId();
+  const searchInputId = useId();
   const linkTitleId = useId();
   const linkUrlId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const noteInputRef = useRef<HTMLInputElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const linkTitleRef = useRef<HTMLInputElement>(null);
+  const selectedRowRef = useRef<HTMLButtonElement>(null);
 
-  const [mode, setMode] = useState<CaptureMode>('note');
+  const [mode, setMode] = useState<CaptureMode>(initialTab);
   const [note, setNote] = useState('');
   const [noteError, setNoteError] = useState<string | null>(null);
   const [noteSaved, setNoteSaved] = useState(false);
@@ -157,6 +197,9 @@ export function QuickCapturePalette({
   const [focusShort, setFocusShort] = useState(false);
   const [finishOpen, setFinishOpen] = useState(false);
   const [focusRating, setFocusRating] = useState<number | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchIndex, setSearchIndex] = useState(0);
+  const [commandError, setCommandError] = useState<string | null>(null);
   const pickerKey = open ? (activeFocus?.id ?? '') : '';
   const [trackedPickerKey, setTrackedPickerKey] = useState(pickerKey);
   if (pickerKey !== trackedPickerKey) {
@@ -165,6 +208,18 @@ export function QuickCapturePalette({
     setFocusRating(null);
     setFocusShort(false);
     if (!activeFocus) setFocusError(null);
+  }
+
+  const openKey = open ? `open:${initialTab}` : 'closed';
+  const [trackedOpenKey, setTrackedOpenKey] = useState(openKey);
+  if (openKey !== trackedOpenKey) {
+    setTrackedOpenKey(openKey);
+    if (open) {
+      setMode(initialTab);
+      setSearchQuery('');
+      setSearchIndex(0);
+      setCommandError(null);
+    }
   }
 
   const todayDate = data ? getClientTodayDate(data.timezone) : null;
@@ -179,9 +234,123 @@ export function QuickCapturePalette({
   const activeGoals = data?.goals.filter((goal) => goal.status === 'active') ?? [];
   const liveFocusClock = Boolean(open && activeFocus && !activeFocus.pausedAt);
   const nowMs = useLiveNowMs(liveFocusClock);
+  const pendingTaskTitle = mode === 'note' ? taskCaptureTitle(note) : null;
+
+  function closePalette() {
+    const dialog = dialogRef.current;
+    if (dialog?.open) {
+      dialog.close();
+      return;
+    }
+    resetCaptureUi();
+    onOpenChange(false);
+  }
+
+  const commands = useMemo<PaletteCommand[]>(() => {
+    const list: PaletteCommand[] = [];
+    if (data && todayDate) {
+      list.push({
+        id: 'cmd-water',
+        label: 'Log +1 water bottle',
+        run: () => {
+          setCommandError(null);
+          void logWater(bottleSizeMl, todayDate).then((result) => {
+            if (!result.ok) setCommandError(result.error || 'Could not log water.');
+          });
+        },
+      });
+    }
+    if (!activeFocus) {
+      list.push({
+        id: 'cmd-focus',
+        label: 'Start 25m focus block',
+        run: () => {
+          setCommandError(null);
+          startFocus({ subject: 'Deep work', mode: 'pomodoro', plannedMin: 25, kind: 'deep_work' });
+        },
+      });
+    }
+    if (data?.whoop.connected) {
+      list.push({
+        id: 'cmd-whoop',
+        label: 'Sync WHOOP now',
+        run: () => {
+          setCommandError(null);
+          void syncWhoop('incremental').then((result) => {
+            if (!result.ok && result.code !== 'sync_in_progress') {
+              setCommandError(result.error || 'WHOOP sync could not complete.');
+            }
+          });
+        },
+      });
+    }
+    list.push(
+      {
+        id: 'cmd-vault',
+        label: 'Open Vault',
+        run: () => {
+          router.push('/today?view=vault');
+          closePalette();
+        },
+      },
+      {
+        id: 'cmd-review',
+        label: 'Open Weekly Review',
+        run: () => {
+          router.push('/journal?view=review');
+          closePalette();
+        },
+      },
+      {
+        id: 'cmd-settings',
+        label: 'Open Settings',
+        run: () => {
+          router.push('/settings');
+          closePalette();
+        },
+      },
+    );
+    return list;
+    // closePalette is recreated each render; command actions only need current router/dialog.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    activeFocus,
+    bottleSizeMl,
+    data,
+    logWater,
+    router,
+    startFocus,
+    syncWhoop,
+    todayDate,
+  ]);
+
+  const searchRows = useMemo<PaletteRow[]>(() => {
+    const query = searchQuery.trim();
+    const visibleCommands = query
+      ? commands.filter((command) => commandMatches(command.label, query))
+      : commands.slice(0, 4);
+    const rows: PaletteRow[] = visibleCommands.map((command) => ({
+      id: command.id,
+      type: 'command',
+      command,
+    }));
+    if (data && query) {
+      for (const result of searchOS(data, query)) {
+        rows.push({ id: result.id, type: 'result', result });
+      }
+    }
+    return rows;
+  }, [commands, data, searchQuery]);
+
+  const searchQueryKey = `${searchQuery}::${searchRows.length}`;
+  const [trackedSearchKey, setTrackedSearchKey] = useState(searchQueryKey);
+  if (searchQueryKey !== trackedSearchKey) {
+    setTrackedSearchKey(searchQueryKey);
+    setSearchIndex(0);
+  }
 
   function resetCaptureUi() {
-    setMode('note');
+    setMode(initialTab);
     setAddAsTop3(true);
     setTaskGoalId('');
     setTaskSavedAs(null);
@@ -197,16 +366,13 @@ export function QuickCapturePalette({
     setFocusShort(false);
     setFinishOpen(false);
     setFocusRating(null);
+    setSearchQuery('');
+    setSearchIndex(0);
+    setCommandError(null);
   }
 
   function close() {
-    const dialog = dialogRef.current;
-    if (dialog?.open) {
-      dialog.close();
-      return;
-    }
-    resetCaptureUi();
-    onOpenChange(false);
+    closePalette();
   }
 
   useEffect(() => {
@@ -216,6 +382,7 @@ export function QuickCapturePalette({
       if (!dialog.open) dialog.showModal();
       const frame = window.requestAnimationFrame(() => {
         if (mode === 'link') linkTitleRef.current?.focus();
+        else if (mode === 'search') searchInputRef.current?.focus();
         else noteInputRef.current?.focus();
       });
       return () => window.cancelAnimationFrame(frame);
@@ -259,6 +426,10 @@ export function QuickCapturePalette({
       };
     }
   }, []);
+
+  useEffect(() => {
+    selectedRowRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [searchIndex, mode]);
 
   function captureUrl(url: string) {
     setMode('link');
@@ -362,6 +533,10 @@ export function QuickCapturePalette({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (mode === 'search') {
+      runSelectedSearchRow();
+      return;
+    }
     if (mode === 'task') saveTask();
     else if (mode === 'link') saveLink();
     else saveNote();
@@ -369,7 +544,7 @@ export function QuickCapturePalette({
 
   function handleInputKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key !== 'Enter') return;
-    if (event.nativeEvent.isComposing) {
+    if (isImeComposing(event)) {
       event.preventDefault();
       return;
     }
@@ -377,6 +552,36 @@ export function QuickCapturePalette({
     if (mode === 'task') saveTask();
     else if (mode === 'link') saveLink();
     else saveNote();
+  }
+
+  function runSelectedSearchRow() {
+    const row = searchRows[searchIndex] ?? searchRows[0];
+    if (!row) return;
+    if (row.type === 'command') {
+      row.command.run();
+      return;
+    }
+    router.push(row.result.href);
+    close();
+  }
+
+  function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (searchRows.length === 0) return;
+      setSearchIndex((current) => {
+        if (event.key === 'ArrowDown') return (current + 1) % searchRows.length;
+        return (current - 1 + searchRows.length) % searchRows.length;
+      });
+      return;
+    }
+    if (event.key !== 'Enter') return;
+    if (isImeComposing(event)) {
+      event.preventDefault();
+      return;
+    }
+    event.preventDefault();
+    runSelectedSearchRow();
   }
 
   function handleLogWater(amountMl: number) {
@@ -445,6 +650,14 @@ export function QuickCapturePalette({
     setFocusError(null);
   }
 
+  function focusModeInput(nextMode: CaptureMode) {
+    window.requestAnimationFrame(() => {
+      if (nextMode === 'link') linkTitleRef.current?.focus();
+      else if (nextMode === 'search') searchInputRef.current?.focus();
+      else noteInputRef.current?.focus();
+    });
+  }
+
   const clockStr = activeFocus ? formatFocusClock(activeFocus, nowMs) : '';
   const focusPaused = Boolean(activeFocus?.pausedAt);
   const canSave =
@@ -492,6 +705,7 @@ export function QuickCapturePalette({
         >
           {(
             [
+              { id: 'search', label: 'Search' },
               { id: 'note', label: 'Note' },
               { id: 'task', label: 'Task' },
               { id: 'link', label: 'Link' },
@@ -512,10 +726,8 @@ export function QuickCapturePalette({
                   setNoteSaved(false);
                   setTaskSavedAs(null);
                   setLinkSaved(false);
-                  window.requestAnimationFrame(() => {
-                    if (tab.id === 'link') linkTitleRef.current?.focus();
-                    else noteInputRef.current?.focus();
-                  });
+                  setCommandError(null);
+                  focusModeInput(tab.id);
                 }}
                 className={`inline-flex min-h-8 items-center justify-center rounded-full px-3 font-body text-[12px] font-medium transition-colors duration-100 ${FOCUS_CLASS} ${
                   selected
@@ -531,7 +743,92 @@ export function QuickCapturePalette({
 
         <div className="flex flex-col gap-3 px-4 py-3.5">
           <section className="flex flex-col gap-2">
-            {mode === 'link' ? (
+            {mode === 'search' ? (
+              <form onSubmit={handleSubmit} className="flex flex-col gap-2">
+                <label className="sr-only" htmlFor={searchInputId}>
+                  Search
+                </label>
+                <input
+                  ref={searchInputRef}
+                  id={searchInputId}
+                  type="search"
+                  autoComplete="off"
+                  autoFocus
+                  placeholder="Search notes, tasks, vault, workouts, reviews, or type a command…"
+                  value={searchQuery}
+                  onChange={(event) => {
+                    setSearchQuery(event.target.value);
+                    if (commandError) setCommandError(null);
+                  }}
+                  onKeyDown={handleSearchKeyDown}
+                  className={`min-h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-low px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline disabled:opacity-60 sm:text-[14px] ${FOCUS_CLASS}`}
+                />
+                <div className="flex max-h-64 flex-col gap-1 overflow-y-auto" role="listbox" aria-label="Search results">
+                  {searchRows.length === 0 ? (
+                    <p className="px-1 py-2 font-body text-[12px] text-on-surface-muted">
+                      {searchQuery.trim() ? 'No matches' : 'No commands available'}
+                    </p>
+                  ) : (
+                    searchRows.map((row, index) => {
+                      const selected = index === searchIndex;
+                      const title = row.type === 'command' ? row.command.label : row.result.title;
+                      const subtitle =
+                        row.type === 'command'
+                          ? 'Command'
+                          : [row.result.subtitle, row.result.badge].filter(Boolean).join(' · ');
+                      return (
+                        <button
+                          key={row.id}
+                          ref={selected ? selectedRowRef : undefined}
+                          type="button"
+                          role="option"
+                          aria-selected={selected}
+                          onMouseEnter={() => setSearchIndex(index)}
+                          onClick={() => {
+                            setSearchIndex(index);
+                            if (row.type === 'command') row.command.run();
+                            else {
+                              router.push(row.result.href);
+                              close();
+                            }
+                          }}
+                          className={`flex min-h-11 w-full flex-col items-start justify-center rounded-xl border px-3 py-2 text-left transition-colors duration-100 ${FOCUS_CLASS} ${
+                            selected
+                              ? 'border-outline bg-surface-container text-on-surface'
+                              : 'border-transparent bg-surface text-on-surface-variant hover:border-outline-subtle hover:bg-surface-container-low hover:text-on-surface'
+                          }`}
+                        >
+                          <span className="flex w-full items-center gap-2">
+                            <span className="min-w-0 flex-1 truncate font-body text-[13px] text-on-surface">
+                              {title}
+                            </span>
+                            {row.type === 'result' && row.result.badge ? (
+                              <span className="shrink-0 rounded-full border border-outline-subtle px-2 py-0.5 font-mono text-[10px] text-on-surface-muted">
+                                {row.result.badge}
+                              </span>
+                            ) : (
+                              <span className="shrink-0 font-mono text-[10px] text-on-surface-muted">
+                                {row.type === 'command' ? 'Command' : row.result.kind}
+                              </span>
+                            )}
+                          </span>
+                          {row.type === 'result' ? (
+                            <span className="mt-0.5 w-full truncate font-body text-[12px] text-on-surface-muted">
+                              {subtitle}
+                            </span>
+                          ) : null}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+                {commandError ? (
+                  <p role="alert" className="font-body text-[12px] text-on-surface-variant">
+                    {commandError}
+                  </p>
+                ) : null}
+              </form>
+            ) : mode === 'link' ? (
               <form onSubmit={handleSubmit} className="flex flex-col gap-2">
                 <div className="flex items-center gap-2">
                   <label className="sr-only" htmlFor={linkTitleId}>
@@ -634,7 +931,16 @@ export function QuickCapturePalette({
                   }
                   value={note}
                   onChange={(event) => {
-                    setNote(event.target.value);
+                    const next = event.target.value;
+                    if (mode === 'note' && next === '/') {
+                      setMode('search');
+                      setNote('');
+                      setSearchQuery('');
+                      setSearchIndex(0);
+                      focusModeInput('search');
+                      return;
+                    }
+                    setNote(next);
                     if (noteError) setNoteError(null);
                     if (noteSaved) setNoteSaved(false);
                     if (taskError) setTaskError(null);
@@ -653,6 +959,21 @@ export function QuickCapturePalette({
                 </button>
               </form>
             )}
+            {mode === 'note' && pendingTaskTitle != null ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setNote(pendingTaskTitle);
+                  setMode('task');
+                  setNoteSaved(false);
+                  setNoteError(null);
+                  focusModeInput('task');
+                }}
+                className={`inline-flex min-h-11 w-fit items-center justify-center rounded-full border border-outline-subtle bg-surface px-3 font-body text-[12px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
+              >
+                Capture as Task instead
+              </button>
+            ) : null}
             {mode === 'task' && (showTop3Chip || activeGoals.length > 0) ? (
               <div className="flex flex-wrap items-center gap-1.5">
                 {showTop3Chip ? (
@@ -887,7 +1208,7 @@ export function QuickCapturePalette({
 
         <footer className="hidden border-t border-outline-subtle px-4 py-2.5 sm:flex">
           <p className="font-mono text-[11px] text-on-surface-muted">
-            Esc to close · #tag inline notes
+            Esc to close · / to search · #tag inline notes
           </p>
         </footer>
       </div>

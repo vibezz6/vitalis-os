@@ -26,6 +26,7 @@ import {
 import type {
   BaselineMetric,
   CalibrationProgress,
+  CircadianFocusWindow,
   ExecutionConsistency,
   ExerciseGhost,
   HabitRecoveryImpact,
@@ -725,6 +726,7 @@ function SelectedDayBar({
   const rhr = num(m?.resting_heart_rate);
   const sleep = num(m?.sleep_duration_min);
   const strain = num(m?.strain);
+  const steps = num(m?.step_count);
   const { byDay, goalBottles, bottleSizeMl } = data.hydration;
   const waterMl = byDay[selectedDate] ?? 0;
   const showWater = waterMl > 0 || selectedDate === data.todayDate;
@@ -780,6 +782,9 @@ function SelectedDayBar({
         {rhr != null ? <Readout label="RHR" value={fmt(rhr, 0, ' bpm')} tone="text-on-surface-variant" /> : null}
         {sleep != null ? <Readout label="Sleep" value={formatMinutes(sleep)} tone="text-sleep-indigo" /> : null}
         {strain != null ? <Readout label="Strain" value={fmt(strain, 1)} tone="text-on-surface-variant" /> : null}
+        {steps != null && steps > 0 ? (
+          <Readout label="Steps" value={`${Math.round(steps).toLocaleString()} steps`} />
+        ) : null}
         {showWater ? (
           <Readout
             label="Water"
@@ -1142,6 +1147,21 @@ function SleepCard({
           </span>
         </div>
       </header>
+
+      <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="flex flex-col gap-0.5">
+          <dt className={LABEL}>Consistency</dt>
+          <dd className={`${METRIC_SM} text-on-surface`}>
+            {sleep.avgConsistency != null ? `${Math.round(sleep.avgConsistency)}%` : '—'}
+          </dd>
+        </div>
+        <div className="flex flex-col gap-0.5">
+          <dt className={LABEL}>Avg need</dt>
+          <dd className={`${METRIC_SM} text-sleep-indigo`}>
+            {sleep.avgNeedMin != null ? formatMinutes(sleep.avgNeedMin) : '—'}
+          </dd>
+        </div>
+      </dl>
 
       {nights.length >= 1 && nights.length <= 3 ? (
         <SleepBreakdown nights={nights} selection={selection} timezone={timezone} />
@@ -1840,9 +1860,31 @@ function ReadinessBadge({ state }: { state: InsightReadiness }) {
   );
 }
 
+function focusSplitCopy(study: SleepStudyCorrelation): string | null {
+  if (study.studyOnlySessions === study.totalStudySessions) return null;
+  return `All focus (${study.totalStudySessions}) · Study (${study.studyOnlySessions})`;
+}
+
+function CircadianFocusLine({ window }: { window: CircadianFocusWindow }) {
+  if (window.bestBucket == null || window.label == null || window.avgFocus == null) return null;
+  return (
+    <p className={`${METRIC_SM} text-on-surface-variant`}>
+      {`Peak focus window · ${window.label} (${window.avgFocus.toFixed(1)}/5 · ${formatMinutes(window.totalMinutes)} · n=${window.ratedSessions})`}
+    </p>
+  );
+}
+
 function PersonalIntelligence({ insights }: { insights: PersonalInsights }) {
-  const { workoutTiming, sleepToStudy, hydrationImpact, executionConsistency, recoveryZoneExecution, habitRecoveryImpact } =
-    insights;
+  const {
+    workoutTiming,
+    sleepToStudy,
+    hydrationImpact,
+    executionConsistency,
+    recoveryZoneExecution,
+    habitRecoveryImpact,
+    circadianFocusWindow,
+    nextUnlocks,
+  } = insights;
   const showTiming = isUnlocked(workoutTiming.state);
   const showStudy = isUnlocked(sleepToStudy.state);
   const showHydration = isUnlocked(hydrationImpact.state);
@@ -1854,9 +1896,17 @@ function PersonalIntelligence({ insights }: { insights: PersonalInsights }) {
     !showTiming || !showStudy || !showHydration || !showRecoveryZone || !showHabitRecovery;
 
   const paired: ReactNode[] = [];
-  if (showStudy) paired.push(<SleepStudyPanel key="study" study={sleepToStudy} />);
+  if (showStudy) {
+    paired.push(
+      <SleepStudyPanel key="study" study={sleepToStudy} circadian={circadianFocusWindow} />,
+    );
+  }
   if (showHydration) paired.push(<HydrationPanel key="hydration" hydration={hydrationImpact} />);
-  if (showStudyBreakdown) paired.push(<StudyBreakdownPanel key="breakdown" study={sleepToStudy} />);
+  if (showStudyBreakdown) {
+    paired.push(
+      <StudyBreakdownPanel key="breakdown" study={sleepToStudy} circadian={circadianFocusWindow} />,
+    );
+  }
   if (showRecoveryZone) {
     paired.push(<RecoveryZoneExecutionPanel key="recovery-zone" execution={recoveryZoneExecution} />);
   }
@@ -1883,6 +1933,19 @@ function PersonalIntelligence({ insights }: { insights: PersonalInsights }) {
         <div className={`grid grid-cols-1 items-stretch gap-6 ${paired.length > 1 ? 'lg:grid-cols-2' : ''}`}>
           {paired}
         </div>
+      ) : null}
+
+      {nextUnlocks.length > 0 ? (
+        <footer className={`${PANEL} flex flex-col gap-2 px-5 py-3 sm:px-6`}>
+          <p className="font-body text-[12px] leading-4 text-on-surface-muted">What unlocks next</p>
+          <ul className="flex flex-col gap-1">
+            {nextUnlocks.map((hint) => (
+              <li key={hint.id} className={`${METRIC_SM} text-on-surface-variant`}>
+                {hint.label} · {hint.remaining}
+              </li>
+            ))}
+          </ul>
+        </footer>
       ) : null}
     </section>
   );
@@ -2105,7 +2168,13 @@ function studyHours(minutes: number): string {
   return `${(minutes / 60).toFixed(1)}h`;
 }
 
-function SleepStudyPanel({ study }: { study: SleepStudyCorrelation }) {
+function SleepStudyPanel({
+  study,
+  circadian,
+}: {
+  study: SleepStudyCorrelation;
+  circadian: CircadianFocusWindow;
+}) {
   const rows: ComparisonRow[] = [
     {
       label: 'Avg Study Time',
@@ -2133,11 +2202,12 @@ function SleepStudyPanel({ study }: { study: SleepStudyCorrelation }) {
         state={study.state}
         meta={
           <span className={`${METRIC_SM} text-on-surface-muted`}>
-            {studyHours(study.totalStudyMinutes)} · {study.totalStudySessions}{' '}
-            {plural(study.totalStudySessions, 'session', 'sessions')}
+            {focusSplitCopy(study) ??
+              `${studyHours(study.totalStudyMinutes)} · ${study.totalStudySessions} ${plural(study.totalStudySessions, 'session', 'sessions')}`}
           </span>
         }
       />
+      <CircadianFocusLine window={circadian} />
       <ComparisonBox
         caption="Study output after 7.5 or more hours of sleep compared with under 7 hours"
         leftTitle={`7.5h+ sleep (n=${study.highSleepStudyDays})`}
@@ -2149,8 +2219,15 @@ function SleepStudyPanel({ study }: { study: SleepStudyCorrelation }) {
   );
 }
 
-function StudyBreakdownPanel({ study }: { study: SleepStudyCorrelation }) {
+function StudyBreakdownPanel({
+  study,
+  circadian,
+}: {
+  study: SleepStudyCorrelation;
+  circadian: CircadianFocusWindow;
+}) {
   const best = study.byTimeOfDay.find((w) => w.bucket === study.bestStudyWindow);
+  const splitCopy = focusSplitCopy(study);
   return (
     <section aria-labelledby="intel-study-breakdown" className={INTEL_PANEL}>
       <PanelHeader id="intel-study-breakdown" title="Study Breakdown" />
@@ -2168,6 +2245,7 @@ function StudyBreakdownPanel({ study }: { study: SleepStudyCorrelation }) {
         <div className="flex flex-col gap-1">
           <dt className={LABEL}>Sessions</dt>
           <dd className={`${METRIC_LG} text-on-surface`}>{study.totalStudySessions}</dd>
+          {splitCopy ? <p className={`${METRIC_SM} text-on-surface-muted`}>{splitCopy}</p> : null}
         </div>
         {best ? (
           <div className="flex flex-col gap-1">
@@ -2176,6 +2254,7 @@ function StudyBreakdownPanel({ study }: { study: SleepStudyCorrelation }) {
           </div>
         ) : null}
       </dl>
+      <CircadianFocusLine window={circadian} />
       <SubjectList study={study} />
     </section>
   );

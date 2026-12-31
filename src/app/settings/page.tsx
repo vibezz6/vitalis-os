@@ -1,6 +1,13 @@
 'use client';
 
-import { Suspense, useEffect, useState, type ReactNode, type SubmitEvent } from 'react';
+import {
+  Suspense,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+  type SubmitEvent,
+} from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -32,6 +39,13 @@ import {
   isValidTimeZone,
 } from '@/lib/format';
 import { isSubstantiveWhoopDay } from '@/lib/analytics/insights';
+import {
+  playQuietFocusChime,
+  readFocusAlertPrefs,
+  subscribeFocusAlertPrefs,
+  writeFocusAlertPrefs,
+  type FocusAlertPrefs,
+} from '@/lib/focus-alerts';
 import { EQUIPMENT_LABELS, MUSCLE_LABELS } from '@/lib/gym/catalog';
 import type { EquipmentType, Goal, Habit, MuscleGroup, OSPayload, Profile, WhoopErrorCode } from '@/types/os';
 
@@ -100,6 +114,80 @@ function plural(n: number, one: string, many: string): string {
 
 function isSectionId(value: string): value is SectionId {
   return SECTIONS.some((section) => section.id === value);
+}
+
+function formatRelativeTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '—';
+  const diffMin = Math.max(0, Math.round((Date.now() - dt.getTime()) / 60_000));
+  if (diffMin < 1) return 'just now';
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHrs = Math.floor(diffMin / 60);
+  if (diffHrs < 24) return `${diffHrs}h ago`;
+  const diffDays = Math.floor(diffHrs / 24);
+  return `${diffDays}d ago`;
+}
+
+const LAST_EXPORT_KEY = 'malexos:last-export-at';
+const DEFAULT_FOCUS_ALERT_PREFS: FocusAlertPrefs = { sound: false, notify: false };
+
+function getFocusAlertPrefsSnapshot(): string {
+  return JSON.stringify(readFocusAlertPrefs());
+}
+
+function getFocusAlertPrefsServerSnapshot(): string {
+  return JSON.stringify(DEFAULT_FOCUS_ALERT_PREFS);
+}
+
+function parseFocusAlertPrefs(raw: string): FocusAlertPrefs {
+  try {
+    const parsed = JSON.parse(raw) as Partial<FocusAlertPrefs>;
+    return {
+      sound: parsed.sound === true,
+      notify: parsed.notify === true,
+    };
+  } catch {
+    return { ...DEFAULT_FOCUS_ALERT_PREFS };
+  }
+}
+
+function backupCaption(iso: string | null): string {
+  if (!iso) return 'No local backup yet';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return 'No local backup yet';
+  if (Date.now() - ms > 30 * 86_400_000) return 'Backup older than 30 days';
+  return `Last backup · ${formatRelativeTime(iso)}`;
+}
+
+function clipperBookmarklet(origin: string): string {
+  return `javascript:void(window.open('${origin}/capture?url='+encodeURIComponent(location.href)+'&title='+encodeURIComponent(document.title),'_blank'))`;
+}
+
+const LAST_EXPORT_EVENT = 'malexos:last-export-at';
+
+function subscribeLastExport(cb: () => void): () => void {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === LAST_EXPORT_KEY || event.key === null) cb();
+  };
+  window.addEventListener('storage', onStorage);
+  window.addEventListener(LAST_EXPORT_EVENT, cb);
+  return () => {
+    window.removeEventListener('storage', onStorage);
+    window.removeEventListener(LAST_EXPORT_EVENT, cb);
+  };
+}
+
+function getLastExportSnapshot(): string {
+  try {
+    return window.localStorage.getItem(LAST_EXPORT_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function getLastExportServerSnapshot(): string {
+  return '';
 }
 
 export default function SettingsPage() {
@@ -253,7 +341,7 @@ function WhoopCard({ data, whoopParam }: { data: OSPayload; whoopParam: string |
   const [localSyncError, setLocalSyncError] = useState<string | null>(null);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
-  const { connected, lastSyncedAt, lastSyncError, lastSyncErrorCode } = data.whoop;
+  const { connected, lastSyncedAt, lastWebhookAt, lastSyncError, lastSyncErrorCode } = data.whoop;
   const oauth =
     whoopParam && Object.prototype.hasOwnProperty.call(OAUTH_MESSAGES, whoopParam)
       ? OAUTH_MESSAGES[whoopParam]
@@ -360,6 +448,9 @@ function WhoopCard({ data, whoopParam }: { data: OSPayload; whoopParam: string |
           <span className="font-mono text-[14px] leading-5 text-on-surface tabular-nums">
             {formatLastSynced(lastSyncedAt, data.timezone)}
           </span>
+          {lastWebhookAt ? (
+            <span className={MONO}>Last webhook · {formatRelativeTime(lastWebhookAt)}</span>
+          ) : null}
         </div>
         <button
           type="button"
@@ -1049,6 +1140,9 @@ function LifeOSCard({ data }: { data: OSPayload }) {
         )}
       </div>
 
+      <FocusTimerAlertsBlock />
+      <VaultWebClipperBlock />
+
       <FeedbackLine feedback={feedback} />
 
       <footer className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-outline-subtle pt-4">
@@ -1198,6 +1292,22 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const lastExportRaw = useSyncExternalStore(
+    subscribeLastExport,
+    getLastExportSnapshot,
+    getLastExportServerSnapshot,
+  );
+  const lastExportAt = lastExportRaw || null;
+
+  function recordLocalExport() {
+    const iso = new Date().toISOString();
+    try {
+      window.localStorage.setItem(LAST_EXPORT_KEY, iso);
+      window.dispatchEvent(new Event(LAST_EXPORT_EVENT));
+    } catch {
+      // Local backup reminder is best-effort if storage is unavailable.
+    }
+  }
 
   const customExercises = data.customExercises;
   const userTemplates = data.workoutTemplates.filter((t) => !t.isBuiltIn);
@@ -1547,17 +1657,157 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
         <FeedbackLine feedback={feedback} />
       </div>
 
-      <footer className="flex flex-wrap items-center gap-2 border-t border-outline-subtle pt-4">
-        <a href="/api/export?format=json" download className={BTN_SECONDARY}>
-          <Download className="h-4 w-4" aria-hidden="true" />
-          Export JSON backup
-        </a>
-        <a href="/api/export?format=csv" download className={BTN_SECONDARY}>
-          <Download className="h-4 w-4" aria-hidden="true" />
-          Export daily CSV
-        </a>
+      <footer className="flex flex-col gap-2 border-t border-outline-subtle pt-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href="/api/export?format=json"
+            download
+            onClick={recordLocalExport}
+            className={BTN_SECONDARY}
+          >
+            <Download className="h-4 w-4" aria-hidden="true" />
+            Export JSON backup
+          </a>
+          <a
+            href="/api/export?format=csv"
+            download
+            onClick={recordLocalExport}
+            className={BTN_SECONDARY}
+          >
+            <Download className="h-4 w-4" aria-hidden="true" />
+            Export daily CSV
+          </a>
+        </div>
+        <p className={MONO}>{backupCaption(lastExportAt)}</p>
       </footer>
     </section>
+  );
+}
+
+function FocusTimerAlertsBlock() {
+  const prefsRaw = useSyncExternalStore(
+    subscribeFocusAlertPrefs,
+    getFocusAlertPrefsSnapshot,
+    getFocusAlertPrefsServerSnapshot,
+  );
+  const prefs = parseFocusAlertPrefs(prefsRaw);
+  const [notifyNote, setNotifyNote] = useState<string | null>(null);
+
+  function toggleSound() {
+    writeFocusAlertPrefs({ ...prefs, sound: !prefs.sound });
+  }
+
+  async function toggleNotify() {
+    setNotifyNote(null);
+    if (prefs.notify) {
+      writeFocusAlertPrefs({ ...prefs, notify: false });
+      return;
+    }
+    if (!('Notification' in window)) {
+      setNotifyNote('This browser does not support notifications.');
+      return;
+    }
+    if (Notification.permission === 'denied') {
+      setNotifyNote('Notifications are blocked in this browser. Allow them in site settings if you want a quiet focus alert.');
+      return;
+    }
+    if (Notification.permission === 'default') {
+      try {
+        const permission = await Notification.requestPermission();
+        if (permission !== 'granted') {
+          setNotifyNote('Notifications stayed off. You can allow them later in the browser site settings.');
+          return;
+        }
+      } catch {
+        setNotifyNote('Could not request notification permission in this browser.');
+        return;
+      }
+    }
+    writeFocusAlertPrefs({ ...prefs, notify: true });
+  }
+
+  const toggleClass = `inline-flex min-h-11 items-center justify-center rounded-full border px-4 font-body text-[13px] font-medium transition-colors duration-100 ${FOCUS}`;
+
+  return (
+    <div className="flex flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-low/60 p-4 sm:p-5">
+      <h3 className={BLOCK_TITLE}>Focus Timer Alerts</h3>
+      <p className={CARD_DESC}>Optional quiet cues when a planned focus block finishes. Both stay off until you turn them on.</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          aria-pressed={prefs.sound}
+          onClick={toggleSound}
+          className={`${toggleClass} ${
+            prefs.sound
+              ? 'border-outline bg-surface text-on-surface'
+              : 'border-outline-subtle bg-surface text-on-surface-variant hover:border-outline hover:text-on-surface'
+          }`}
+        >
+          Quiet completion chime
+        </button>
+        <button
+          type="button"
+          onClick={() => playQuietFocusChime()}
+          className={`inline-flex min-h-11 items-center justify-center rounded-full px-3 font-body text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS}`}
+        >
+          Test
+        </button>
+      </div>
+      <div className="flex flex-col gap-2">
+        <button
+          type="button"
+          aria-pressed={prefs.notify}
+          onClick={() => void toggleNotify()}
+          className={`${toggleClass} self-start ${
+            prefs.notify
+              ? 'border-outline bg-surface text-on-surface'
+              : 'border-outline-subtle bg-surface text-on-surface-variant hover:border-outline hover:text-on-surface'
+          }`}
+        >
+          Browser notification
+        </button>
+        {notifyNote ? <p className={CARD_DESC}>{notifyNote}</p> : null}
+      </div>
+    </div>
+  );
+}
+
+function VaultWebClipperBlock() {
+  const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
+
+  async function copyBookmarklet() {
+    setCopyError(null);
+    const bookmarklet = clipperBookmarklet(window.location.origin);
+    try {
+      await navigator.clipboard.writeText(bookmarklet);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+      setCopyError('Could not copy the bookmarklet. Copy it from the browser address bar after opening /capture.');
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-low/60 p-4 sm:p-5">
+      <h3 className={BLOCK_TITLE}>Vault Web Clipper</h3>
+      <p className={CARD_DESC}>
+        Save the page you are reading into Vault. Copy the bookmarklet, then click it from any site.
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" onClick={() => void copyBookmarklet()} className={`${BTN_SECONDARY} min-h-11`}>
+          {copied ? 'Copied' : 'Copy bookmarklet'}
+        </button>
+        <Link
+          href="/capture"
+          className={`inline-flex min-h-11 items-center font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS}`}
+        >
+          Test /capture →
+        </Link>
+      </div>
+      {copyError ? <p className={CARD_DESC}>{copyError}</p> : null}
+    </div>
   );
 }
 

@@ -14,6 +14,7 @@ import {
   formatMinutes,
   formatTimeShort,
   getClientTodayDate,
+  getHourInTimeZone,
   getRecoveryBgClass,
   getRecoveryColorClass,
   getRecoveryStatusLabel,
@@ -41,6 +42,29 @@ function toNumber(value: number | null | undefined): number | null {
   if (value == null) return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
+}
+
+function totalSleepNeedMin(metric: {
+  sleep_need_baseline_min?: number | null;
+  sleep_debt_min?: number | null;
+  sleep_need_strain_min?: number | null;
+} | null): number | null {
+  const baseline = toNumber(metric?.sleep_need_baseline_min);
+  if (baseline == null) return null;
+  return baseline + (toNumber(metric?.sleep_debt_min) ?? 0) + (toNumber(metric?.sleep_need_strain_min) ?? 0);
+}
+
+function recoveryZoneFromScore(score: number): 'green' | 'amber' | 'red' {
+  if (score >= 67) return 'green';
+  if (score >= 34) return 'amber';
+  return 'red';
+}
+
+function isSundayOrMonday(dayDate: string): boolean {
+  const ms = Date.parse(`${dayDate}T12:00:00Z`);
+  if (!Number.isFinite(ms)) return false;
+  const dow = new Date(ms).getUTCDay();
+  return dow === 0 || dow === 1;
 }
 
 function formatBaselineDelta(delta: number, unit?: string): string | null {
@@ -279,6 +303,17 @@ function RecoveryCard({ data, insights }: { data: OSPayload; insights: PersonalI
     rhr != null
       ? formatBaselineDelta(insights.baselines.rhr.delta)
       : null;
+  const zone = recoveryScore != null ? recoveryZoneFromScore(recoveryScore) : null;
+  const zoneRow =
+    insights != null &&
+    insights.recoveryZoneExecution.state !== 'locked' &&
+    zone != null
+      ? insights.recoveryZoneExecution.zones.find((row) => row.zone === zone)
+      : undefined;
+  const pacingCue =
+    zoneRow != null && zoneRow.days >= 3 && zoneRow.avgFocusMin != null
+      ? `On ${zoneRow.zone} days · avg ${formatMinutes(zoneRow.avgFocusMin)} focus (n=${zoneRow.days})`
+      : null;
 
   return (
     <article className={CARD_CLASS}>
@@ -361,6 +396,7 @@ function RecoveryCard({ data, insights }: { data: OSPayload; insights: PersonalI
           skin != null ? `Skin ${skin.toFixed(1)}°C` : null,
         ]}
       />
+      {pacingCue ? <p className={MONO_CLASS}>{pacingCue}</p> : null}
     </article>
   );
 }
@@ -375,6 +411,9 @@ function SleepCard({ data }: { data: OSPayload }) {
   const efficiency = toNumber(primary?.sleep_efficiency);
   const respiratory = toNumber(primary?.respiratory_rate);
   const sleepDebt = toNumber(primary?.sleep_debt_min);
+  const consistency = toNumber(primary?.sleep_consistency);
+  const needMin = totalSleepNeedMin(primary);
+  const inBed = toNumber(primary?.total_in_bed_min);
   const start = shortTime(primary?.sleep_start, data.timezone);
   const end = shortTime(primary?.sleep_end, data.timezone);
 
@@ -438,6 +477,9 @@ function SleepCard({ data }: { data: OSPayload }) {
       <SecondaryLine
         parts={[
           efficiency != null ? `${Math.round(efficiency)}% eff` : null,
+          consistency != null ? `Consistency ${Math.round(consistency)}%` : null,
+          needMin != null ? `Need ${formatMinutes(needMin)}` : null,
+          inBed != null ? `In bed ${formatMinutes(inBed)}` : null,
           respiratory != null ? `${respiratory.toFixed(1)} rpm` : null,
           sleepDebt != null && sleepDebt > 0 ? `Debt ${formatMinutes(sleepDebt)}` : null,
           windowLabel,
@@ -459,6 +501,7 @@ function StrainCard({ data }: { data: OSPayload }) {
   const kilojoule = toNumber(strainSource?.kilojoule);
   const avgHr = toNumber(strainSource?.avg_hr);
   const maxHr = toNumber(strainSource?.max_hr);
+  const steps = toNumber(strainSource?.step_count);
   const hrParts = [
     avgHr != null ? `Avg ${Math.round(avgHr)}` : null,
     maxHr != null ? `Max ${Math.round(maxHr)}` : null,
@@ -484,7 +527,16 @@ function StrainCard({ data }: { data: OSPayload }) {
         label="Day strain out of 21"
       />
 
-      {hrParts.length > 0 ? <p className={MONO_CLASS}>{`${hrParts.join(' · ')} bpm`}</p> : null}
+      {hrParts.length > 0 || (steps != null && steps > 0) ? (
+        <p className={MONO_CLASS}>
+          {[
+            hrParts.length > 0 ? `${hrParts.join(' · ')} bpm` : null,
+            steps != null && steps > 0 ? `${Math.round(steps).toLocaleString()} steps` : null,
+          ]
+            .filter((part): part is string => part != null)
+            .join(' · ')}
+        </p>
+      ) : null}
     </article>
   );
 }
@@ -691,6 +743,65 @@ function QuickJournalCard({ data }: { data: OSPayload }) {
   );
 }
 
+function EveningShutdownStrip({ data }: { data: OSPayload }) {
+  const hour = getHourInTimeZone(new Date(), data.timezone);
+  if (hour < 17) return null;
+
+  const todayDate = data.todayDate;
+  const openMits = data.tasks.filter(
+    (task) =>
+      task.status === 'todo' && task.is_priority === true && task.scheduled_date === todayDate,
+  ).length;
+  const completedHabitIds = new Set(
+    data.habitLogs
+      .filter((log) => log.day_date === todayDate && log.completed === true)
+      .map((log) => log.habit_id),
+  );
+  const remainingDailyHabits = data.habits.filter(
+    (habit) =>
+      !habit.archived && habit.cadence === 'daily' && !completedHabitIds.has(habit.id),
+  ).length;
+  if (openMits === 0 && remainingDailyHabits === 0) return null;
+
+  const leftParts = ['Evening'];
+  if (openMits > 0) leftParts.push(`${openMits} open MITs`);
+  if (remainingDailyHabits > 0) leftParts.push(`${remainingDailyHabits} protocol left`);
+  const showWeeklyReview = isSundayOrMonday(todayDate);
+
+  return (
+    <section
+      aria-label="Evening shutdown"
+      className="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-2xl border border-outline-subtle bg-surface/85 px-4 py-2.5"
+    >
+      <p className="font-mono text-[12px] leading-4 text-on-surface-muted tabular-nums">
+        {leftParts.join(' · ')}
+      </p>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <Link
+          href="/today"
+          className={`inline-flex min-h-10 items-center font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+        >
+          Close day →
+        </Link>
+        <Link
+          href={`/journal?date=${todayDate}`}
+          className={`inline-flex min-h-10 items-center font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+        >
+          Evening journal →
+        </Link>
+        {showWeeklyReview ? (
+          <Link
+            href="/journal?view=review"
+            className={`inline-flex min-h-10 items-center font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+          >
+            Weekly review →
+          </Link>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
 function HomeDashboard({ data, insights }: { data: OSPayload; insights: PersonalInsights | null }) {
   const manifesto = data.profile.manifesto.trim();
 
@@ -723,6 +834,8 @@ function HomeDashboard({ data, insights }: { data: OSPayload; insights: Personal
           <QuickJournalCard data={data} />
         </section>
       </div>
+
+      <EveningShutdownStrip data={data} />
     </>
   );
 }

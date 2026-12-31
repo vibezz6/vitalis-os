@@ -1,16 +1,16 @@
 'use client';
 
 import {
-  useEffect,
   useId,
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
+import Link from 'next/link';
 import { ChevronDown, X } from 'lucide-react';
+import { formatFocusClock, useLiveNowMs } from '@/components/AmbientTabController';
 import { useOS } from '@/components/OSProvider';
 import { formatMinutes, getClientTodayDate, getTimeOfDayNow } from '@/lib/format';
 import type { FocusKind, StudySession, TimeOfDay } from '@/types/os';
@@ -45,8 +45,8 @@ const KIND_LABEL: Record<string, string> = {
   building: 'Building',
 };
 
-const STUDY_TIMER_KEY = 'malexos:study-timer:v1';
-const STUDY_TIMER_EVENT = 'malexos:study-timer';
+const FOCUS_CLASS =
+  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
 
 interface StudyQuickLoggerProps {
   dayDate: string;
@@ -54,66 +54,8 @@ interface StudyQuickLoggerProps {
   variant?: 'card' | 'embedded';
 }
 
-function pad2(n: number): string {
-  return String(n).padStart(2, '0');
-}
-
-function formatStopwatch(elapsedMs: number): string {
-  const totalSec = Math.max(0, Math.floor(elapsedMs / 1000));
-  const hours = Math.floor(totalSec / 3600);
-  const minutes = Math.floor((totalSec % 3600) / 60);
-  const seconds = totalSec % 60;
-  if (hours > 0) return `${hours}:${pad2(minutes)}:${pad2(seconds)}`;
-  return `${pad2(minutes)}:${pad2(seconds)}`;
-}
-
-function readStudyTimer(): number | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = window.localStorage.getItem(STUDY_TIMER_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { startedAt?: unknown } | null;
-    if (parsed && typeof parsed.startedAt === 'number' && Number.isFinite(parsed.startedAt)) {
-      return parsed.startedAt;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-function writeStudyTimer(startedAt: number | null) {
-  try {
-    if (startedAt == null) window.localStorage.removeItem(STUDY_TIMER_KEY);
-    else window.localStorage.setItem(STUDY_TIMER_KEY, JSON.stringify({ startedAt }));
-  } catch {
-    // Storage can be unavailable in private browsing; the in-memory timer still works.
-  }
-  try {
-    window.dispatchEvent(new Event(STUDY_TIMER_EVENT));
-  } catch {
-    // Ignore environments where Event dispatch is unavailable.
-  }
-}
-
-function subscribeStudyTimer(onStoreChange: () => void) {
-  function onStorage(event: StorageEvent) {
-    if (event.key === STUDY_TIMER_KEY || event.key === null) onStoreChange();
-  }
-  window.addEventListener('storage', onStorage);
-  window.addEventListener(STUDY_TIMER_EVENT, onStoreChange);
-  return () => {
-    window.removeEventListener('storage', onStorage);
-    window.removeEventListener(STUDY_TIMER_EVENT, onStoreChange);
-  };
-}
-
-function getStudyTimerSnapshot(): number | null {
-  return readStudyTimer();
-}
-
-function getStudyTimerServerSnapshot(): number | null {
-  return null;
+function isImeComposing(event: KeyboardEvent<HTMLInputElement>): boolean {
+  return event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
 }
 
 export function StudyQuickLogger({
@@ -121,9 +63,12 @@ export function StudyQuickLogger({
   sessions,
   variant = 'card',
 }: StudyQuickLoggerProps) {
-  const { data, logStudySession, deleteStudySession } = useOS();
+  const { data, activeFocus, startFocus, pauseFocus, resumeFocus, logStudySession, deleteStudySession } =
+    useOS();
   const uid = useId();
   const durationBtnRef = useRef<HTMLButtonElement>(null);
+  const liveFocus = Boolean(activeFocus && !activeFocus.pausedAt);
+  const nowMs = useLiveNowMs(liveFocus);
 
   const [open, setOpen] = useState(false);
   const [showMore, setShowMore] = useState(false);
@@ -139,20 +84,6 @@ export function StudyQuickLogger({
   const [kind, setKind] = useState<FocusKind>('study');
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState('');
-  const storedStartedAt = useSyncExternalStore(
-    subscribeStudyTimer,
-    getStudyTimerSnapshot,
-    getStudyTimerServerSnapshot,
-  );
-  const [memoryStartedAt, setMemoryStartedAt] = useState<number | null>(null);
-  const timerStartedAt = storedStartedAt ?? memoryStartedAt;
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    if (timerStartedAt == null) return;
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [timerStartedAt]);
 
   const recentSubjects = useMemo(() => {
     const seen = new Set<string>();
@@ -169,8 +100,7 @@ export function StudyQuickLogger({
   }, [data?.studySessions]);
 
   const totalMinutes = sessions.reduce((acc, s) => acc + s.duration_min, 0);
-  const timerClock =
-    timerStartedAt != null ? formatStopwatch(now - timerStartedAt) : null;
+  const timerClock = activeFocus ? formatFocusClock(activeFocus, nowMs) : null;
 
   function openForm() {
     setTimeOfDay(getTimeOfDayNow(data?.timezone));
@@ -178,32 +108,17 @@ export function StudyQuickLogger({
     setOpen(true);
   }
 
-  function startTimer() {
-    const startedAt = Date.now();
-    writeStudyTimer(startedAt);
-    setMemoryStartedAt(readStudyTimer() === startedAt ? null : startedAt);
-    setNow(startedAt);
-  }
-
-  function clearTimer() {
-    writeStudyTimer(null);
-    setMemoryStartedAt(null);
-  }
-
-  function stopAndFill() {
-    if (timerStartedAt == null) return;
-    const minutes = Math.max(
-      1,
-      Math.min(720, Math.round((Date.now() - timerStartedAt) / 60_000)),
-    );
-    setCustomDuration(String(minutes));
-    setTimeOfDay(getTimeOfDayNow(data?.timezone));
-    clearTimer();
-    setStatus(`Filled ${minutes} min from the focus timer.`);
+  function startLiveFocus() {
+    startFocus({
+      subject: subject.trim() || 'Study',
+      mode: 'stopwatch',
+      plannedMin: null,
+      kind,
+    });
   }
 
   function handleSubjectKeyDown(e: KeyboardEvent<HTMLInputElement>) {
-    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+    if (e.key === 'Enter' && !isImeComposing(e)) {
       // Do NOT prematurely submit when pressing Enter in Subject — move to duration
       e.preventDefault();
       durationBtnRef.current?.focus();
@@ -296,7 +211,7 @@ export function StudyQuickLogger({
               type="button"
               onClick={openForm}
               aria-label={`Focus timer running, ${timerClock}. Open log form.`}
-              className="inline-flex min-h-10 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-2.5 font-mono text-[11px] tabular-nums text-on-surface transition-colors duration-100 hover:border-outline"
+              className={`inline-flex min-h-11 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-2.5 font-mono text-[11px] tabular-nums text-on-surface transition-colors duration-100 hover:border-outline ${FOCUS_CLASS}`}
             >
               Timer {timerClock}
             </button>
@@ -312,7 +227,7 @@ export function StudyQuickLogger({
             }}
             aria-expanded={open}
             aria-controls={`${uid}-form`}
-            className="inline-flex min-h-10 shrink-0 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3.5 font-body text-[13px] font-medium text-on-surface transition-colors duration-100 hover:border-outline hover:bg-surface-container-high"
+            className={`inline-flex min-h-11 shrink-0 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3.5 font-body text-[13px] font-medium text-on-surface transition-colors duration-100 hover:border-outline hover:bg-surface-container-high ${FOCUS_CLASS}`}
           >
             {open ? 'Close' : '+ Log block'}
           </button>
@@ -338,7 +253,7 @@ export function StudyQuickLogger({
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
               onKeyDown={handleSubjectKeyDown}
-              className="min-h-11 w-full rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 focus:border-outline sm:text-[14px]"
+              className={`min-h-11 w-full rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 focus:border-outline sm:text-[14px] ${FOCUS_CLASS}`}
             />
             {recentSubjects.length > 0 ? (
               <div className="flex flex-wrap gap-1.5" role="group" aria-label="Recent subjects">
@@ -349,7 +264,7 @@ export function StudyQuickLogger({
                       key={item}
                       type="button"
                       onClick={() => setSubject(item)}
-                      className={`rounded-full border px-3 py-1 text-[12px] transition-colors duration-100 ${
+                      className={`rounded-full border px-3 py-1 text-[12px] transition-colors duration-100 ${FOCUS_CLASS} ${
                         active
                           ? 'border-primary bg-surface-container-high text-on-surface'
                           : 'border-outline-subtle bg-surface-container-low text-on-surface-muted hover:text-on-surface'
@@ -374,7 +289,7 @@ export function StudyQuickLogger({
                     type="button"
                     aria-pressed={active}
                     onClick={() => setKind(opt.value)}
-                    className={`min-h-10 rounded-lg border px-1 font-body text-[12px] transition-colors duration-100 ${
+                    className={`min-h-11 rounded-lg border px-1 font-body text-[12px] transition-colors duration-100 ${FOCUS_CLASS} ${
                       active
                         ? 'border-primary bg-surface-container-high text-on-surface'
                         : 'border-outline-subtle bg-surface-container-low text-on-surface-muted hover:text-on-surface'
@@ -389,33 +304,42 @@ export function StudyQuickLogger({
 
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-outline-subtle bg-surface-container-low px-3 py-2">
             <span className="font-body text-[12px] text-on-surface-muted">Focus Timer</span>
-            {timerStartedAt == null ? (
+            {activeFocus == null ? (
               <button
                 type="button"
-                onClick={startTimer}
-                className="inline-flex min-h-9 items-center justify-center rounded-full border border-outline-subtle bg-surface px-3 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface"
+                onClick={startLiveFocus}
+                className={`inline-flex min-h-11 items-center justify-center rounded-full border border-outline-subtle bg-surface px-3 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
               >
-                Start timer
+                Start live focus
               </button>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-mono text-[13px] tabular-nums text-on-surface" aria-live="off">
                   {timerClock}
                 </span>
-                <button
-                  type="button"
-                  onClick={stopAndFill}
-                  className="inline-flex min-h-9 items-center justify-center rounded-full border border-outline-subtle bg-surface px-3 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface"
+                {activeFocus.pausedAt ? (
+                  <button
+                    type="button"
+                    onClick={resumeFocus}
+                    className={`inline-flex min-h-11 items-center justify-center rounded-full border border-outline-subtle bg-surface px-3 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
+                  >
+                    Resume
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={pauseFocus}
+                    className={`inline-flex min-h-11 items-center justify-center rounded-full border border-outline-subtle bg-surface px-3 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
+                  >
+                    Pause
+                  </button>
+                )}
+                <Link
+                  href="/today"
+                  className={`inline-flex min-h-11 items-center font-body text-[13px] text-on-surface-muted hover:text-on-surface ${FOCUS_CLASS}`}
                 >
-                  Stop & fill
-                </button>
-                <button
-                  type="button"
-                  onClick={clearTimer}
-                  className="inline-flex min-h-9 items-center justify-center rounded-full px-2.5 font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface"
-                >
-                  Reset
-                </button>
+                  Finish on Today →
+                </Link>
               </div>
             )}
           </div>
@@ -435,7 +359,7 @@ export function StudyQuickLogger({
                       setDuration(preset);
                       setCustomDuration('');
                     }}
-                    className={`min-h-10 rounded-lg border font-mono text-[12px] tabular-nums transition-colors duration-100 ${
+                    className={`min-h-11 rounded-lg border font-mono text-[12px] tabular-nums transition-colors duration-100 ${FOCUS_CLASS} ${
                       active
                         ? 'border-primary bg-surface-container-high text-on-surface'
                         : 'border-outline-subtle bg-surface-container-low text-on-surface-muted hover:text-on-surface'
@@ -454,7 +378,7 @@ export function StudyQuickLogger({
                 placeholder="Min"
                 value={customDuration}
                 onChange={(e) => setCustomDuration(e.target.value)}
-                className="min-h-10 w-full rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-2 text-center font-mono text-[12px] text-on-surface tabular-nums placeholder:text-on-surface-muted/70 focus:border-outline"
+                className={`min-h-11 w-full rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-2 text-center font-mono text-[12px] text-on-surface tabular-nums placeholder:text-on-surface-muted/70 focus:border-outline ${FOCUS_CLASS}`}
               />
             </div>
           </div>
@@ -470,7 +394,7 @@ export function StudyQuickLogger({
                     type="button"
                     aria-pressed={active}
                     onClick={() => setFocus(active ? null : val)}
-                    className={`min-h-10 rounded-lg border font-mono text-[13px] tabular-nums transition-colors duration-100 ${
+                    className={`min-h-11 rounded-lg border font-mono text-[13px] tabular-nums transition-colors duration-100 ${FOCUS_CLASS} ${
                       active
                         ? 'border-primary bg-surface-container-high text-on-surface'
                         : 'border-outline-subtle bg-surface-container-low text-on-surface-muted hover:text-on-surface'
@@ -487,7 +411,7 @@ export function StudyQuickLogger({
             type="button"
             onClick={() => setShowMore((v) => !v)}
             aria-expanded={showMore}
-            className="inline-flex items-center gap-1 self-start font-body text-[12px] text-on-surface-muted hover:text-on-surface"
+            className={`inline-flex min-h-11 items-center gap-1 self-start font-body text-[12px] text-on-surface-muted hover:text-on-surface ${FOCUS_CLASS}`}
           >
             <ChevronDown
               className={`h-3.5 w-3.5 transition-transform duration-150 ${showMore ? 'rotate-180' : ''}`}
@@ -510,7 +434,7 @@ export function StudyQuickLogger({
                     placeholder="Chapter or problem set"
                     value={topic}
                     onChange={(e) => setTopic(e.target.value)}
-                    className="min-h-10 w-full rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3 py-1.5 font-body text-[14px] text-on-surface"
+                    className={`min-h-11 w-full rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3 py-1.5 font-body text-[14px] text-on-surface ${FOCUS_CLASS}`}
                   />
                 </div>
                 <div className="flex flex-col gap-1">
@@ -521,7 +445,7 @@ export function StudyQuickLogger({
                     id={`${uid}-tod`}
                     value={timeOfDay}
                     onChange={(e) => setTimeOfDay(e.target.value as TimeOfDay)}
-                    className="min-h-10 w-full rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3 py-1.5 font-body text-[14px] text-on-surface"
+                    className={`min-h-11 w-full rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3 py-1.5 font-body text-[14px] text-on-surface ${FOCUS_CLASS}`}
                   >
                     {TIME_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
@@ -542,7 +466,7 @@ export function StudyQuickLogger({
                   placeholder="Key takeaway or blocker"
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  className="min-h-10 w-full rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3 py-1.5 font-body text-[14px] text-on-surface"
+                  className={`min-h-11 w-full rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3 py-1.5 font-body text-[14px] text-on-surface ${FOCUS_CLASS}`}
                 />
               </div>
             </div>
@@ -556,7 +480,7 @@ export function StudyQuickLogger({
 
           <button
             type="submit"
-            className="inline-flex min-h-11 w-full items-center justify-center rounded-full bg-primary px-4 font-body text-[14px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90"
+            className={`inline-flex min-h-11 w-full items-center justify-center rounded-full bg-primary px-4 font-body text-[14px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 ${FOCUS_CLASS}`}
           >
             Save study block
           </button>
@@ -596,7 +520,7 @@ export function StudyQuickLogger({
                 type="button"
                 onClick={() => handleDelete(session)}
                 aria-label={`Delete ${session.subject} study block`}
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-on-surface-muted transition-colors duration-100 hover:bg-surface-container-low hover:text-on-surface"
+                className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-on-surface-muted transition-colors duration-100 hover:bg-surface-container-low hover:text-on-surface ${FOCUS_CLASS}`}
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>

@@ -92,6 +92,7 @@ interface WorkoutDraft {
   saveAsTemplate: boolean;
   templateName: string;
   lastSetDoneAt?: number | null;
+  restTargetSec?: number;
   exercises: DraftExercise[];
 }
 
@@ -122,6 +123,7 @@ interface SetPayload {
   set_number: number;
   reps: number;
   weight_lb: number;
+  rpe?: number | null;
 }
 
 interface SetHints {
@@ -159,9 +161,12 @@ const RECENCY_GROUPS: Array<{ group: MuscleGroup; label: string }> = [
   { group: 'back', label: 'Back' },
   { group: 'shoulders', label: 'Shoulders' },
   { group: 'arms', label: 'Arms' },
-  { group: 'core', label: 'Core' },
   { group: 'legs', label: 'Legs' },
+  { group: 'core', label: 'Core' },
 ];
+
+const SESSION_RPE_VALUES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
+const DEFAULT_REST_TARGET_SEC = 90;
 
 const EQUIPMENT_OPTIONS = Object.keys(EQUIPMENT_LABELS) as EquipmentType[];
 const MUSCLE_OPTIONS = Object.keys(MUSCLE_LABELS) as MuscleGroup[];
@@ -250,9 +255,19 @@ function plural(count: number, word: string): string {
 }
 
 function recencyLabel(days: number | null | undefined): string {
-  if (days == null || !Number.isFinite(days)) return '—';
+  if (days == null || !Number.isFinite(days)) return 'Not logged';
   if (days <= 0) return 'Today';
   return `${days}d ago`;
+}
+
+function recoveryTemplateCue(score: number): string {
+  if (score >= 67) return 'Green recovery — ready for full template volume';
+  if (score >= 34) return 'Amber recovery — standard working sets, watch top-end load';
+  return 'Red recovery — consider reduced volume or mobility';
+}
+
+function restTargetFrom(value: unknown): number {
+  return clampInt(Number(value), 15, 600, DEFAULT_REST_TARGET_SEC);
 }
 
 function parseOffsetMinutes(offset: string | null | undefined): number | null {
@@ -605,6 +620,7 @@ function readDraft(userId: string, sessions: SessionWithSets[]): WorkoutDraft | 
         typeof parsed.lastSetDoneAt === 'number' && Number.isFinite(parsed.lastSetDoneAt)
           ? parsed.lastSetDoneAt
           : null,
+      restTargetSec: restTargetFrom(parsed.restTargetSec),
       exercises,
     };
   } catch {
@@ -722,6 +738,7 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
       saveAsTemplate: false,
       templateName: '',
       lastSetDoneAt: null,
+      restTargetSec: DEFAULT_REST_TARGET_SEC,
       exercises,
     });
   }
@@ -793,13 +810,20 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
           </span>
         </div>
         {recovery != null ? (
-          <span className="inline-flex items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1 font-mono text-[12px] tabular-nums">
-            <span
-              aria-hidden="true"
-              className={`inline-block h-2 w-2 rounded-full ${getRecoveryBgClass(recovery)}`}
-            />
-            <span className={getRecoveryColorClass(recovery)}>{Math.round(recovery)}% recovery</span>
-          </span>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1 font-mono text-[12px] tabular-nums">
+              <span
+                aria-hidden="true"
+                className={`inline-block h-2 w-2 rounded-full ${getRecoveryBgClass(recovery)}`}
+              />
+              <span className={getRecoveryColorClass(recovery)}>{Math.round(recovery)}% recovery</span>
+            </span>
+            {!draft && data.currentVitals.primary?.recovery_score != null ? (
+              <p className="font-body text-[13px] text-on-surface-variant">
+                {recoveryTemplateCue(recovery)}
+              </p>
+            ) : null}
+          </div>
         ) : null}
       </header>
 
@@ -868,32 +892,34 @@ function ReadinessStrip({ data }: { data: OSPayload }) {
         <p className="font-body text-[13px] text-on-surface-muted">WHOOP not connected</p>
       )}
 
-      {data.workoutSessions.length === 0 ? (
-        <p className="font-mono text-[12px] text-on-surface-muted">
-          No strength sessions logged yet — ready for your first session
-        </p>
-      ) : (
-        <ul aria-label="Muscle recency" className="flex flex-wrap gap-1.5">
-          {RECENCY_GROUPS.map(({ group, label }) => {
-            const days = data.muscleRecency[group]?.daysSinceTrained ?? null;
-            return (
-              <li
-                key={group}
-                className="inline-flex items-baseline gap-1.5 rounded-full border border-outline-subtle bg-surface-container-low px-2.5 py-1"
+      <ul
+        aria-label="Muscle recency and 7-day volume"
+        className="grid w-full grid-cols-2 gap-1.5 sm:grid-cols-3 lg:w-auto lg:min-w-[28rem] lg:grid-cols-6"
+      >
+        {RECENCY_GROUPS.map(({ group, label }) => {
+          const recency = data.muscleRecency[group];
+          const days = recency?.daysSinceTrained ?? null;
+          const sets7d = recency?.recentSets7d ?? 0;
+          return (
+            <li
+              key={group}
+              className="flex min-w-0 flex-col gap-0.5 rounded-xl border border-outline-subtle bg-surface-container-low px-2.5 py-2"
+            >
+              <span className="font-body text-[12px] text-on-surface-variant">{label}</span>
+              <span
+                className={`font-mono text-[11px] tabular-nums ${
+                  days != null ? 'text-on-surface' : 'text-on-surface-muted'
+                }`}
               >
-                <span className="font-body text-[12px] text-on-surface-variant">{label}</span>
-                <span
-                  className={`font-mono text-[11px] tabular-nums ${
-                    days != null ? 'text-on-surface' : 'text-on-surface-muted'
-                  }`}
-                >
-                  {recencyLabel(days)}
-                </span>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+                {recencyLabel(days)}
+              </span>
+              <span className="font-mono text-[11px] tabular-nums text-on-surface-muted">
+                {sets7d} sets / 7d
+              </span>
+            </li>
+          );
+        })}
+      </ul>
     </section>
   );
 }
@@ -1048,6 +1074,12 @@ function WhoopWorkoutCard({
     toNumber(w.duration_min) ??
     (w.end_time ? (Date.parse(w.end_time) - Date.parse(w.start_time)) / 60_000 : null);
   const kcal = w.kilojoule ? `${Math.round(Number(w.kilojoule) * 0.239006)} kcal` : '';
+  const distanceMeter = toNumber(w.distance_meter);
+  const distance =
+    distanceMeter != null && distanceMeter > 0
+      ? `${(distanceMeter / 1609.344).toFixed(2)} mi`
+      : null;
+  const percentRecorded = toNumber(w.percent_recorded);
 
   const meta = [
     start ? formatDateRelative(start.dayDate, todayDate) : null,
@@ -1056,6 +1088,7 @@ function WhoopWorkoutCard({
       ? formatMinutes(durationMin)
       : null,
     kcal || null,
+    distance,
   ].filter((part): part is string => Boolean(part));
 
   const zones = extractZoneMinutes(w.zone_durations);
@@ -1119,6 +1152,11 @@ function WhoopWorkoutCard({
               {pairedSession ? (
                 <span className="rounded-full border border-outline-subtle bg-surface px-2 py-0.5 font-body text-[11px] text-on-surface-variant">
                   Paired · {pairedSession.title} · {pairedSession.sets.length} sets
+                </span>
+              ) : null}
+              {percentRecorded != null && percentRecorded < 90 ? (
+                <span className="rounded-full border border-outline-subtle bg-surface px-2 py-0.5 font-mono text-[11px] tabular-nums text-on-surface-muted">
+                  {Math.round(percentRecorded)}% HR recorded
                 </span>
               ) : null}
             </div>
@@ -1245,7 +1283,17 @@ function ElapsedTime({ startedAt }: { startedAt: string }) {
 
 const REST_CAP_MS = 30 * 60 * 1000;
 
-function RestTimer({ lastSetDoneAt, onReset }: { lastSetDoneAt: number; onReset: () => void }) {
+function RestTimer({
+  lastSetDoneAt,
+  restTargetSec,
+  onAdjust,
+  onReset,
+}: {
+  lastSetDoneAt: number;
+  restTargetSec: number;
+  onAdjust: (delta: number) => void;
+  onReset: () => void;
+}) {
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -1261,20 +1309,43 @@ function RestTimer({ lastSetDoneAt, onReset }: { lastSetDoneAt: number; onReset:
   if (elapsedMs >= REST_CAP_MS) return null;
 
   const elapsedSec = Math.floor(elapsedMs / 1000);
-  const clock = `${pad2(Math.floor(elapsedSec / 60))}:${pad2(elapsedSec % 60)}`;
+  const overtime = elapsedSec > restTargetSec;
+  const displaySec = overtime ? elapsedSec - restTargetSec : restTargetSec - elapsedSec;
+  const clock = `${pad2(Math.floor(displaySec / 60))}:${pad2(displaySec % 60)}`;
+  const label = overtime ? `Rest ready · +${clock}` : `Rest ${clock}`;
 
   return (
-    <span className="inline-flex items-center gap-1.5">
-      <span className="font-mono text-[12px] tabular-nums text-on-surface" aria-label={`Rest ${clock}`}>
-        Rest {clock}
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      <span
+        className="font-mono text-[12px] tabular-nums text-on-surface"
+        aria-live="polite"
+        aria-label={overtime ? `Rest ready, overtime ${clock}` : `Rest remaining ${clock}`}
+      >
+        {label}
       </span>
       <button
         type="button"
-        onClick={onReset}
-        aria-label="Reset rest timer"
-        className="inline-flex h-6 w-6 items-center justify-center rounded-full font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface"
+        onClick={() => onAdjust(-15)}
+        aria-label="Shorten rest by 15 seconds"
+        className={`${quietButtonClass} min-h-9 px-2.5`}
       >
-        <span aria-hidden="true">×</span>
+        -15s
+      </button>
+      <button
+        type="button"
+        onClick={() => onAdjust(15)}
+        aria-label="Extend rest by 15 seconds"
+        className={`${quietButtonClass} min-h-9 px-2.5`}
+      >
+        +15s
+      </button>
+      <button
+        type="button"
+        onClick={onReset}
+        aria-label="Dismiss rest timer"
+        className={`${textButtonClass} min-h-9`}
+      >
+        Dismiss
       </button>
     </span>
   );
@@ -1322,6 +1393,7 @@ function TrainingLog({
   );
   const [switching, setSwitching] = useState(false);
   const [finishPrompt, setFinishPrompt] = useState(false);
+  const [sessionRpe, setSessionRpe] = useState<number | null>(null);
   const [busy, setBusy] = useState<'finish' | 'custom' | null>(null);
   const [status, setStatus] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -1336,6 +1408,7 @@ function TrainingLog({
     setPanel(null);
     setSwitching(false);
     setFinishPrompt(false);
+    setSessionRpe(null);
     setStatus('');
     setError(null);
     setQuery('');
@@ -1395,6 +1468,7 @@ function TrainingLog({
       ...prev,
       edited: true,
       lastSetDoneAt: Date.now(),
+      restTargetSec: restTargetFrom(ex.restSeconds),
       exercises: prev.exercises.map((item) =>
         item.key === ex.key
           ? {
@@ -1511,6 +1585,7 @@ function TrainingLog({
           set_number: setNumber,
           reps: Number(resolved.reps),
           weight_lb: loadType === 'bodyweight' ? 0 : (toNumber(resolved.weight) ?? 0),
+          ...(sessionRpe != null ? { rpe: sessionRpe } : {}),
         });
       }
     }
@@ -2080,6 +2155,33 @@ function TrainingLog({
             {error}
           </p>
         ) : null}
+        <div
+          role="group"
+          aria-label="Session RPE (optional)"
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          <span className="font-body text-xs text-on-surface-muted">Session RPE (optional)</span>
+          {SESSION_RPE_VALUES.map((n) => {
+            const active = sessionRpe === n;
+            return (
+              <button
+                key={n}
+                type="button"
+                aria-pressed={active}
+                aria-label={`Session RPE ${n}`}
+                disabled={busy !== null}
+                onClick={() => setSessionRpe((current) => (current === n ? null : n))}
+                className={`inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border px-2 font-mono text-[12px] tabular-nums transition-colors duration-100 ${
+                  active
+                    ? 'border-outline bg-surface-container-high text-on-surface'
+                    : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
+                }`}
+              >
+                {n}
+              </button>
+            );
+          })}
+        </div>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
             <p aria-live="polite" className="font-mono text-[12px] tabular-nums text-on-surface-variant">
@@ -2088,6 +2190,13 @@ function TrainingLog({
             {draft.lastSetDoneAt != null ? (
               <RestTimer
                 lastSetDoneAt={draft.lastSetDoneAt}
+                restTargetSec={restTargetFrom(draft.restTargetSec)}
+                onAdjust={(delta) =>
+                  patchDraft((prev) => ({
+                    ...prev,
+                    restTargetSec: restTargetFrom((prev.restTargetSec ?? DEFAULT_REST_TARGET_SEC) + delta),
+                  }))
+                }
                 onReset={() => patchDraft((prev) => ({ ...prev, lastSetDoneAt: null }))}
               />
             ) : null}

@@ -121,14 +121,16 @@ export async function loadOSPayloadForUser(
       .from('whoop_workouts')
       .select('*')
       .eq('user_id', user.id)
+      .gte('start_time', new Date(Date.now() - 105 * 86_400_000).toISOString())
       .order('start_time', { ascending: false })
-      .limit(160),
+      .limit(350),
     supabase
       .from('workout_sessions')
       .select('*')
       .eq('user_id', user.id)
+      .gte('day_date', shiftDayDate(todayDate, -120))
       .order('started_at', { ascending: false })
-      .limit(60),
+      .limit(150),
     supabase
       .from('workout_templates')
       .select('*')
@@ -155,8 +157,9 @@ export async function loadOSPayloadForUser(
       .from('daily_entries')
       .select('*')
       .eq('user_id', user.id)
+      .gte('day_date', shiftDayDate(todayDate, -365))
       .order('day_date', { ascending: false })
-      .limit(200),
+      .limit(400),
     supabase
       .from('study_sessions')
       .select('*')

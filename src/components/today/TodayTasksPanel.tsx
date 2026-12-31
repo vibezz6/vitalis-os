@@ -11,9 +11,12 @@ const INPUT_CLASS = `min-h-11 w-full min-w-0 rounded-lg border border-outline-su
 const PRIMARY_PILL_CLASS = `inline-flex min-h-11 shrink-0 items-center justify-center rounded-full bg-primary px-4 text-[14px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`;
 const QUIET_PILL_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full px-2.5 font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:opacity-50 ${FOCUS_CLASS}`;
 const CHECK_CLASS = `inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border border-outline-subtle bg-surface-container-low text-on-surface transition-colors duration-100 hover:border-outline ${FOCUS_CLASS}`;
+const META_CHIP_CLASS =
+  'inline-flex max-w-full truncate rounded-full border border-outline-subtle px-2 py-0.5 font-body text-[11px] text-on-surface-muted';
 
 const SLOTS = [1, 2, 3] as const;
 const INBOX_PREVIEW = 8;
+const ESTIMATE_OPTIONS = [15, 30, 45, 60, 90] as const;
 
 type Slot = (typeof SLOTS)[number];
 
@@ -21,9 +24,31 @@ type UndoState =
   | { kind: 'complete'; id: string; title: string; done: boolean }
   | { kind: 'archive'; id: string; title: string };
 
+function isImeComposing(event: KeyboardEvent<HTMLInputElement>): boolean {
+  return event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+}
+
 function sortInbox(a: Task, b: Task): number {
+  const aDated = a.due_date != null;
+  const bDated = b.due_date != null;
+  if (aDated !== bDated) return aDated ? -1 : 1;
+  if (a.due_date && b.due_date && a.due_date !== b.due_date) {
+    return a.due_date < b.due_date ? -1 : 1;
+  }
   if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
   return a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0;
+}
+
+function dueChipLabel(dueDate: string, todayDate: string): string {
+  if (dueDate === todayDate) return 'Due today';
+  if (dueDate < todayDate) return `Overdue · ${formatDateShort(dueDate)}`;
+  return `Due ${formatDateShort(dueDate)}`;
+}
+
+function parseEstimate(value: string): number | null {
+  if (!value) return null;
+  const parsed = Number(value);
+  return ESTIMATE_OPTIONS.includes(parsed as (typeof ESTIMATE_OPTIONS)[number]) ? parsed : null;
 }
 
 function CheckMark({ checked }: { checked: boolean }) {
@@ -57,10 +82,21 @@ function HorizonChip({ title }: { title: string }) {
   );
 }
 
+function TaskMetaChips({ task, todayDate }: { task: Task; todayDate: string }) {
+  if (!task.due_date && task.estimate_min == null) return null;
+  return (
+    <div className="mt-0.5 flex flex-wrap gap-1">
+      {task.due_date ? <span className={META_CHIP_CLASS}>{dueChipLabel(task.due_date, todayDate)}</span> : null}
+      {task.estimate_min != null ? <span className={META_CHIP_CLASS}>{task.estimate_min}m</span> : null}
+    </div>
+  );
+}
+
 export function TodayTasksPanel() {
   const {
     data,
     activeFocus,
+    appendQuickBullet,
     createTask,
     toggleTaskComplete,
     setTaskPriority,
@@ -72,6 +108,8 @@ export function TodayTasksPanel() {
   const [slotDrafts, setSlotDrafts] = useState<Record<Slot, string>>({ 1: '', 2: '', 3: '' });
   const [inboxDraft, setInboxDraft] = useState('');
   const [inboxGoalId, setInboxGoalId] = useState('');
+  const [inboxDueDate, setInboxDueDate] = useState('');
+  const [inboxEstimate, setInboxEstimate] = useState('');
   const [showAllInbox, setShowAllInbox] = useState(false);
   const [doneOpen, setDoneOpen] = useState(false);
   const [undo, setUndo] = useState<UndoState | null>(null);
@@ -79,6 +117,9 @@ export function TodayTasksPanel() {
   const [rolling, setRolling] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
+  const [editDueDate, setEditDueDate] = useState('');
+  const [loggedMitIds, setLoggedMitIds] = useState<Set<string>>(() => new Set());
+  const [bootDoneMitIds, setBootDoneMitIds] = useState<Set<string> | null>(null);
 
   const todayDate = data?.todayDate ?? '';
 
@@ -141,6 +182,12 @@ export function TodayTasksPanel() {
     return () => window.clearTimeout(id);
   }, [undo]);
 
+  if (data && bootDoneMitIds == null) {
+    setBootDoneMitIds(
+      new Set(todayMits.filter((task) => task.status === 'done').map((task) => task.id)),
+    );
+  }
+
   if (!data) return null;
 
   function slotOccupant(slot: Slot): Task | null {
@@ -167,6 +214,14 @@ export function TodayTasksPanel() {
     if (!result.ok) {
       setError(result.error || 'Could not update task.');
       return;
+    }
+    if (!nextDone) {
+      setLoggedMitIds((prev) => {
+        if (!prev.has(task.id)) return prev;
+        const next = new Set(prev);
+        next.delete(task.id);
+        return next;
+      });
     }
     setUndo({ kind: 'complete', id: task.id, title: task.title, done: nextDone });
   }
@@ -211,6 +266,8 @@ export function TodayTasksPanel() {
       scheduled_date: todayDate,
       is_priority: false,
       goal_id: inboxGoalId || null,
+      due_date: inboxDueDate || null,
+      estimate_min: parseEstimate(inboxEstimate),
     });
     if (!result.ok) {
       setError(result.error || 'Could not add task.');
@@ -218,17 +275,19 @@ export function TodayTasksPanel() {
     }
     setInboxDraft('');
     setInboxGoalId('');
+    setInboxDueDate('');
+    setInboxEstimate('');
   }
 
   function onSlotEnter(event: KeyboardEvent<HTMLInputElement>, slot: Slot) {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+    if (event.key === 'Enter' && !isImeComposing(event)) {
       event.preventDefault();
       void createInSlot(slot);
     }
   }
 
   function onInboxEnter(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+    if (event.key === 'Enter' && !isImeComposing(event)) {
       event.preventDefault();
       void createInbox();
     }
@@ -305,8 +364,16 @@ export function TodayTasksPanel() {
     setEditingId(null);
   }
 
+  async function saveDueDate(task: Task, nextValue: string) {
+    const due_date = nextValue || null;
+    if ((task.due_date ?? null) === due_date) return;
+    setError(null);
+    const result = await updateTask(task.id, { due_date });
+    if (!result.ok) setError(result.error || 'Could not update due date.');
+  }
+
   function onEditKey(event: KeyboardEvent<HTMLInputElement>, task: Task) {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+    if (event.key === 'Enter' && !isImeComposing(event)) {
       event.preventDefault();
       void saveTitle(task);
     }
@@ -326,6 +393,18 @@ export function TodayTasksPanel() {
     if (task.status !== 'todo') return;
     setEditingId(task.id);
     setEditTitle(task.title);
+    setEditDueDate(task.due_date ?? '');
+  }
+
+  async function logMitToJournal(task: Task) {
+    if (loggedMitIds.has(task.id)) return;
+    setError(null);
+    const result = await appendQuickBullet(todayDate, `Completed MIT: ${task.title}`);
+    if (!result.ok) {
+      setError(result.error || 'Could not log to journal.');
+      return;
+    }
+    setLoggedMitIds((prev) => new Set(prev).add(task.id));
   }
 
   function HorizonSelect({ task }: { task: Task }) {
@@ -347,6 +426,23 @@ export function TodayTasksPanel() {
           <option value={task.goal_id}>{goalsById.get(task.goal_id)?.title ?? 'Linked horizon'}</option>
         ) : null}
       </select>
+    );
+  }
+
+  function DueDateEditor({ task }: { task: Task }) {
+    if (editingId !== task.id) return null;
+    return (
+      <input
+        type="date"
+        value={editDueDate}
+        onChange={(event) => {
+          const next = event.target.value;
+          setEditDueDate(next);
+          void saveDueDate(task, next);
+        }}
+        aria-label={`Due date for ${task.title}`}
+        className={`${INPUT_CLASS} mt-1.5 max-w-[180px]`}
+      />
     );
   }
 
@@ -389,6 +485,10 @@ export function TodayTasksPanel() {
           const task = slotOccupant(slot);
           const goal = task?.goal_id ? goalsById.get(task.goal_id) : undefined;
           const done = task?.status === 'done';
+          const showJournalLog = Boolean(
+            task && done && bootDoneMitIds != null && !bootDoneMitIds.has(task.id),
+          );
+          const journalLogged = Boolean(task && loggedMitIds.has(task.id));
           return (
             <li
               key={slot}
@@ -439,7 +539,9 @@ export function TodayTasksPanel() {
                         )}
                       </p>
                     )}
+                    <DueDateEditor task={task} />
                     {goal ? <HorizonChip title={goal.title} /> : null}
+                    <TaskMetaChips task={task} todayDate={todayDate} />
                   </div>
                   <div className="flex shrink-0 flex-wrap items-center justify-end">
                     {!done ? (
@@ -468,13 +570,25 @@ export function TodayTasksPanel() {
                         </button>
                       </>
                     ) : (
-                      <button
-                        type="button"
-                        className={QUIET_PILL_CLASS}
-                        onClick={() => void demote(task)}
-                      >
-                        Clear slot
-                      </button>
+                      <>
+                        {showJournalLog ? (
+                          <button
+                            type="button"
+                            className={QUIET_PILL_CLASS}
+                            disabled={journalLogged}
+                            onClick={() => void logMitToJournal(task)}
+                          >
+                            {journalLogged ? 'Logged ✓' : 'Log to Journal'}
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className={QUIET_PILL_CLASS}
+                          onClick={() => void demote(task)}
+                        >
+                          Clear slot
+                        </button>
+                      </>
                     )}
                     <HorizonSelect task={task} />
                     <button
@@ -561,9 +675,11 @@ export function TodayTasksPanel() {
                       {task.title}
                     </button>
                   )}
+                  <DueDateEditor task={task} />
                   <p className="font-mono text-[11px] tabular-nums text-on-surface-muted">
                     {task.scheduled_date ? formatDateShort(task.scheduled_date) : ''}
                   </p>
+                  <TaskMetaChips task={task} todayDate={todayDate} />
                 </div>
                 {openSlot ? (
                   <button
@@ -596,7 +712,7 @@ export function TodayTasksPanel() {
 
       <div className="mt-5">
         <h3 className="font-body text-[14px] font-semibold text-on-surface">Inbox</h3>
-        <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+        <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
           <input
             id="today-inbox-input"
             value={inboxDraft}
@@ -605,7 +721,7 @@ export function TodayTasksPanel() {
             placeholder="Add a task to inbox…"
             aria-label="Add a task to inbox"
             maxLength={200}
-            className={INPUT_CLASS}
+            className={`${INPUT_CLASS} sm:min-w-[180px] sm:flex-1`}
           />
           {activeGoals.length > 0 ? (
             <select
@@ -622,6 +738,26 @@ export function TodayTasksPanel() {
               ))}
             </select>
           ) : null}
+          <input
+            type="date"
+            value={inboxDueDate}
+            onChange={(event) => setInboxDueDate(event.target.value)}
+            aria-label="Due date"
+            className={`${INPUT_CLASS} sm:max-w-[160px]`}
+          />
+          <select
+            value={inboxEstimate}
+            onChange={(event) => setInboxEstimate(event.target.value)}
+            aria-label="Estimate minutes"
+            className={`${INPUT_CLASS} sm:max-w-[110px]`}
+          >
+            <option value="">—</option>
+            {ESTIMATE_OPTIONS.map((minutes) => (
+              <option key={minutes} value={String(minutes)}>
+                {minutes}m
+              </option>
+            ))}
+          </select>
           <button
             type="button"
             className={PRIMARY_PILL_CLASS}
@@ -670,7 +806,9 @@ export function TodayTasksPanel() {
                         {task.title}
                       </button>
                     )}
+                    <DueDateEditor task={task} />
                     {goal ? <HorizonChip title={goal.title} /> : null}
+                    <TaskMetaChips task={task} todayDate={todayDate} />
                   </div>
                   <HorizonSelect task={task} />
                   {openSlot ? (

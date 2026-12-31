@@ -222,6 +222,7 @@ function TodayWorkbench({ data, view }: { data: OSPayload; view: TodayView }) {
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.repeat) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (isTypingTarget(event.target)) return;
       if (document.querySelector('dialog[open]')) return;

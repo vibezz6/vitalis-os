@@ -2,8 +2,13 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useOS } from '@/components/OSProvider';
+import {
+  playQuietFocusChime,
+  readFocusAlertPrefs,
+  sendFocusCompleteNotification,
+} from '@/lib/focus-alerts';
 import type { ActiveFocusSession } from '@/types/os';
 
 const FOCUS_CLASS =
@@ -102,6 +107,7 @@ export function AmbientTabController() {
   const [focusRating, setFocusRating] = useState<number | null>(null);
   const [focusError, setFocusError] = useState<string | null>(null);
   const [focusShort, setFocusShort] = useState(false);
+  const notifiedSessionIdRef = useRef<string | null>(null);
   const activeFocusId = activeFocus?.id ?? null;
   const [trackedFocusId, setTrackedFocusId] = useState(activeFocusId);
   if (activeFocusId !== trackedFocusId) {
@@ -123,6 +129,24 @@ export function AmbientTabController() {
         ).length;
   const recoveryScore = toNum(data?.currentVitals.primary?.recovery_score);
   const clockStr = activeFocus ? formatFocusClock(activeFocus, nowMs) : '';
+  const elapsedMs = activeFocus ? computeElapsedMs(activeFocus, nowMs) : 0;
+  const overtimeDone = Boolean(
+    activeFocus &&
+      activeFocus.mode !== 'stopwatch' &&
+      activeFocus.plannedMin != null &&
+      elapsedMs >= activeFocus.plannedMin * 60_000,
+  );
+
+  useEffect(() => {
+    if (!activeFocus || activeFocus.pausedAt) return;
+    if (activeFocus.mode === 'stopwatch' || activeFocus.plannedMin == null) return;
+    if (elapsedMs < activeFocus.plannedMin * 60_000) return;
+    if (notifiedSessionIdRef.current === activeFocus.id) return;
+    notifiedSessionIdRef.current = activeFocus.id;
+    const prefs = readFocusAlertPrefs();
+    if (prefs.sound) playQuietFocusChime();
+    if (prefs.notify) sendFocusCompleteNotification(activeFocus.subject, activeFocus.plannedMin);
+  }, [activeFocus, elapsedMs]);
 
   useEffect(() => {
     if (activeFocus) {
@@ -211,6 +235,9 @@ export function AmbientTabController() {
             />
           )}
           <span className="font-mono text-[13px] tabular-nums text-on-surface">{clockStr}</span>
+          {overtimeDone ? (
+            <span className="font-body text-[12px] text-on-surface-muted">Done</span>
+          ) : null}
           <span className="truncate font-body text-[13px] text-on-surface-variant">
             {activeFocus.subject}
           </span>

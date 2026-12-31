@@ -54,6 +54,7 @@ interface DayDraft {
   energy_level: number | null;
   focus_level: number | null;
   tags: string[];
+  pinned: boolean;
 }
 
 interface DraftBackup extends DayDraft {
@@ -198,6 +199,7 @@ function draftFromEntry(entry: DailyEntry | null): DayDraft {
     energy_level: entry?.energy_level ?? null,
     focus_level: entry?.focus_level ?? null,
     tags: entry?.tags ?? [],
+    pinned: Boolean(entry?.pinned),
   };
 }
 
@@ -209,7 +211,8 @@ function draftsEqual(a: DayDraft, b: DayDraft): boolean {
     a.energy_level === b.energy_level &&
     a.focus_level === b.focus_level &&
     a.tags.length === b.tags.length &&
-    a.tags.every((tag, i) => tag === b.tags[i])
+    a.tags.every((tag, i) => tag === b.tags[i]) &&
+    a.pinned === b.pinned
   );
 }
 
@@ -251,6 +254,7 @@ function entryPayload(
     energy_level: draft.energy_level,
     focus_level: draft.focus_level,
     tags: cleanTags(draft.tags),
+    pinned: draft.pinned,
     ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
   };
 }
@@ -281,6 +285,7 @@ function readBackup(key: string): DraftBackup | null {
       tags: Array.isArray(parsed.tags)
         ? cleanTags(parsed.tags.filter((tag): tag is string => typeof tag === 'string'))
         : [],
+      pinned: parsed.pinned === true,
       baseRevision: typeof parsed.baseRevision === 'number' ? parsed.baseRevision : 0,
     };
   } catch {
@@ -296,6 +301,7 @@ function writeBackup(key: string, draft: DayDraft, baseRevision: number) {
     energy_level: draft.energy_level,
     focus_level: draft.focus_level,
     tags: draft.tags,
+    pinned: draft.pinned,
     baseRevision,
   };
   try {
@@ -681,12 +687,15 @@ function JournalArchive({
   const dayArchive = data.dayArchive;
   const [query, setQuery] = useState('');
   const [activeTag, setActiveTag] = useState<string | null>(null);
+  const [pinnedOnly, setPinnedOnly] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [loadedDays, setLoadedDays] = useState<Record<string, true>>({});
   const [remoteError, setRemoteError] = useState<{ day: string; message: string } | null>(null);
   const [remoteAttempt, setRemoteAttempt] = useState(0);
 
-  const showSearch = dayArchive.length > 7 && data.dailyEntries.length > 5;
+  const showSearch = dayArchive.length > 0;
+  const pinnedCount = dayArchive.filter((item) => item.entry?.pinned === true).length;
+  const pinnedFilterActive = pinnedOnly && pinnedCount > 0;
   const archivedDay = dayArchive.find((d) => d.dayDate === selectedDate) ?? null;
   const cachedEntry = data.dailyEntries.find((e) => e.day_date === selectedDate) ?? null;
   const oldestEntry = data.dailyEntries[data.dailyEntries.length - 1]?.day_date;
@@ -736,9 +745,10 @@ function JournalArchive({
       dayArchive.filter((day) => {
         if (activeQuery && !matchesQuery(day, activeQuery, todayDate)) return false;
         if (activeTag && !collectDayTags(day).includes(activeTag)) return false;
+        if (pinnedFilterActive && day.entry?.pinned !== true) return false;
         return true;
       }),
-    [dayArchive, activeQuery, activeTag, todayDate],
+    [dayArchive, activeQuery, activeTag, pinnedFilterActive, todayDate],
   );
 
   const fallbackStudy = archivedDay
@@ -780,7 +790,7 @@ function JournalArchive({
   };
 
   const visibleDays =
-    !archivedDay && !activeQuery && !activeTag
+    !archivedDay && !activeQuery && !activeTag && !pinnedFilterActive
       ? [...filteredDays, day].sort((a, b) => (a.dayDate < b.dayDate ? 1 : -1))
       : filteredDays;
 
@@ -891,8 +901,22 @@ function JournalArchive({
             </search>
           ) : null}
 
-          {filterTags.length > 0 ? (
-            <div role="group" aria-label="Filter by tag" className="flex flex-wrap items-center gap-1.5">
+          {filterTags.length > 0 || pinnedCount > 0 ? (
+            <div role="group" aria-label="Filter archive" className="flex flex-wrap items-center gap-1.5">
+              {pinnedCount > 0 ? (
+                <button
+                  type="button"
+                  aria-pressed={pinnedFilterActive}
+                  onClick={() => setPinnedOnly((current) => !current)}
+                  className={`inline-flex min-h-11 items-center rounded-full border px-2.5 py-0.5 font-body text-xs transition-colors duration-100 ${
+                    pinnedFilterActive
+                      ? 'border-outline bg-surface-container-high text-on-surface'
+                      : 'border-outline-subtle bg-surface-container-low text-on-surface-muted hover:border-outline hover:text-on-surface'
+                  }`}
+                >
+                  Pinned ({pinnedCount})
+                </button>
+              ) : null}
               {filterTags.map((tag) => {
                 const active = activeTag === tag;
                 return (
@@ -924,7 +948,7 @@ function JournalArchive({
           ) : null}
 
           <p role="status" className="sr-only">
-            {activeQuery || activeTag ? `${filteredDays.length} matching days` : ''}
+            {activeQuery || activeTag || pinnedFilterActive ? `${filteredDays.length} matching days` : ''}
           </p>
 
           {visibleDays.length === 0 ? (
@@ -1121,7 +1145,7 @@ function DayWorkspace({
   onSelectTag?: (tag: string) => void;
 }) {
   const uid = useId();
-  const { applyEntryUpdate, appendQuickBullet, enqueueJournalDay } = useOS();
+  const { applyEntryUpdate, appendQuickBullet, enqueueJournalDay, createTask } = useOS();
   const todayDate = data.todayDate;
   const storageKey = backupKey(data.user.id, selectedDate);
   const editorRef = useRef<HTMLTextAreaElement>(null);
@@ -1130,7 +1154,10 @@ function DayWorkspace({
     const entry = newestEntry(day.entry, confirmedEntries.get(storageKey));
     const saved = draftFromEntry(entry);
     const backup = readBackup(storageKey);
-    const restored = backup && !draftsEqual(backup, saved) ? stripBackup(backup) : null;
+    const backupDraft = backup
+      ? { ...stripBackup(backup), pinned: typeof backup.pinned === 'boolean' ? backup.pinned : saved.pinned }
+      : null;
+    const restored = backupDraft && !draftsEqual(backupDraft, saved) ? backupDraft : null;
     return { entry, saved, restored, revision: restored && backup ? backup.baseRevision : entryRevision(entry) };
   });
 
@@ -1171,6 +1198,7 @@ function DayWorkspace({
   const [editingText, setEditingText] = useState('');
   const [tagText, setTagText] = useState('');
   const [undo, setUndo] = useState<UndoBanner | null>(null);
+  const [sentTaskIds, setSentTaskIds] = useState<Record<string, true>>({});
 
   const dirty = !draftsEqual(draft, saved);
 
@@ -1548,6 +1576,26 @@ function DayWorkspace({
     commitEntry(nextEntry);
   }
 
+  function promoteBulletToTask(b: QuickNoteItem) {
+    if (sentTaskIds[b.id] || b.pending) return;
+    const title = b.text.trim().slice(0, 200);
+    if (!title) return;
+    setSentTaskIds((prev) => ({ ...prev, [b.id]: true }));
+    setError(null);
+    void createTask({ title, scheduled_date: selectedDate }).then((result) => {
+      if (!result.ok) {
+        setSentTaskIds((prev) => {
+          const next = { ...prev };
+          delete next[b.id];
+          return next;
+        });
+        setError(result.error || 'Could not send to Tasks.');
+        return;
+      }
+      setNotice('Sent to Tasks');
+    });
+  }
+
   function promoteBullet(b: QuickNoteItem) {
     void run(`promote-${b.id}`, async () => {
       commitPendingTag();
@@ -1674,6 +1722,8 @@ function DayWorkspace({
   const rhr = toNumber(metrics?.resting_heart_rate);
   const sleep = toNumber(metrics?.sleep_duration_min);
   const strain = toNumber(metrics?.strain);
+  const steps = toNumber(metrics?.step_count);
+  const consistency = toNumber(metrics?.sleep_consistency);
   const bullets = entry?.quick_notes ?? [];
   const locked = (busy?.startsWith('promote-') ?? false) || busy === 'undo';
   const moods = draft.mood && !MOODS.includes(draft.mood) ? [...MOODS, draft.mood] : MOODS;
@@ -1736,6 +1786,14 @@ function DayWorkspace({
             onClick={() => onSelectDate(shiftDay(selectedDate, 1))}
           >
             <ChevronRight className="h-4 w-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-pressed={draft.pinned}
+            onClick={() => update({ pinned: !syncRef.current.draft.pinned })}
+            className={`${quietButtonClass} min-h-11`}
+          >
+            {draft.pinned ? 'Pinned' : 'Pin'}
           </button>
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
@@ -1806,6 +1864,14 @@ function DayWorkspace({
           <Metric label="Strain" tone={strain != null ? 'text-on-surface' : 'text-on-surface-muted'}>
             {strain != null ? strain.toFixed(1) : '—'}
           </Metric>
+          {day.whoop && steps != null ? (
+            <Metric label="Steps">{`${Math.round(steps).toLocaleString()} steps`}</Metric>
+          ) : null}
+          {day.whoop && consistency != null ? (
+            <Metric label="Sleep consistency" tone="text-sleep-indigo">
+              {`${Math.round(consistency)}% consistency`}
+            </Metric>
+          ) : null}
         </dl>
 
         {workoutChips.length > 0 ? (
@@ -1970,6 +2036,19 @@ function DayWorkspace({
                           className="inline-flex min-h-8 items-center rounded-full border border-outline-subtle px-2.5 font-body text-xs text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-40"
                         >
                           Expand →
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => promoteBulletToTask(b)}
+                          disabled={disabled || Boolean(sentTaskIds[b.id])}
+                          aria-label={
+                            sentTaskIds[b.id]
+                              ? `Sent to Tasks: ${b.text}`
+                              : `Send quick note to Tasks: ${b.text}`
+                          }
+                          className={`${textButtonClass} min-h-11`}
+                        >
+                          {sentTaskIds[b.id] ? 'Sent to Tasks' : '→ Task'}
                         </button>
                         <button
                           type="button"

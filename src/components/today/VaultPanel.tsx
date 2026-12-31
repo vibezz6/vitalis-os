@@ -82,6 +82,7 @@ export function VaultPanel() {
   const {
     data,
     activeFocus,
+    appendQuickBullet,
     createVaultItem,
     updateVaultItem,
     setVaultItemStatus,
@@ -103,6 +104,8 @@ export function VaultPanel() {
   const [editTitle, setEditTitle] = useState('');
   const [removeId, setRemoveId] = useState<string | null>(null);
   const [focusNoticeId, setFocusNoticeId] = useState<string | null>(null);
+  const [takeawayId, setTakeawayId] = useState<string | null>(null);
+  const [takeawayDraft, setTakeawayDraft] = useState('');
 
   if (data && bootStatus == null) {
     setBootStatus(initialStatusFilter(items));
@@ -190,8 +193,12 @@ export function VaultPanel() {
     });
   }
 
+  function isImeComposing(event: KeyboardEvent<HTMLInputElement>): boolean {
+    return event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+  }
+
   function onCaptureEnter(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+    if (event.key === 'Enter' && !isImeComposing(event)) {
       event.preventDefault();
       void handleCreate();
     }
@@ -240,13 +247,46 @@ export function VaultPanel() {
   }
 
   function onEditKey(event: KeyboardEvent<HTMLInputElement>, item: VaultItem) {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+    if (event.key === 'Enter' && !isImeComposing(event)) {
       event.preventDefault();
       void saveTitle(item);
     }
     if (event.key === 'Escape') {
       event.preventDefault();
       setEditingId(null);
+    }
+  }
+
+  function openTakeaway(item: VaultItem) {
+    setTakeawayId((current) => (current === item.id ? null : item.id));
+    setTakeawayDraft('');
+  }
+
+  async function markDone(item: VaultItem, takeaway: string) {
+    setError(null);
+    const result = await setVaultItemStatus(item.id, 'done', todayDate);
+    if (!result.ok) {
+      setError(result.error || 'Could not update vault item.');
+      return;
+    }
+    const note = takeaway.trim();
+    if (note) {
+      const bullet = await appendQuickBullet(todayDate, `Finished "${item.title}": ${note}`);
+      if (!bullet.ok) setError(bullet.error || 'Marked done, but could not log the takeaway.');
+    }
+    setTakeawayId(null);
+    setTakeawayDraft('');
+  }
+
+  function onTakeawayEnter(event: KeyboardEvent<HTMLInputElement>, item: VaultItem) {
+    if (event.key === 'Enter' && !isImeComposing(event)) {
+      event.preventDefault();
+      void markDone(item, takeawayDraft);
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setTakeawayId(null);
+      setTakeawayDraft('');
     }
   }
 
@@ -493,7 +533,8 @@ export function VaultPanel() {
                     <button
                       type="button"
                       className={QUIET_PILL_CLASS}
-                      onClick={() => void handleStatus(item, 'done')}
+                      aria-expanded={takeawayId === item.id}
+                      onClick={() => openTakeaway(item)}
                     >
                       Mark done
                     </button>
@@ -536,6 +577,51 @@ export function VaultPanel() {
                     {removeId === item.id ? 'Confirm remove' : 'Remove'}
                   </button>
                 </div>
+                {takeawayId === item.id && item.status !== 'done' ? (
+                  <div className="mt-2 flex flex-col gap-2 rounded-lg border border-outline-subtle bg-surface px-2.5 py-2">
+                    <label
+                      htmlFor={`vault-takeaway-${item.id}`}
+                      className="font-body text-[12px] text-on-surface-muted"
+                    >
+                      Optional 1-line takeaway → Today&apos;s Journal
+                    </label>
+                    <input
+                      id={`vault-takeaway-${item.id}`}
+                      value={takeawayDraft}
+                      onChange={(event) => setTakeawayDraft(event.target.value)}
+                      onKeyDown={(event) => onTakeawayEnter(event, item)}
+                      maxLength={400}
+                      autoFocus
+                      className={INPUT_CLASS}
+                    />
+                    <div className="flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        className={PRIMARY_PILL_CLASS}
+                        onClick={() => void markDone(item, takeawayDraft)}
+                      >
+                        Save & mark done
+                      </button>
+                      <button
+                        type="button"
+                        className={QUIET_PILL_CLASS}
+                        onClick={() => void markDone(item, '')}
+                      >
+                        Mark done without note
+                      </button>
+                      <button
+                        type="button"
+                        className={QUIET_PILL_CLASS}
+                        onClick={() => {
+                          setTakeawayId(null);
+                          setTakeawayDraft('');
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
               </li>
             );
           })}

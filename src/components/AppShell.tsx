@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
   BarChart3,
@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { AmbientTabController } from '@/components/AmbientTabController';
 import { useOS } from '@/components/OSProvider';
-import { QuickCapturePalette } from '@/components/QuickCapturePalette';
+import { QuickCapturePalette, type CaptureTab } from '@/components/QuickCapturePalette';
 import { formatLastSyncedCompact } from '@/lib/format';
 
 const NAV_ITEMS = [
@@ -28,6 +28,31 @@ const NAV_ITEMS = [
   { href: '/charts', label: 'Charts', key: '5', Icon: BarChart3 },
 ] as const;
 
+const G_CHORDS: Record<string, string> = {
+  h: '/',
+  t: '/today',
+  w: '/workout',
+  j: '/journal',
+  c: '/charts',
+  s: '/settings',
+  v: '/today?view=vault',
+  r: '/journal?view=review',
+};
+
+const FOCUS_CLASS =
+  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+function isDialogOpen(): boolean {
+  return Boolean(document.querySelector('dialog[open]'));
+}
+
 export function AppShell({
   children,
   maxWidthClass = 'max-w-[1280px]',
@@ -37,16 +62,53 @@ export function AppShell({
 }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { data, loading, syncing, syncWhoop } = useOS();
+  const { data, loading, syncing, syncWhoop, logWater, undoWater } = useOS();
   const [errorOpen, setErrorOpen] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteInitialTab, setPaletteInitialTab] = useState<CaptureTab>('note');
+  const [waterToast, setWaterToast] = useState(false);
   const [tick, setTick] = useState(0);
+  const gPendingRef = useRef(false);
+  const gTimeoutRef = useRef<number | null>(null);
+  const waterToastTimeoutRef = useRef<number | null>(null);
+
+  function clearGChord() {
+    gPendingRef.current = false;
+    if (gTimeoutRef.current != null) {
+      window.clearTimeout(gTimeoutRef.current);
+      gTimeoutRef.current = null;
+    }
+  }
+
+  function openPalette(tab: CaptureTab) {
+    setErrorOpen(false);
+    setPaletteInitialTab(tab);
+    setPaletteOpen(true);
+  }
+
+  function showWaterToast() {
+    setWaterToast(true);
+    if (waterToastTimeoutRef.current != null) {
+      window.clearTimeout(waterToastTimeoutRef.current);
+    }
+    waterToastTimeoutRef.current = window.setTimeout(() => {
+      setWaterToast(false);
+      waterToastTimeoutRef.current = null;
+    }, 5000);
+  }
 
   // Keep relative "12m ago" label fresh every minute
   useEffect(() => {
     const id = window.setInterval(() => setTick((t) => t + 1), 60_000);
     return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (gTimeoutRef.current != null) window.clearTimeout(gTimeoutRef.current);
+      if (waterToastTimeoutRef.current != null) window.clearTimeout(waterToastTimeoutRef.current);
+    };
   }, []);
 
   // Global ⌘K / Ctrl+K toggles Quick Capture, even from inputs
@@ -55,28 +117,75 @@ export function AppShell({
       if (event.repeat) return;
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        setPaletteOpen((open) => !open);
+        if (paletteOpen) {
+          setPaletteOpen(false);
+        } else {
+          setPaletteInitialTab('note');
+          setPaletteOpen(true);
+        }
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key === '/') {
+        if (isDialogOpen()) return;
+        event.preventDefault();
+        setErrorOpen(false);
+        setPaletteInitialTab('search');
+        setPaletteOpen(true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [paletteOpen]);
 
-  // Safe global navigation shortcuts (1-5), strictly ignored inside inputs
+  // Safe global navigation shortcuts, strictly ignored inside inputs or open dialogs
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (paletteOpen) return;
+      if (paletteOpen || isDialogOpen()) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
-      const target = event.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
+      if (isTypingTarget(event.target)) return;
+      if (event.repeat) return;
+
+      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+
+      if (gPendingRef.current) {
+        const href = G_CHORDS[key];
+        clearGChord();
+        if (href) {
+          event.preventDefault();
+          if (href !== pathname) router.push(href);
+        }
         return;
       }
+
+      if (key === 'g') {
+        event.preventDefault();
+        gPendingRef.current = true;
+        gTimeoutRef.current = window.setTimeout(() => {
+          gPendingRef.current = false;
+          gTimeoutRef.current = null;
+        }, 800);
+        return;
+      }
+
+      if (key === '/') {
+        event.preventDefault();
+        setErrorOpen(false);
+        setPaletteInitialTab('search');
+        setPaletteOpen(true);
+        return;
+      }
+
+      if (key === 'w') {
+        if (!data) return;
+        event.preventDefault();
+        const bottleSizeMl = data.hydration.bottleSizeMl || 500;
+        void logWater(bottleSizeMl, data.todayDate).then((result) => {
+          if (!result.ok) setWaterToast(false);
+        });
+        showWaterToast();
+        return;
+      }
+
       const match = NAV_ITEMS.find((item) => item.key === event.key);
       if (match && match.href !== pathname) {
         event.preventDefault();
@@ -85,7 +194,7 @@ export function AppShell({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [paletteOpen, pathname, router]);
+  }, [data, logWater, paletteOpen, pathname, router]);
 
   void tick;
   const whoopConnected = Boolean(data?.whoop.connected);
@@ -158,10 +267,7 @@ export function AppShell({
           <div className="relative flex items-center justify-end gap-2">
             <button
               type="button"
-              onClick={() => {
-                setErrorOpen(false);
-                setPaletteOpen(true);
-              }}
+              onClick={() => openPalette('note')}
               aria-label="Quick capture"
               aria-expanded={paletteOpen}
               className="inline-flex h-[38px] w-[38px] items-center justify-center rounded-full border border-outline-subtle bg-surface text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface sm:hidden"
@@ -170,10 +276,7 @@ export function AppShell({
             </button>
             <button
               type="button"
-              onClick={() => {
-                setErrorOpen(false);
-                setPaletteOpen(true);
-              }}
+              onClick={() => openPalette('note')}
               aria-label="Quick capture"
               aria-expanded={paletteOpen}
               className="hidden min-h-[38px] items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface sm:inline-flex"
@@ -336,7 +439,30 @@ export function AppShell({
         </div>
       </nav>
 
-      <QuickCapturePalette open={paletteOpen} onOpenChange={setPaletteOpen} />
+      {waterToast ? (
+        <button
+          type="button"
+          role="status"
+          onClick={() => {
+            if (!data) return;
+            void undoWater(data.todayDate);
+            setWaterToast(false);
+            if (waterToastTimeoutRef.current != null) {
+              window.clearTimeout(waterToastTimeoutRef.current);
+              waterToastTimeoutRef.current = null;
+            }
+          }}
+          className={`fixed right-4 bottom-20 z-40 inline-flex min-h-11 items-center rounded-full border border-outline-subtle bg-surface px-3 py-1.5 font-body text-[12px] text-on-surface sm:bottom-6 ${FOCUS_CLASS}`}
+        >
+          +1 bottle · Undo
+        </button>
+      ) : null}
+
+      <QuickCapturePalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        initialTab={paletteInitialTab}
+      />
     </div>
   );
 }

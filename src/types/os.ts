@@ -215,6 +215,7 @@ export interface SleepArchitectureSummary {
   avgAwakeMin: number | null;
   avgEfficiency: number | null;
   avgConsistency: number | null;
+  avgNeedMin: number | null;
   latestDebtMin: number | null;
   avgCycles: number | null;
   avgDisturbances: number | null;
@@ -265,6 +266,8 @@ export interface SleepStudyCorrelation {
   lowSleepAvgDayRating: number | null;
   totalStudyMinutes: number;
   totalStudySessions: number;
+  studyOnlyMinutes: number;
+  studyOnlySessions: number;
   avgStudyFocus: number | null;
   byTimeOfDay: StudyTimeOfDayStat[];
   bySubject: StudySubjectStat[];
@@ -335,6 +338,21 @@ export interface ExecutionConsistency {
   summary: string;
 }
 
+export interface CircadianFocusWindow {
+  bestBucket: TimeOfDay | null;
+  label: string | null;
+  avgFocus: number | null;
+  ratedSessions: number;
+  totalMinutes: number;
+  minRequired: number;
+}
+
+export interface InsightUnlockHint {
+  id: string;
+  label: string;
+  remaining: string;
+}
+
 export interface PersonalInsights {
   range: OSRange;
   syncedDaysInRange: number;
@@ -356,6 +374,8 @@ export interface PersonalInsights {
   habitRecoveryImpact: HabitRecoveryImpact;
   recoveryZoneExecution: RecoveryZoneExecution;
   executionConsistency: ExecutionConsistency;
+  circadianFocusWindow: CircadianFocusWindow;
+  nextUnlocks: InsightUnlockHint[];
   hrvPeak: number | null;
   rhrFloor: number | null;
 }
