@@ -14,6 +14,8 @@ export const DESKTOP_BEARER_PATHS = [
   '/api/desktop/search',
   '/api/sleep/sanctuary',
   '/api/integrations/malex-math',
+  '/api/profile',
+  '/api/focus',
 ] as const;
 
 export function isDesktopAuthBypass(
@@ -135,7 +137,10 @@ export async function proxy(request: NextRequest) {
 
   if (!user && !isPublicPath(pathname)) {
     if (pathname.startsWith('/api/')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      return NextResponse.json(
+        { error: 'Unauthorized' },
+        { status: 401, headers: { 'Cache-Control': 'private, no-store' } },
+      );
     }
     const loginUrl = request.nextUrl.clone();
     loginUrl.pathname = '/login';

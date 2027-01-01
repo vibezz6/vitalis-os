@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { noStoreJson } from '@/lib/api/http';
 import { fetchMalexMathBridgeSummary } from '@/lib/integrations/malex-math';
 import { searchOS } from '@/lib/os/search';
+import { isDesktopAuthBypass } from '@/proxy';
 import { FIXTURE_TODAY, FIXTURE_USER_ID, makeOsPayload } from './fixtures/os-payload';
 
 const ROOT = path.resolve(__dirname, '..');
@@ -175,5 +176,12 @@ describe('MalexOS v2.6 quality, 24/7 stability & backend hardening', () => {
         '/today?view=vault',
       );
     }
+  });
+
+  it('allows native Mac Bearer auth bypass in proxy.ts for /api/profile and /api/focus only with desktop token', () => {
+    expect(isDesktopAuthBypass('/api/profile', 'PATCH', 'Bearer mlxd_live_token_123456')).toBe(true);
+    expect(isDesktopAuthBypass('/api/focus', 'PUT', 'Bearer mlxd_live_token_123456')).toBe(true);
+    expect(isDesktopAuthBypass('/api/profile', 'PATCH', null)).toBe(false);
+    expect(isDesktopAuthBypass('/api/profile', 'PATCH', 'Bearer not-a-desktop-token')).toBe(false);
   });
 });

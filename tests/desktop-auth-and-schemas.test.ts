@@ -282,6 +282,8 @@ describe('proxy desktop allowlist', () => {
       '/api/desktop/search',
       '/api/sleep/sanctuary',
       '/api/integrations/malex-math',
+      '/api/profile',
+      '/api/focus',
     ]);
 
     expect(isDesktopAuthBypass('/api/desktop/status', 'GET', VALID_BEARER)).toBe(true);
