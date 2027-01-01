@@ -246,7 +246,7 @@ private final class RegionOverlayView: NSView {
     }
 
     private func drawInstructionPill() {
-        let text = "Drag region to OCR · Esc to cancel"
+        let text = "Drag region to snap · Esc to cancel"
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 12, weight: .medium),
             .foregroundColor: ObsidianTokens.primaryTextNS

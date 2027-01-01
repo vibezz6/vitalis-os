@@ -488,6 +488,38 @@ public enum HUDTitleFormatter {
         return "Offline · cached \(formatter.string(from: cachedAt))"
     }
 
+    /// Compact WHOOP freshness copy for the menu-bar chrome. Does not change `plainTitle`.
+    public static func whoopFreshnessLabel(
+        lastSyncedAt: String?,
+        isStale: Bool,
+        lastSyncErrorCode: String?,
+        offline: Bool,
+        cachedAt: Date?,
+        now: Date = Date()
+    ) -> String {
+        if offline {
+            return cachedOfflineLabel(cachedAt: cachedAt)
+        }
+        if isStale {
+            return "stale"
+        }
+        if lastSyncErrorCode == "partial_sync" {
+            return "Partial"
+        }
+        if let lastSyncedAt, let synced = parseTimestamp(lastSyncedAt) {
+            let elapsed = max(0, now.timeIntervalSince(synced))
+            if elapsed < 60 {
+                return "now"
+            }
+            let minutes = Int(elapsed / 60)
+            if minutes < 60 {
+                return "\(minutes)m"
+            }
+            return "\(minutes / 60)h"
+        }
+        return "WHOOP"
+    }
+
     private static func fullExtraTokens(status: DesktopStatus, now: Date) -> [String] {
         var tokens: [String] = []
         if let strain = strainRemainingToken(status) {

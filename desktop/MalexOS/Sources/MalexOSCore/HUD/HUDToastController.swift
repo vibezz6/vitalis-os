@@ -29,6 +29,21 @@ public enum HUDToastCopy {
         }
     }
 
+    public static func snapSaved(destination: SnapNoteDestination) -> String {
+        switch destination {
+        case .journal:
+            return "Saved snap to Journal"
+        case .vault:
+            return "Saved snap to Vault"
+        case .task:
+            return "Saved snap to Tasks"
+        case .scratchpad:
+            return "Saved snap to Scratchpad"
+        case .localOnly:
+            return "Saved snap to Mac Snaps"
+        }
+    }
+
     public static let pairFirst = "Pair this Mac first"
 }
 

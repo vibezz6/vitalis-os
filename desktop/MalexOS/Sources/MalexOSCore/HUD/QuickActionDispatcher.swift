@@ -134,12 +134,30 @@ public final class QuickActionDispatcher {
         return await post(QuickActionRequest(action: "capture_note", text: trimmed))
     }
 
-    public func captureTask(_ title: String) async -> Result<DesktopStatus?, Error> {
+    public func captureTask(_ title: String, isPriority: Bool = false) async -> Result<DesktopStatus?, Error> {
         let trimmed = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
         guard !trimmed.isEmpty else {
             return .failure(DesktopAPIError.badRequest("Task title is required."))
         }
-        return await post(QuickActionRequest(action: "capture_task", title: trimmed))
+        return await post(QuickActionRequest(
+            action: "capture_task",
+            title: trimmed,
+            isPriority: isPriority ? true : nil
+        ))
+    }
+
+    nonisolated public static func clampedFocusExtendMinutes(_ minutes: Int) -> Int {
+        switch minutes {
+        case 5, 10, 15:
+            return minutes
+        default:
+            return 5
+        }
+    }
+
+    public func extendFocus(minutes: Int) async -> Result<DesktopStatus?, Error> {
+        let clamped = Self.clampedFocusExtendMinutes(minutes)
+        return await post(QuickActionRequest(action: "focus_extend", minutes: clamped))
     }
 
     public func saveVaultLink(title: String, url: String, notes: String?) async -> Result<DesktopStatus?, Error> {

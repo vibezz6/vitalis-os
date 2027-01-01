@@ -307,14 +307,14 @@ public struct PreferencesView: View {
                         refreshHotKeyWarnings()
                     }
                 ))
-                hotkeyToggle("Screen Snap OCR", keycap: "⌘⇧V", isOn: Binding(
+                hotkeyToggle("Screen Snap", keycap: "⌘⇧V", isOn: Binding(
                     get: { config.hotkeyOCREnabled },
                     set: { newValue in
                         config.hotkeyOCREnabled = newValue
                         refreshHotKeyWarnings()
                     }
                 ))
-                hotkeyToggle("Region OCR", keycap: "⌘⇧R", isOn: Binding(
+                hotkeyToggle("Region Snap", keycap: "⌘⇧R", isOn: Binding(
                     get: { config.hotKeyRegionOCR },
                     set: { newValue in
                         config.hotKeyRegionOCR = newValue
@@ -352,7 +352,7 @@ public struct PreferencesView: View {
                     options: OCRDestinationChoice.allCases.map { ($0, $0.title) },
                     selection: $config.ocrDefaultDestination
                 )
-                Text("Ask every time shows Vault, Journal, or Task after on-device OCR. Pixels never leave this Mac.")
+                Text("Screen Snap and Region Snap open the Snap & Quick Note Composer. Ask every time preselects Journal; Vault, Journal, or Task can be the default destination. Snaps optionally save PNGs locally in ~/Pictures/MalexOS Snaps/. Pixels never leave this Mac.")
                     .font(.system(size: 12))
                     .foregroundStyle(ObsidianTokens.mutedText)
             }

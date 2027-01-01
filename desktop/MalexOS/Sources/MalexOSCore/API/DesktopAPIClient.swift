@@ -345,7 +345,7 @@ public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
             throw DesktopAPIError.unauthorized
         }
         guard (200..<300).contains(http.statusCode) else {
-            throw mapHTTPError(status: http.statusCode, data: data)
+            throw Self.mapHTTPError(status: http.statusCode, data: data)
         }
 
         let envelope: RefreshEnvelope
@@ -437,10 +437,11 @@ public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
                 throw DesktopAPIError.decoding(message)
             }
         }
-        throw mapHTTPError(status: status, data: data)
+        throw Self.mapHTTPError(status: status, data: data)
     }
 
-    private func mapHTTPError(status: Int, data: Data) -> DesktopAPIError {
+    /// Maps HTTP failures. HTTP 409 is `.syncInProgress` only for WHOOP `sync_in_progress`.
+    nonisolated public static func mapHTTPError(status: Int, data: Data) -> DesktopAPIError {
         let message = errorMessage(from: data)
         let code = errorCode(from: data)
         switch status {
@@ -449,7 +450,10 @@ public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
         case 401, 403:
             return .unauthorized
         case 409:
-            return .syncInProgress
+            if code == "sync_in_progress" {
+                return .syncInProgress
+            }
+            return .badRequest(message ?? "Conflict.")
         case 429:
             return .rateLimited
         default:
@@ -459,12 +463,12 @@ public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
         }
     }
 
-    private func errorMessage(from data: Data) -> String? {
+    private nonisolated static func errorMessage(from data: Data) -> String? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         return object["error"] as? String
     }
 
-    private func errorCode(from data: Data) -> String? {
+    private nonisolated static func errorCode(from data: Data) -> String? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         return object["code"] as? String
     }

@@ -17,6 +17,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
     private var activityMonitor: ActivityMonitorService?
     private var hotKeyCenter: HotKeyCenter?
     private var ocr: ScreenOCRService?
+    private var frontmostTracker: FrontmostAppTracker?
+    private var archiveStore: SnapArchiveStore?
     private var circadian: CircadianGuard?
     private var mirror: ObsidianMirror?
     private var hologram: AmbientHologramController?
@@ -242,19 +244,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         focusPill.setEnabled(config.focusPillEnabled)
         self.focusPill = focusPill
 
+        let frontmostTracker = FrontmostAppTracker()
+        frontmostTracker.start()
+        self.frontmostTracker = frontmostTracker
+
+        let archiveStore = SnapArchiveStore.live()
+        self.archiveStore = archiveStore
+
         let ocr = ScreenOCRService(
             api: api,
             permissions: permissions,
-            onSaved: { [weak self] destination, _ in
-                switch destination {
-                case .vault:
-                    self?.mainWindow?.load(path: "/today?view=vault")
-                case .journal:
-                    self?.mainWindow?.load(path: "/journal")
-                case .task:
-                    self?.mainWindow?.load(path: "/today")
-                }
-            },
+            onSaved: { _, _ in },
             onToast: { [weak self] text in
                 self?.toast?.show(text)
             },
@@ -263,8 +263,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
                 self?.notifyWebActionCompleted()
                 self?.notifyWebOCRSaved()
                 self?.markWebRefreshIfHidden()
-            }
+            },
+            archiveStore: archiveStore
         )
+        ocr.onSnapArchiveChanged = { [weak self] in
+            self?.statusItem?.refreshRecentSnaps()
+        }
         self.ocr = ocr
 
         let statusItem = StatusItemController(
@@ -282,10 +286,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
                 self?.spotlight?.toggleSpotlight()
             },
             onScreenOCR: { [weak self] pid in
-                self?.captureOCR(targetAppPID: pid)
+                self?.captureSnap(mode: .window, targetAppPID: pid)
             },
             onRegionOCR: { [weak self] pid in
-                self?.captureRegionOCR(targetAppPID: pid)
+                self?.captureSnap(mode: .region, targetAppPID: pid)
             },
             onLockMorningPlan: { [weak self] promote in
                 Task { @MainActor in
@@ -390,6 +394,54 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
                 config.focusPillEnabled = next
                 self.focusPill?.setEnabled(next)
                 self.statusItem?.applyFocusPillEnabled(next)
+            },
+            onInlineCaptureNote: { [weak self] text in
+                Task { @MainActor in
+                    await self?.performInlineCaptureNote(text)
+                }
+            },
+            onInlineCaptureTask: { [weak self] title, isPriority in
+                Task { @MainActor in
+                    await self?.performInlineCaptureTask(title, isPriority: isPriority)
+                }
+            },
+            onInlineAppendScratchpad: { [weak self] text in
+                Task { @MainActor in
+                    await self?.performInlineAppendScratchpad(text)
+                }
+            },
+            onExtendFocus: { [weak self] in
+                Task { @MainActor in
+                    await self?.performExtendFocus()
+                }
+            },
+            onCopySnapImage: { [weak self] id in
+                _ = self?.archiveStore?.copyImageToPasteboard(id: id)
+            },
+            onCopySnapText: { [weak self] id in
+                _ = self?.archiveStore?.copyTextToPasteboard(id: id)
+            },
+            onRevealSnap: { [weak self] id in
+                self?.archiveStore?.revealInFinder(id: id)
+            },
+            onDeleteSnap: { [weak self] id in
+                try? self?.archiveStore?.deleteSnap(id: id)
+                self?.statusItem?.refreshRecentSnaps()
+            },
+            onOpenSnapsFolder: { [weak self] in
+                self?.archiveStore?.openFolder()
+            },
+            onLoadSnapThumbnail: { id in
+                archiveStore.thumbnail(id: id)
+            },
+            recentSnapsProvider: {
+                archiveStore.recentSnaps(limit: 8)
+            },
+            snapTodayCountProvider: {
+                archiveStore.todayCount()
+            },
+            externalPIDProvider: { [weak self] in
+                self?.frontmostTracker?.resolvedCapturePID(explicit: nil)
             }
         )
         statusItem.applyFocusPillEnabled(config.focusPillEnabled)
@@ -404,7 +456,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
                 self?.spotlight?.toggleSpotlight()
             },
             onScreenOCR: { [weak self] in
-                self?.captureOCR(targetAppPID: nil)
+                self?.captureSnap(
+                    mode: .window,
+                    targetAppPID: self?.frontmostTracker?.resolvedCapturePID(explicit: nil)
+                )
             },
             onBottle: { [weak self] in
                 self?.handleBottleHotKey()
@@ -413,7 +468,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
                 self?.handleFocusHotKey()
             },
             onRegionOCR: { [weak self] in
-                self?.captureRegionOCR(targetAppPID: nil)
+                self?.captureSnap(
+                    mode: .region,
+                    targetAppPID: self?.frontmostTracker?.resolvedCapturePID(explicit: nil)
+                )
             }
         )
         self.hotKeyCenter = hotKeyCenter
@@ -571,6 +629,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         guard singleInstanceLock != nil else { return }
         activityMonitor?.flushNow()
         hotKeyCenter?.unregisterAll()
+        frontmostTracker?.stop()
         screenLockObserver?.stop()
         poller?.stop()
         webDataPollTask?.cancel()
@@ -829,21 +888,86 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         webController?.hibernateNowIfHidden()
     }
 
-    private func captureOCR(targetAppPID: pid_t?) {
-        Task { @MainActor [weak self] in
-            await ActivityScope.withUserInitiatedActivity(reason: "MalexOS OCR") {
-                self?.ocr?.captureUsingDefaultDestination(targetAppPID: targetAppPID)
-                try? await Task.sleep(nanoseconds: 12_000_000_000)
-            }
+    private func captureSnap(mode: SnapCaptureMode, targetAppPID: pid_t?) {
+        statusItem?.closePopover()
+        let resolved = frontmostTracker?.resolvedCapturePID(explicit: targetAppPID) ?? targetAppPID
+        ocr?.captureSnap(mode: mode, targetAppPID: resolved)
+    }
+
+    private func performInlineCaptureNote(_ text: String) async {
+        guard isPaired() else {
+            statusItem?.showFeedback(HUDToastCopy.pairFirst, isError: true)
+            return
+        }
+        let result = await dispatcher?.captureNote(text)
+        switch result {
+        case .success:
+            statusItem?.showFeedback("Saved note")
+            statusItem?.markInlineCaptureSucceeded()
+        case .failure(let error):
+            statusItem?.showFeedback(error.localizedDescription, isError: true)
+        case .none:
+            break
         }
     }
 
-    private func captureRegionOCR(targetAppPID: pid_t?) {
-        Task { @MainActor [weak self] in
-            await ActivityScope.withUserInitiatedActivity(reason: "MalexOS Region OCR") {
-                self?.ocr?.captureRegionOCR(targetAppPID: targetAppPID)
-                try? await Task.sleep(nanoseconds: 20_000_000_000)
+    private func performInlineCaptureTask(_ title: String, isPriority: Bool) async {
+        guard isPaired() else {
+            statusItem?.showFeedback(HUDToastCopy.pairFirst, isError: true)
+            return
+        }
+        let result = await dispatcher?.captureTask(title, isPriority: isPriority)
+        switch result {
+        case .success:
+            statusItem?.showFeedback(isPriority ? "Saved MIT" : "Saved task")
+            if isPriority {
+                statusItem?.markMitAddSucceeded()
+            } else {
+                statusItem?.markInlineCaptureSucceeded()
             }
+        case .failure(let error):
+            let message = error.localizedDescription
+            if isPriority, message.localizedCaseInsensitiveContains("MIT slots") {
+                statusItem?.showFeedback("All 3 MIT slots are taken for today.", isError: true)
+            } else {
+                statusItem?.showFeedback(message, isError: true)
+            }
+        case .none:
+            break
+        }
+    }
+
+    private func performInlineAppendScratchpad(_ text: String) async {
+        guard isPaired() else {
+            statusItem?.showFeedback(HUDToastCopy.pairFirst, isError: true)
+            return
+        }
+        let result = await dispatcher?.appendScratchpad(text: text)
+        switch result {
+        case .success:
+            statusItem?.showFeedback("Appended scratchpad")
+            statusItem?.markInlineCaptureSucceeded()
+            statusItem?.markScratchpadAppendSucceeded()
+        case .failure(let error):
+            statusItem?.showFeedback(error.localizedDescription, isError: true)
+        case .none:
+            break
+        }
+    }
+
+    private func performExtendFocus() async {
+        guard isPaired() else {
+            statusItem?.showFeedback(HUDToastCopy.pairFirst, isError: true)
+            return
+        }
+        let result = await dispatcher?.extendFocus(minutes: 5)
+        switch result {
+        case .success:
+            statusItem?.showFeedback("Extended focus +5m")
+        case .failure(let error):
+            statusItem?.showFeedback(error.localizedDescription, isError: true)
+        case .none:
+            break
         }
     }
 

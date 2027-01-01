@@ -306,6 +306,22 @@ export async function POST(request: Request) {
         result = { activeFocus: next };
         break;
       }
+      case 'focus_extend': {
+        if (!ctx.activeFocus) return json({ error: 'No active focus session.' }, 400);
+        if (ctx.activeFocus.mode === 'stopwatch' || ctx.activeFocus.plannedMin == null) {
+          return json({ error: 'Only countdown and pomodoro sessions can be extended.' }, 400);
+        }
+        if (ctx.activeFocus.plannedMin + action.minutes > 720) {
+          return json({ error: 'Focus cannot exceed 720 minutes.' }, 400);
+        }
+        const next: ActiveFocusSession = {
+          ...ctx.activeFocus,
+          plannedMin: ctx.activeFocus.plannedMin + action.minutes,
+        };
+        await persistFocus(auth.supabase, auth.user.id, next);
+        result = { activeFocus: next };
+        break;
+      }
       case 'focus_stop': {
         if (!ctx.activeFocus) return json({ error: 'No active focus session.' }, 400);
         const current = ctx.activeFocus;
@@ -382,29 +398,117 @@ export async function POST(request: Request) {
         break;
       }
       case 'capture_task': {
-        const { data, error } = await auth.supabase
-          .from('tasks')
-          .insert({
-            ...(action.id ? { id: action.id } : {}),
-            user_id: auth.user.id,
-            title: action.title,
-            scheduled_date: ctx.todayDate,
-          })
-          .select('*')
-          .single();
-        if (error && action.id && isUniqueViolation(error)) {
+        if (action.isPriority !== true) {
+          const { data, error } = await auth.supabase
+            .from('tasks')
+            .insert({
+              ...(action.id ? { id: action.id } : {}),
+              user_id: auth.user.id,
+              title: action.title,
+              scheduled_date: ctx.todayDate,
+            })
+            .select('*')
+            .single();
+          if (error && action.id && isUniqueViolation(error)) {
+            const { data: existing } = await auth.supabase
+              .from('tasks')
+              .select('*')
+              .eq('id', action.id)
+              .eq('user_id', auth.user.id)
+              .maybeSingle();
+            if (!existing) throw new Error(error.message || 'Could not create task');
+            result = { task: existing };
+            break;
+          }
+          if (error || !data) throw new Error(error?.message || 'Could not create task');
+          result = { task: data };
+          break;
+        }
+
+        if (action.id) {
           const { data: existing } = await auth.supabase
             .from('tasks')
             .select('*')
             .eq('id', action.id)
             .eq('user_id', auth.user.id)
             .maybeSingle();
-          if (!existing) throw new Error(error.message || 'Could not create task');
-          result = { task: existing };
-          break;
+          if (existing) {
+            result = { task: existing };
+            break;
+          }
         }
-        if (error || !data) throw new Error(error?.message || 'Could not create task');
-        result = { task: data };
+
+        const loadTodayMitTasks = async () => {
+          const { data: todayTasks, error: tasksError } = await auth.supabase
+            .from('tasks')
+            .select('id, title, status, is_priority, scheduled_date, priority_slot')
+            .eq('user_id', auth.user.id)
+            .eq('scheduled_date', ctx.todayDate)
+            .in('status', ['todo', 'done']);
+          if (tasksError) throw new Error(tasksError.message);
+          return todayTasks ?? [];
+        };
+
+        const mitSlotsFull = () =>
+          json(
+            { ok: false, error: 'All 3 MIT slots are taken for today.', code: 'mit_slots_full' },
+            409,
+          );
+
+        let todayTasks = await loadTodayMitTasks();
+        let { occupiedSlots, openMitCount } = summarizeOpenTodayTasks(todayTasks, ctx.todayDate);
+        if (openMitCount >= 3 || nextOpenMitSlot(occupiedSlots) == null) {
+          return mitSlotsFull();
+        }
+
+        let created: unknown = null;
+        for (let attempt = 0; attempt < PROMOTE_DRAFT_MAX_ATTEMPTS; attempt += 1) {
+          const slot = nextOpenMitSlot(occupiedSlots);
+          if (slot == null || openMitCount >= 3) {
+            return mitSlotsFull();
+          }
+          const { data, error } = await auth.supabase
+            .from('tasks')
+            .insert({
+              ...(action.id ? { id: action.id } : {}),
+              user_id: auth.user.id,
+              title: action.title,
+              is_priority: true,
+              priority_slot: slot,
+              scheduled_date: ctx.todayDate,
+            })
+            .select('*')
+            .single();
+          if (!error && data) {
+            created = data;
+            break;
+          }
+          if (error && action.id && isUniqueViolation(error)) {
+            const { data: existing } = await auth.supabase
+              .from('tasks')
+              .select('*')
+              .eq('id', action.id)
+              .eq('user_id', auth.user.id)
+              .maybeSingle();
+            if (existing) {
+              created = existing;
+              break;
+            }
+          }
+          if (!isUniqueViolation(error)) {
+            throw new Error(error?.message || 'Could not create task');
+          }
+          todayTasks = await loadTodayMitTasks();
+          ({ occupiedSlots, openMitCount } = summarizeOpenTodayTasks(todayTasks, ctx.todayDate));
+        }
+
+        if (!created) {
+          if (openMitCount >= 3 || nextOpenMitSlot(occupiedSlots) == null) {
+            return mitSlotsFull();
+          }
+          throw new Error('Could not create task');
+        }
+        result = { task: created };
         break;
       }
       case 'vault_ocr': {

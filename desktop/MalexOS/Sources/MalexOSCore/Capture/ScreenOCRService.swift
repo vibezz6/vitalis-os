@@ -11,24 +11,30 @@ public final class ScreenOCRService: ScreenOCRControlling {
     private let onSaved: (OCRDestination, String) -> Void
     private let onToast: (String) -> Void
     private let onStatusUpdated: ((DesktopStatus) -> Void)?
-    private let destinationPicker: OCRDestinationPickerController
+    private let archiveStore: SnapArchiveStore
     private let regionSelector: ScreenRegionSelector
+    private let composer: SnapNoteComposerController
     private var inFlight = false
+    private var ocrJob: SnapOCRJob?
+
+    public var onSnapArchiveChanged: (() -> Void)?
 
     public init(
         api: DesktopAPIClienting,
         permissions: PermissionChecking,
         onSaved: @escaping (OCRDestination, String) -> Void = { _, _ in },
         onToast: @escaping (String) -> Void = { _ in },
-        onStatusUpdated: ((DesktopStatus) -> Void)? = nil
+        onStatusUpdated: ((DesktopStatus) -> Void)? = nil,
+        archiveStore: SnapArchiveStore = .live()
     ) {
         self.api = api
         self.permissions = permissions
         self.onSaved = onSaved
         self.onToast = onToast
         self.onStatusUpdated = onStatusUpdated
-        self.destinationPicker = OCRDestinationPickerController()
+        self.archiveStore = archiveStore
         self.regionSelector = ScreenRegionSelector()
+        self.composer = SnapNoteComposerController()
     }
 
     nonisolated public static func cappedSourceApp(_ sourceApp: String) -> String {
@@ -39,39 +45,80 @@ public final class ScreenOCRService: ScreenOCRControlling {
         max(1, Int((points * scale).rounded()))
     }
 
+    /// Region captures pass `captureRect` in the same top-left screen space as `SCWindow.frame`.
+    /// Window captures pass `captureRect: nil` and inspect the target window only.
+    nonisolated public static func containsRedactedWindow(
+        windows: [(appName: String, bundleId: String?, frame: CGRect)],
+        captureRect: CGRect?
+    ) -> Bool {
+        if let captureRect {
+            return windows.contains { window in
+                window.frame.intersects(captureRect)
+                    && PrivacyBlacklist.isRedacted(appName: window.appName, bundleId: window.bundleId)
+            }
+        }
+        return windows.contains { window in
+            PrivacyBlacklist.isRedacted(appName: window.appName, bundleId: window.bundleId)
+        }
+    }
+
+    /// Converts a display-local top-left `sourceRect` into the global top-left space used by `SCWindow.frame`.
+    nonisolated public static func screenCaptureTopLeftRect(sourceRect: CGRect, displayFrame: CGRect) -> CGRect {
+        CGRect(
+            x: displayFrame.origin.x + sourceRect.origin.x,
+            y: displayFrame.origin.y + sourceRect.origin.y,
+            width: sourceRect.width,
+            height: sourceRect.height
+        )
+    }
+
     public func captureAndOCR(destination: OCRDestination) {
         captureAndOCR(destination: destination, targetAppPID: nil)
     }
 
     public func captureAndOCR(destination: OCRDestination, targetAppPID: pid_t?) {
-        startCapture(forcedDestination: destination, region: false, targetAppPID: targetAppPID)
+        startSnap(
+            mode: .window,
+            targetAppPID: targetAppPID,
+            forcedDestination: SnapNoteDestination(destination)
+        )
     }
 
     public func captureUsingDefaultDestination(targetAppPID: pid_t?) {
-        startCapture(forcedDestination: nil, region: false, targetAppPID: targetAppPID)
+        captureSnap(mode: .window, targetAppPID: targetAppPID)
     }
 
     public func captureRegionOCR(targetAppPID: pid_t?) {
-        startCapture(forcedDestination: nil, region: true, targetAppPID: targetAppPID)
+        captureSnap(mode: .region, targetAppPID: targetAppPID)
     }
 
-    private func startCapture(forcedDestination: OCRDestination?, region: Bool, targetAppPID: pid_t?) {
+    public func captureSnap(mode: SnapCaptureMode, targetAppPID: pid_t?) {
+        startSnap(mode: mode, targetAppPID: targetAppPID, forcedDestination: nil)
+    }
+
+    private func startSnap(
+        mode: SnapCaptureMode,
+        targetAppPID: pid_t?,
+        forcedDestination: SnapNoteDestination?
+    ) {
         guard !inFlight else { return }
         inFlight = true
         Task { @MainActor in
             defer { self.inFlight = false }
-            await self.performCapture(
-                forcedDestination: forcedDestination,
-                region: region,
-                targetAppPID: targetAppPID
-            )
+            await ActivityScope.withUserInitiatedActivity(reason: "MalexOS Snap") {
+                await self.performSnap(
+                    mode: mode,
+                    targetAppPID: targetAppPID,
+                    forcedDestination: forcedDestination
+                )
+            }
         }
     }
 
-    private func performCapture(
-        forcedDestination: OCRDestination?,
-        region: Bool,
-        targetAppPID: pid_t?
+    private func performSnap(
+        mode: SnapCaptureMode,
+        targetAppPID: pid_t?,
+        forcedDestination: SnapNoteDestination?
     ) async {
         if !CGPreflightScreenCaptureAccess() {
             permissions.openOnboarding()
@@ -84,165 +131,207 @@ public final class ScreenOCRService: ScreenOCRControlling {
 
         let resolved = resolveCaptureTarget(targetAppPID: targetAppPID)
         let sourceApp = Self.cappedSourceApp(resolved.sourceApp)
-
-        guard let rawText = await captureAndRecognize(
-            region: region,
-            targetAppPID: resolved.pid
-        ) else {
+        let bundleId = resolved.bundleId
+        if mode == .window, isRedactedCaptureTarget(pid: resolved.pid, appName: sourceApp, bundleId: bundleId) {
+            onToast("Private window — snap skipped")
             return
         }
+        let skipOCR = PrivacyBlacklist.isRedacted(appName: sourceApp, bundleId: bundleId)
+        let domain = await snapshotBrowserDomain(bundleId: bundleId)
 
-        guard let sanitized = OCRTextSanitizer.sanitize(rawText) else {
-            NotificationCenterClient.shared.post(
-                title: "MalexOS",
-                body: "No readable text found on screen."
-            )
-            return
-        }
-
-        let destination: OCRDestination
-        if let forcedDestination {
-            destination = forcedDestination
-        } else if let preset = AppConfig.shared.ocrDefaultDestination.resolvedDestination {
-            destination = preset
-        } else if let picked = await destinationPicker.pick(preview: previewLines(from: sanitized)) {
-            destination = picked
-        } else {
-            return
-        }
-
+        let prepared: (pngData: Data, thumbnail: NSImage, pixelWidth: Int, pixelHeight: Int, job: SnapOCRJob)?
         do {
-            let savedText = try await saveOCR(sanitized: sanitized, sourceApp: sourceApp, destination: destination)
-            onSaved(destination, savedText)
+            switch await captureImage(mode: mode, targetAppPID: resolved.pid) {
+            case .cancelled:
+                return
+            case .privateWindow:
+                onToast("Private window — snap skipped")
+                return
+            case .failed:
+                NotificationCenterClient.shared.post(
+                    title: "MalexOS",
+                    body: mode == .region ? "Could not capture the selected region." : "Could not capture the frontmost window."
+                )
+                return
+            case .image(let captured):
+                let pixelWidth = captured.width
+                let pixelHeight = captured.height
+                let scale = NSScreen.main?.backingScaleFactor ?? 2
+                let encoded = await Task.detached(priority: .userInitiated) {
+                    Self.encodeSnapAssets(from: captured, maxHeightPoints: 156, scale: scale)
+                }.value
+                guard let encoded else {
+                    NotificationCenterClient.shared.post(
+                        title: "MalexOS",
+                        body: mode == .region ? "Could not capture the selected region." : "Could not capture the frontmost window."
+                    )
+                    return
+                }
+                let thumbnail = NSImage(cgImage: encoded.thumbnail, size: encoded.thumbnailSize)
+
+                let job = SnapOCRJob()
+                ocrJob = job
+                if !skipOCR {
+                    startOCR(image: captured, job: job)
+                }
+                prepared = (encoded.pngData, thumbnail, pixelWidth, pixelHeight, job)
+            }
+        }
+        guard let prepared else { return }
+        let pngData = prepared.pngData
+        let thumbnail = prepared.thumbnail
+        let pixelWidth = prepared.pixelWidth
+        let pixelHeight = prepared.pixelHeight
+        let job = prepared.job
+
+        let initialDestination = forcedDestination
+            ?? AppConfig.shared.ocrDefaultDestination.resolvedDestination.map(SnapNoteDestination.init)
+            ?? .journal
+
+        let session = SnapNoteComposerSession(
+            thumbnail: thumbnail,
+            pngData: pngData,
+            pixelWidth: pixelWidth,
+            pixelHeight: pixelHeight,
+            sourceApp: sourceApp,
+            domain: domain,
+            initialDestination: initialDestination,
+            savePNG: true,
+            ocrSkipped: skipOCR
+        )
+
+        let result = await composer.present(session: session)
+        job.cancel()
+        ocrJob = nil
+
+        guard let result else { return }
+        await saveSnap(result: result, sourceApp: sourceApp, domain: domain, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
+    }
+
+    private func saveSnap(
+        result: SnapNoteComposerResult,
+        sourceApp: String,
+        domain: String?,
+        pixelWidth: Int,
+        pixelHeight: Int
+    ) async {
+        var archived = false
+        if result.savePNG || result.draft.destination == .localOnly {
+            do {
+                let store = archiveStore
+                let pngData = result.pngData
+                let note = result.payload.indexNote
+                let excerpt = result.payload.indexOCRExcerpt
+                let destination = result.draft.destination.rawValue
+                _ = try await Task.detached(priority: .userInitiated) {
+                    try store.savePNG(
+                        pngData: pngData,
+                        sourceApp: sourceApp,
+                        domain: domain,
+                        note: note,
+                        ocrExcerpt: excerpt,
+                        destination: destination,
+                        width: pixelWidth,
+                        height: pixelHeight
+                    )
+                }.value
+                archived = true
+                onSnapArchiveChanged?()
+            } catch {
+                NotificationCenterClient.shared.post(
+                    title: "MalexOS",
+                    body: "Could not save the snap on this Mac."
+                )
+            }
+        }
+
+        if result.draft.destination == .localOnly {
+            if archived {
+                onToast(HUDToastCopy.snapSaved(destination: .localOnly))
+            }
+            return
+        }
+
+        guard let request = result.payload.request else { return }
+        do {
+            let response = try await api.postQuickAction(request)
+            if let status = response.status {
+                onStatusUpdated?(status)
+            }
+            if !response.ok {
+                throw DesktopAPIError.badRequest(response.error ?? "Snap save failed.")
+            }
+            onToast(HUDToastCopy.snapSaved(destination: result.draft.destination))
+            if let ocrDestination = result.draft.destination.ocrDestination {
+                let savedText = request.text ?? request.title ?? result.payload.indexNote
+                onSaved(ocrDestination, savedText)
+            }
         } catch {
             NotificationCenterClient.shared.post(
                 title: "MalexOS",
                 body: error.localizedDescription
             )
+            onToast(error.localizedDescription)
         }
     }
 
-    private func saveOCR(sanitized: String, sourceApp: String, destination: OCRDestination) async throws -> String {
-        switch destination {
-        case .vault:
-            guard let notes = OCRTextSanitizer.vaultNotes(from: sanitized) else {
-                throw DesktopAPIError.badRequest("No readable text found on screen.")
-            }
-            let title = OCRTextSanitizer.title(from: sanitized, sourceApp: sourceApp)
-            let response = try await api.postQuickAction(
-                QuickActionRequest(
-                    action: "vault_ocr",
-                    title: title,
-                    notes: notes,
-                    source_app: Self.cappedSourceApp(sourceApp)
-                )
-            )
-            if let status = response.status {
-                onStatusUpdated?(status)
-            }
-            if !response.ok {
-                throw DesktopAPIError.badRequest(response.error ?? "Vault OCR save failed.")
-            }
-            NotificationCenterClient.shared.post(
-                title: "MalexOS",
-                body: "Saved OCR snap from \(sourceApp) to Vault"
-            )
-            onToast(HUDToastCopy.ocrSaved(destination: .vault))
-            return notes
-        case .journal:
-            guard let bullet = OCRTextSanitizer.journalBullet(from: sanitized) else {
-                throw DesktopAPIError.badRequest("No readable text found on screen.")
-            }
-            let response = try await api.postQuickAction(
-                QuickActionRequest(
-                    action: "journal_ocr",
-                    text: bullet,
-                    source_app: Self.cappedSourceApp(sourceApp)
-                )
-            )
-            if let status = response.status {
-                onStatusUpdated?(status)
-            }
-            if !response.ok {
-                throw DesktopAPIError.badRequest(response.error ?? "Journal OCR save failed.")
-            }
-            NotificationCenterClient.shared.post(
-                title: "MalexOS",
-                body: "Saved OCR snap from \(sourceApp) to Journal"
-            )
-            onToast(HUDToastCopy.ocrSaved(destination: .journal))
-            return bullet
-        case .task:
-            let title = OCRTextSanitizer.title(from: sanitized, sourceApp: sourceApp)
-            let response = try await api.postQuickAction(
-                QuickActionRequest(
-                    action: "capture_task",
-                    title: title
-                )
-            )
-            if let status = response.status {
-                onStatusUpdated?(status)
-            }
-            if !response.ok {
-                throw DesktopAPIError.badRequest(response.error ?? "Task OCR save failed.")
-            }
-            NotificationCenterClient.shared.post(
-                title: "MalexOS",
-                body: "Saved OCR snap from \(sourceApp) to Tasks"
-            )
-            onToast(HUDToastCopy.ocrSaved(destination: .task))
-            return title
+    private func captureImage(mode: SnapCaptureMode, targetAppPID: pid_t?) async -> SnapCaptureResult {
+        if mode == .region {
+            guard let selection = await regionSelector.selectRegion() else { return .cancelled }
+            return await captureRegionImage(selection)
         }
+        return await captureWindowImage(targetAppPID: targetAppPID)
     }
 
-    private func previewLines(from sanitized: String) -> String {
-        sanitized
-            .split(separator: "\n", omittingEmptySubsequences: true)
-            .prefix(2)
-            .joined(separator: "\n")
-    }
-
-    /// Captures pixels and runs Vision OCR. The `CGImage` is local to this helper and is released
-    /// as soon as recognition finishes, before the destination picker or network save.
-    private func captureAndRecognize(region: Bool, targetAppPID: pid_t?) async -> String? {
-        let image: CGImage?
-        if region {
-            guard let selection = await regionSelector.selectRegion() else { return nil }
-            image = await captureRegionImage(selection)
-        } else {
-            image = await captureWindowImage(targetAppPID: targetAppPID)
-        }
-
-        guard let captured = image else {
-            NotificationCenterClient.shared.post(
-                title: "MalexOS",
-                body: region ? "Could not capture the selected region." : "Could not capture the frontmost window."
-            )
+    private func snapshotBrowserDomain(bundleId: String?) async -> String? {
+        guard BrowserDomainReader.isSupportedBrowser(bundleId: bundleId), let bundleId else {
             return nil
         }
-
-        return await recognizeCapturedImage(captured)
+        let context = await withCheckedContinuation { (continuation: CheckedContinuation<BrowserTelemetryContext, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: BrowserDomainReader.readBrowserInfo(bundleId: bundleId))
+            }
+        }
+        if context.isPrivate { return nil }
+        if PrivacyBlacklist.isRedacted(domain: context.domain) { return nil }
+        return context.domain
     }
 
-    /// Runs Vision, then drops the `CGImage` before returning so picker/save never retain pixels.
-    private func recognizeCapturedImage(_ captured: CGImage) async -> String? {
-        let recognized = await recognizeText(in: captured)
-        guard let recognized else {
-            NotificationCenterClient.shared.post(
-                title: "MalexOS",
-                body: "No readable text found on screen."
-            )
-            return nil
+    private func startOCR(image: CGImage, job: SnapOCRJob) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let text = job.recognize(image)
+            Task { @MainActor in
+                guard let self, self.ocrJob === job, !job.isCancelled else { return }
+                self.composer.updateOCR(text: text)
+            }
         }
-        return recognized
     }
 
     /// Captures a dragged region from the selected display. Never substitutes another display.
-    private func captureRegionImage(_ selection: ScreenRegionSelection) async -> CGImage? {
+    private func captureRegionImage(_ selection: ScreenRegionSelection) async -> SnapCaptureResult {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let display = content.displays.first(where: { $0.displayID == selection.displayID }) else {
-                return nil
+                return .failed
+            }
+
+            let captureRect = Self.screenCaptureTopLeftRect(
+                sourceRect: selection.sourceRect,
+                displayFrame: display.frame
+            )
+            let windowsOnDisplay = content.windows.compactMap { window -> (appName: String, bundleId: String?, frame: CGRect)? in
+                guard !isMalexOSWindow(window) else { return nil }
+                guard window.frame.width > 0, window.frame.height > 0 else { return nil }
+                guard window.windowLayer == 0 else { return nil }
+                guard window.frame.intersects(display.frame) else { return nil }
+                return (
+                    appName: window.owningApplication?.applicationName ?? "",
+                    bundleId: window.owningApplication?.bundleIdentifier,
+                    frame: window.frame
+                )
+            }
+            if Self.containsRedactedWindow(windows: windowsOnDisplay, captureRect: captureRect) {
+                return .privateWindow
             }
 
             let malexWindows = content.windows.filter { isMalexOSWindow($0) }
@@ -257,18 +346,22 @@ public final class ScreenOCRService: ScreenOCRControlling {
             configuration.height = Self.roundedPixelDimension(points: sourceRect.height, scale: scale)
             configuration.showsCursor = false
             configuration.captureResolution = .best
-            return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+            return .image(image)
         } catch {
-            return nil
+            return .failed
         }
     }
 
-    /// Captures one in-memory image of the target or frontmost non-MalexOS window. Never writes pixels to disk.
-    private func captureWindowImage(targetAppPID: pid_t?) async -> CGImage? {
+    /// Captures one in-memory image of the target or frontmost non-MalexOS window.
+    private func captureWindowImage(targetAppPID: pid_t?) async -> SnapCaptureResult {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let window = pickCaptureWindow(from: content.windows, targetAppPID: targetAppPID) else {
-                return nil
+                return .failed
+            }
+            if isRedactedSCWindow(window) {
+                return .privateWindow
             }
 
             let filter = SCContentFilter(desktopIndependentWindow: window)
@@ -279,37 +372,38 @@ public final class ScreenOCRService: ScreenOCRControlling {
             configuration.showsCursor = false
             configuration.captureResolution = .best
 
-            return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+            return .image(image)
         } catch {
-            return nil
+            return .failed
         }
     }
 
-    private func resolveCaptureTarget(targetAppPID: pid_t?) -> (pid: pid_t?, sourceApp: String) {
+    private func resolveCaptureTarget(targetAppPID: pid_t?) -> (pid: pid_t?, sourceApp: String, bundleId: String?) {
         if let targetAppPID,
            !isMalexPID(targetAppPID),
            let app = NSRunningApplication(processIdentifier: targetAppPID),
            !app.isTerminated
         {
             let name = (app.localizedName ?? "Mac").trimmingCharacters(in: .whitespacesAndNewlines)
-            return (targetAppPID, name.isEmpty ? "Mac" : name)
+            return (targetAppPID, name.isEmpty ? "Mac" : name, app.bundleIdentifier)
         }
 
         if let frontmost = NSWorkspace.shared.frontmostApplication,
            !isMalexPID(frontmost.processIdentifier)
         {
             let name = (frontmost.localizedName ?? "Mac").trimmingCharacters(in: .whitespacesAndNewlines)
-            return (frontmost.processIdentifier, name.isEmpty ? "Mac" : name)
+            return (frontmost.processIdentifier, name.isEmpty ? "Mac" : name, frontmost.bundleIdentifier)
         }
 
         if let fallbackPID = frontmostNonMalexWindowPID(),
            let app = NSRunningApplication(processIdentifier: fallbackPID)
         {
             let name = (app.localizedName ?? "Mac").trimmingCharacters(in: .whitespacesAndNewlines)
-            return (fallbackPID, name.isEmpty ? "Mac" : name)
+            return (fallbackPID, name.isEmpty ? "Mac" : name, app.bundleIdentifier)
         }
 
-        return (nil, "Mac")
+        return (nil, "Mac", nil)
     }
 
     private func pickCaptureWindow(from windows: [SCWindow], targetAppPID: pid_t?) -> SCWindow? {
@@ -324,20 +418,43 @@ public final class ScreenOCRService: ScreenOCRControlling {
             }
         }
 
+        let fallback = candidates.filter { !isRedactedSCWindow($0) }
+
         if let preferredID = frontmostNonMalexWindowID(),
-           let match = candidates.first(where: { $0.windowID == preferredID })
+           let match = fallback.first(where: { $0.windowID == preferredID })
         {
             return match
         }
 
         if let fallbackPID = frontmostNonMalexWindowPID() {
-            let owned = candidates.filter { $0.owningApplication?.processID == fallbackPID }
+            let owned = fallback.filter { $0.owningApplication?.processID == fallbackPID }
             if let largest = owned.max(by: { windowArea($0) < windowArea($1) }) {
                 return largest
             }
         }
 
-        return candidates.first
+        return fallback.first
+    }
+
+    private func isRedactedCaptureTarget(pid: pid_t?, appName: String, bundleId: String?) -> Bool {
+        if PrivacyBlacklist.isRedacted(appName: appName, bundleId: bundleId) {
+            return true
+        }
+        guard let pid, !isMalexPID(pid), let app = NSRunningApplication(processIdentifier: pid) else {
+            return false
+        }
+        return PrivacyBlacklist.isRedacted(appName: app.localizedName, bundleId: app.bundleIdentifier)
+    }
+
+    private func isRedactedSCWindow(_ window: SCWindow) -> Bool {
+        Self.containsRedactedWindow(
+            windows: [(
+                appName: window.owningApplication?.applicationName ?? "",
+                bundleId: window.owningApplication?.bundleIdentifier,
+                frame: window.frame
+            )],
+            captureRect: nil
+        )
     }
 
     private func isCapturable(_ window: SCWindow) -> Bool {
@@ -410,24 +527,109 @@ public final class ScreenOCRService: ScreenOCRControlling {
         return nil
     }
 
-    private func recognizeText(in image: CGImage) async -> String? {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let request = VNRecognizeTextRequest()
-                request.recognitionLevel = .accurate
-                request.usesLanguageCorrection = true
-                let handler = VNImageRequestHandler(cgImage: image, options: [:])
-                do {
-                    try handler.perform([request])
-                    let lines = (request.results ?? []).compactMap { observation in
-                        observation.topCandidates(1).first?.string
-                    }
-                    let joined = lines.joined(separator: "\n")
-                    continuation.resume(returning: joined.isEmpty ? nil : joined)
-                } catch {
-                    continuation.resume(returning: nil)
-                }
+    nonisolated private static func pngData(from image: CGImage) -> Data? {
+        let rep = NSBitmapImageRep(cgImage: image)
+        return rep.representation(using: .png, properties: [:])
+    }
+
+    nonisolated private static func encodeSnapAssets(
+        from image: CGImage,
+        maxHeightPoints: CGFloat,
+        scale: CGFloat
+    ) -> EncodedSnapAssets? {
+        guard let pngData = pngData(from: image) else { return nil }
+        let thumb = downscaledThumbnailImage(from: image, maxHeightPoints: maxHeightPoints, scale: scale)
+        return EncodedSnapAssets(pngData: pngData, thumbnail: thumb.image, thumbnailSize: thumb.size)
+    }
+
+    nonisolated private static func downscaledThumbnailImage(
+        from image: CGImage,
+        maxHeightPoints: CGFloat,
+        scale: CGFloat
+    ) -> (image: CGImage, size: NSSize) {
+        let srcW = CGFloat(image.width)
+        let srcH = CGFloat(image.height)
+        let maxPixelHeight = max(1, maxHeightPoints * max(scale, 1))
+        let factor = min(1, maxPixelHeight / max(srcH, 1))
+        let dstW = max(1, Int((srcW * factor).rounded()))
+        let dstH = max(1, Int((srcH * factor).rounded()))
+
+        let colorSpace = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: nil,
+            width: dstW,
+            height: dstH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return (image, NSSize(width: srcW / max(scale, 1), height: srcH / max(scale, 1)))
+        }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: dstW, height: dstH))
+        let scaled = context.makeImage() ?? image
+        let pointWidth = CGFloat(dstW) / max(scale, 1)
+        let pointHeight = CGFloat(dstH) / max(scale, 1)
+        return (scaled, NSSize(width: pointWidth, height: min(maxHeightPoints, pointHeight)))
+    }
+}
+
+private enum SnapCaptureResult {
+    case image(CGImage)
+    case cancelled
+    case privateWindow
+    case failed
+}
+
+private struct EncodedSnapAssets: @unchecked Sendable {
+    let pngData: Data
+    let thumbnail: CGImage
+    let thumbnailSize: NSSize
+}
+
+private final class SnapOCRJob: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var request: VNRecognizeTextRequest?
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let request = self.request
+        lock.unlock()
+        request?.cancel()
+    }
+
+    func recognize(_ image: CGImage) -> String? {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = true
+        lock.lock()
+        if cancelled {
+            lock.unlock()
+            return nil
+        }
+        self.request = request
+        lock.unlock()
+
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        do {
+            try handler.perform([request])
+            if isCancelled { return nil }
+            let lines = (request.results ?? []).compactMap { observation in
+                observation.topCandidates(1).first?.string
             }
+            let joined = lines.joined(separator: "\n")
+            return joined.isEmpty ? nil : joined
+        } catch {
+            return nil
         }
     }
 }

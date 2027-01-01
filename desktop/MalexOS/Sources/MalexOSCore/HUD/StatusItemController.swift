@@ -3,7 +3,7 @@ import Combine
 import SwiftUI
 
 @MainActor
-public final class StatusItemController: NSObject, StatusPresenting {
+public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDelegate, NSMenuDelegate {
     private let onHydrateBottle: () -> Void
     private let onToggleFocus: () -> Void
     private let onOpenSpotlight: () -> Void
@@ -29,6 +29,19 @@ public final class StatusItemController: NSObject, StatusPresenting {
     private let onStartMitFocus: (String, String) -> Void
     private let onSyncWhoop: () -> Void
     private let onToggleFocusPill: () -> Void
+    private let onInlineCaptureNote: (String) -> Void
+    private let onInlineCaptureTask: (String, Bool) -> Void
+    private let onInlineAppendScratchpad: (String) -> Void
+    private let onExtendFocus: () -> Void
+    private let onCopySnapImage: (String) -> Void
+    private let onCopySnapText: (String) -> Void
+    private let onRevealSnap: (String) -> Void
+    private let onDeleteSnap: (String) -> Void
+    private let onOpenSnapsFolder: () -> Void
+    private let onLoadSnapThumbnail: (String) -> NSImage?
+    private let recentSnapsProvider: @Sendable () -> [SnapIndexEntry]
+    private let snapTodayCountProvider: @Sendable () -> Int
+    private let externalPIDProvider: () -> pid_t?
     public var onPopoverWillOpen: (() -> Void)?
 
     private let statusItem: NSStatusItem
@@ -40,11 +53,16 @@ public final class StatusItemController: NSObject, StatusPresenting {
     private var currentStatus: DesktopStatus?
     private var isOffline = true
     private var cachedAt: Date?
-    private var priorFrontmostPID: pid_t?
+    private var frozenCapturePID: pid_t?
     private var lastFormattedTitleKey: String?
     private var screensAsleep = false
     private var completedFocusIds: Set<String> = []
     private var cancellables: Set<AnyCancellable> = []
+    private var popoverKeyMonitor: Any?
+    private var popoverObservers: [NSObjectProtocol] = []
+    private var recentSnapsRefreshGeneration = 0
+
+    public var presentedStatus: DesktopStatus? { currentStatus }
 
     public init(
         onHydrateBottle: @escaping () -> Void = {},
@@ -71,7 +89,20 @@ public final class StatusItemController: NSObject, StatusPresenting {
         onCompleteTask: @escaping (String) -> Void = { _ in },
         onStartMitFocus: @escaping (String, String) -> Void = { _, _ in },
         onSyncWhoop: @escaping () -> Void = {},
-        onToggleFocusPill: @escaping () -> Void = {}
+        onToggleFocusPill: @escaping () -> Void = {},
+        onInlineCaptureNote: @escaping (String) -> Void = { _ in },
+        onInlineCaptureTask: @escaping (String, Bool) -> Void = { _, _ in },
+        onInlineAppendScratchpad: @escaping (String) -> Void = { _ in },
+        onExtendFocus: @escaping () -> Void = {},
+        onCopySnapImage: @escaping (String) -> Void = { _ in },
+        onCopySnapText: @escaping (String) -> Void = { _ in },
+        onRevealSnap: @escaping (String) -> Void = { _ in },
+        onDeleteSnap: @escaping (String) -> Void = { _ in },
+        onOpenSnapsFolder: @escaping () -> Void = {},
+        onLoadSnapThumbnail: @escaping (String) -> NSImage? = { _ in nil },
+        recentSnapsProvider: @escaping @Sendable () -> [SnapIndexEntry] = { [] },
+        snapTodayCountProvider: @escaping @Sendable () -> Int = { 0 },
+        externalPIDProvider: @escaping () -> pid_t? = { nil }
     ) {
         self.onHydrateBottle = onHydrateBottle
         self.onToggleFocus = onToggleFocus
@@ -98,6 +129,19 @@ public final class StatusItemController: NSObject, StatusPresenting {
         self.onStartMitFocus = onStartMitFocus
         self.onSyncWhoop = onSyncWhoop
         self.onToggleFocusPill = onToggleFocusPill
+        self.onInlineCaptureNote = onInlineCaptureNote
+        self.onInlineCaptureTask = onInlineCaptureTask
+        self.onInlineAppendScratchpad = onInlineAppendScratchpad
+        self.onExtendFocus = onExtendFocus
+        self.onCopySnapImage = onCopySnapImage
+        self.onCopySnapText = onCopySnapText
+        self.onRevealSnap = onRevealSnap
+        self.onDeleteSnap = onDeleteSnap
+        self.onOpenSnapsFolder = onOpenSnapsFolder
+        self.onLoadSnapThumbnail = onLoadSnapThumbnail
+        self.recentSnapsProvider = recentSnapsProvider
+        self.snapTodayCountProvider = snapTodayCountProvider
+        self.externalPIDProvider = externalPIDProvider
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.popover = NSPopover()
         self.model = MenuBarPopoverModel()
@@ -122,6 +166,63 @@ public final class StatusItemController: NSObject, StatusPresenting {
         )
     }
 
+    deinit {
+        if let popoverKeyMonitor {
+            NSEvent.removeMonitor(popoverKeyMonitor)
+        }
+        for observer in popoverObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    /// Stable popover size: width 384, height `min(620, visibleFrame.height - 16)`.
+    nonisolated public static func popoverContentSize(visibleFrameHeight: CGFloat) -> NSSize {
+        NSSize(width: 384, height: min(620, visibleFrameHeight - 16))
+    }
+
+    /// Right-click focus item title. Idle starts 25m; running pauses; paused resumes.
+    nonisolated public static func focusMenuTitle(for focus: DesktopStatus.ActiveFocus?) -> String {
+        switch HUDTitleFormatter.nextFocusHotKeyAction(for: focus) {
+        case .start: return "Start 25m Focus"
+        case .pause: return "Pause Focus"
+        case .resume: return "Resume Focus"
+        }
+    }
+
+    /// Rebuilds status after Pause Tracking without dropping Capture-tab fields.
+    nonisolated public static func copyingTrackingPaused(_ paused: Bool, onto status: DesktopStatus) -> DesktopStatus {
+        DesktopStatus(
+            ok: status.ok,
+            serverTime: status.serverTime,
+            todayDate: status.todayDate,
+            timezone: status.timezone,
+            displayName: status.displayName,
+            desktop: DesktopStatus.DesktopInfo(
+                connected: status.desktop.connected,
+                deviceId: status.desktop.deviceId,
+                label: status.desktop.label,
+                lastSeenAt: status.desktop.lastSeenAt,
+                activeDeviceCount: status.desktop.activeDeviceCount,
+                trackingPaused: paused,
+                presence: status.desktop.presence
+            ),
+            whoop: status.whoop,
+            vitals: status.vitals,
+            hydration: status.hydration,
+            focus: status.focus,
+            tasks: status.tasks,
+            habits: status.habits,
+            todayMac: status.todayMac,
+            circadian: status.circadian,
+            wakeBriefing: status.wakeBriefing,
+            recentRecoveries: status.recentRecoveries,
+            rituals: status.rituals,
+            yesterdayMac: status.yesterdayMac,
+            recentNotes: status.recentNotes,
+            scratchpadPreview: status.scratchpadPreview
+        )
+    }
+
     public func apply(status: DesktopStatus) {
         currentStatus = status
         isOffline = false
@@ -138,6 +239,7 @@ public final class StatusItemController: NSObject, StatusPresenting {
         refreshTitle()
         maybeFireFocusComplete(now: Date())
         syncFocusTickTimer()
+        refreshRecentSnaps()
         resizePopoverIfNeeded()
     }
 
@@ -159,6 +261,7 @@ public final class StatusItemController: NSObject, StatusPresenting {
         }
         refreshTitle()
         syncFocusTickTimer()
+        refreshRecentSnaps()
         resizePopoverIfNeeded()
     }
 
@@ -199,37 +302,10 @@ public final class StatusItemController: NSObject, StatusPresenting {
 
     public func applyTrackingPaused(_ paused: Bool) {
         model.trackingPaused = paused
-        if var status = currentStatus {
-            status = DesktopStatus(
-                ok: status.ok,
-                serverTime: status.serverTime,
-                todayDate: status.todayDate,
-                timezone: status.timezone,
-                displayName: status.displayName,
-                desktop: DesktopStatus.DesktopInfo(
-                    connected: status.desktop.connected,
-                    deviceId: status.desktop.deviceId,
-                    label: status.desktop.label,
-                    lastSeenAt: status.desktop.lastSeenAt,
-                    activeDeviceCount: status.desktop.activeDeviceCount,
-                    trackingPaused: paused,
-                    presence: status.desktop.presence
-                ),
-                whoop: status.whoop,
-                vitals: status.vitals,
-                hydration: status.hydration,
-                focus: status.focus,
-                tasks: status.tasks,
-                habits: status.habits,
-                todayMac: status.todayMac,
-                circadian: status.circadian,
-                wakeBriefing: status.wakeBriefing,
-                recentRecoveries: status.recentRecoveries,
-                rituals: status.rituals,
-                yesterdayMac: status.yesterdayMac
-            )
-            currentStatus = status
-            model.status = status
+        if let status = currentStatus {
+            let next = Self.copyingTrackingPaused(paused, onto: status)
+            currentStatus = next
+            model.status = next
         }
         refreshTitle()
     }
@@ -256,6 +332,18 @@ public final class StatusItemController: NSObject, StatusPresenting {
         model.feedbackIsError = false
     }
 
+    public func markInlineCaptureSucceeded() {
+        model.inlineCaptureClearNonce += 1
+    }
+
+    public func markMitAddSucceeded() {
+        model.mitAddClearNonce += 1
+    }
+
+    public func markScratchpadAppendSucceeded() {
+        model.scratchpadClearNonce += 1
+    }
+
     public func setRitualActionInFlight(_ inFlight: Bool) {
         model.isRitualActionInFlight = inFlight
     }
@@ -264,21 +352,44 @@ public final class StatusItemController: NSObject, StatusPresenting {
         model.isHarvestInFlight = inFlight
     }
 
+    public func refreshRecentSnaps() {
+        recentSnapsRefreshGeneration += 1
+        let generation = recentSnapsRefreshGeneration
+        let snapsProvider = recentSnapsProvider
+        let countProvider = snapTodayCountProvider
+        Task { @MainActor [weak self] in
+            let loaded = await Task.detached(priority: .utility) {
+                (snapsProvider(), countProvider())
+            }.value
+            guard let self, self.recentSnapsRefreshGeneration == generation else { return }
+            self.model.recentSnaps = loaded.0
+            self.model.snapTodayCount = loaded.1
+        }
+    }
+
+    public func closePopover() {
+        popover.performClose(nil)
+        removePopoverKeyMonitor()
+    }
+
     private func configureStatusItem() {
         guard let button = statusItem.button else { return }
         button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         button.target = self
-        button.action = #selector(togglePopover(_:))
-        button.sendAction(on: [.leftMouseUp])
+        button.action = #selector(statusItemClicked(_:))
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         button.imagePosition = .noImage
         button.toolTip = "MalexOS"
+        statusItem.menu = nil
     }
 
     private func configurePopover() {
         popover.behavior = .transient
         popover.animates = false
         popover.appearance = NSAppearance(named: .darkAqua)
-        popover.contentSize = NSSize(width: 368, height: 520)
+        popover.delegate = self
+        let visibleH = NSScreen.main?.visibleFrame.height ?? 800
+        popover.contentSize = Self.popoverContentSize(visibleFrameHeight: visibleH)
     }
 
     private func observeMenuBarPreferences() {
@@ -337,7 +448,19 @@ public final class StatusItemController: NSObject, StatusPresenting {
             onToggleHologram: { [weak self] in self?.handleToggleHologram() },
             onOpenMain: { [weak self] in self?.handleOpenMain() },
             onOpenPreferences: { [weak self] in self?.handleOpenPreferences() },
-            onQuit: { [weak self] in self?.handleQuit() }
+            onQuit: { [weak self] in self?.handleQuit() },
+            onInlineCaptureNote: { [weak self] text in self?.handleInlineCaptureNote(text) },
+            onInlineCaptureTask: { [weak self] title, isPriority in
+                self?.handleInlineCaptureTask(title, isPriority: isPriority)
+            },
+            onInlineAppendScratchpad: { [weak self] text in self?.handleInlineAppendScratchpad(text) },
+            onExtendFocus: { [weak self] in self?.handleExtendFocus() },
+            onCopySnapImage: { [weak self] id in self?.handleCopySnapImage(id) },
+            onCopySnapText: { [weak self] id in self?.handleCopySnapText(id) },
+            onRevealSnap: { [weak self] id in self?.handleRevealSnap(id) },
+            onDeleteSnap: { [weak self] id in self?.handleDeleteSnap(id) },
+            onOpenSnapsFolder: { [weak self] in self?.handleOpenSnapsFolder() },
+            onLoadSnapThumbnail: onLoadSnapThumbnail
         )
         let hosting = NSHostingController(rootView: view)
         hosting.view.wantsLayer = true
@@ -361,20 +484,146 @@ public final class StatusItemController: NSObject, StatusPresenting {
         syncFocusTickTimer()
     }
 
-    @objc private func togglePopover(_ sender: Any?) {
+    @objc private func statusItemClicked(_ sender: Any?) {
+        let event = NSApp.currentEvent
+        let isRightClick = event?.type == .rightMouseUp
+            || event?.modifierFlags.contains(.control) == true
+        if isRightClick {
+            presentStatusMenu()
+            return
+        }
+        togglePopover(sender)
+    }
+
+    private func togglePopover(_ sender: Any?) {
         ensurePopoverContent()
         if popover.isShown {
             popover.performClose(sender)
             return
         }
         guard let button = statusItem.button else { return }
+        freezeCapturePID()
         onPopoverWillOpen?()
         model.now = Date()
+        refreshRecentSnaps()
         resizePopoverIfNeeded()
-        priorFrontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         NSApp.activate(ignoringOtherApps: true)
         popover.contentViewController?.view.window?.makeKey()
+        model.popoverIsOpen = true
+        installPopoverKeyMonitor()
+    }
+
+    private func presentStatusMenu() {
+        if popover.isShown {
+            popover.performClose(nil)
+        }
+        freezeCapturePID()
+        let menu = buildStatusMenu()
+        menu.delegate = self
+        statusItem.menu = menu
+        statusItem.button?.performClick(nil)
+    }
+
+    private func buildStatusMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(menuItem("Snap Region + Note (⌘⇧R)", action: #selector(menuSnapRegion)))
+        menu.addItem(menuItem("Snap Window + Note (⌘⇧V)", action: #selector(menuSnapWindow)))
+        menu.addItem(menuItem("Quick Capture (⌥Space)", action: #selector(menuQuickCapture)))
+        menu.addItem(.separator())
+        menu.addItem(menuItem("+1 Bottle (⌘⇧B)", action: #selector(menuHydrateBottle)))
+        menu.addItem(menuItem("+½ Bottle", action: #selector(menuHydrateHalf)))
+        menu.addItem(menuItem(Self.focusMenuTitle(for: currentStatus?.focus.active), action: #selector(menuFocusAction)))
+        menu.addItem(menuItem("Sync WHOOP", action: #selector(menuSyncWhoop)))
+        menu.addItem(.separator())
+        menu.addItem(menuItem("Open Snaps Folder", action: #selector(menuOpenSnapsFolder)))
+        menu.addItem(menuItem("Open MalexOS", action: #selector(menuOpenMain)))
+        menu.addItem(menuItem("Preferences…", action: #selector(menuOpenPreferences)))
+        menu.addItem(menuItem("Quit MalexOS", action: #selector(menuQuit)))
+        return menu
+    }
+
+    private func menuItem(_ title: String, action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        return item
+    }
+
+    public func menuDidClose(_ menu: NSMenu) {
+        statusItem.menu = nil
+    }
+
+    public func popoverDidShow(_ notification: Notification) {
+        model.popoverIsOpen = true
+        installPopoverKeyMonitor()
+        observePopoverKeyWindow()
+    }
+
+    public func popoverDidClose(_ notification: Notification) {
+        model.popoverIsOpen = false
+        removePopoverKeyMonitor()
+        clearPopoverObservers()
+        refreshRecentSnaps()
+    }
+
+    private func freezeCapturePID() {
+        frozenCapturePID = externalPIDProvider()
+    }
+
+    private func installPopoverKeyMonitor() {
+        removePopoverKeyMonitor()
+        popoverKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            guard self.popover.isShown,
+                  self.popover.contentViewController?.view.window?.isKeyWindow == true
+            else { return event }
+            let commandHeld = event.modifierFlags.contains(.command)
+            let characters = event.charactersIgnoringModifiers ?? ""
+            if let tab = MenuBarTab.fromCommandDigit(characters, commandHeld: commandHeld) {
+                self.model.selectedTab = tab
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func removePopoverKeyMonitor() {
+        if let popoverKeyMonitor {
+            NSEvent.removeMonitor(popoverKeyMonitor)
+            self.popoverKeyMonitor = nil
+        }
+    }
+
+    private func observePopoverKeyWindow() {
+        clearPopoverObservers()
+        guard let window = popover.contentViewController?.view.window else { return }
+        let center = NotificationCenter.default
+        popoverObservers.append(center.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.popover.isShown else { return }
+                self.installPopoverKeyMonitor()
+            }
+        })
+        popoverObservers.append(center.addObserver(
+            forName: NSWindow.didResignKeyNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.removePopoverKeyMonitor()
+            }
+        })
+    }
+
+    private func clearPopoverObservers() {
+        for observer in popoverObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        popoverObservers.removeAll()
     }
 
     private func handleHydrate() {
@@ -450,17 +699,69 @@ public final class StatusItemController: NSObject, StatusPresenting {
     }
 
     private func handleScreenOCR() {
-        let targetPID = priorFrontmostPID
-        popover.performClose(nil)
-        NSApp.hide(nil)
-        onScreenOCR(targetPID)
+        triggerSnapFromPopover(region: false)
     }
 
     private func handleRegionOCR() {
-        let targetPID = priorFrontmostPID
-        popover.performClose(nil)
-        NSApp.hide(nil)
-        onRegionOCR(targetPID)
+        triggerSnapFromPopover(region: true)
+    }
+
+    private func triggerSnapFromPopover(region: Bool) {
+        let targetPID = frozenCapturePID ?? externalPIDProvider()
+        closePopover()
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard let self else { return }
+            if region {
+                self.onRegionOCR(targetPID)
+            } else {
+                self.onScreenOCR(targetPID)
+            }
+        }
+    }
+
+    private func handleInlineCaptureNote(_ text: String) {
+        showFeedback("Saving note…")
+        onInlineCaptureNote(text)
+    }
+
+    private func handleInlineCaptureTask(_ title: String, isPriority: Bool) {
+        showFeedback(isPriority ? "Adding MIT…" : "Saving task…")
+        onInlineCaptureTask(title, isPriority)
+    }
+
+    private func handleInlineAppendScratchpad(_ text: String) {
+        showFeedback("Appending scratchpad…")
+        onInlineAppendScratchpad(text)
+    }
+
+    private func handleExtendFocus() {
+        showFeedback("Extending focus 5m…")
+        onExtendFocus()
+    }
+
+    private func handleCopySnapImage(_ id: String) {
+        onCopySnapImage(id)
+        showFeedback("Copied snap image")
+    }
+
+    private func handleCopySnapText(_ id: String) {
+        onCopySnapText(id)
+        showFeedback("Copied snap text")
+    }
+
+    private func handleRevealSnap(_ id: String) {
+        onRevealSnap(id)
+    }
+
+    private func handleDeleteSnap(_ id: String) {
+        onDeleteSnap(id)
+        refreshRecentSnaps()
+        showFeedback("Deleted snap")
+    }
+
+    private func handleOpenSnapsFolder() {
+        onOpenSnapsFolder()
     }
 
     private func handleLockMorningPlan(promote: Bool) {
@@ -519,6 +820,55 @@ public final class StatusItemController: NSObject, StatusPresenting {
 
     private func handleQuit() {
         popover.performClose(nil)
+        onQuit()
+    }
+
+    @objc private func menuSnapRegion() {
+        onRegionOCR(frozenCapturePID ?? externalPIDProvider())
+    }
+
+    @objc private func menuSnapWindow() {
+        onScreenOCR(frozenCapturePID ?? externalPIDProvider())
+    }
+
+    @objc private func menuQuickCapture() {
+        onOpenSpotlight()
+    }
+
+    @objc private func menuHydrateBottle() {
+        handleHydrate()
+    }
+
+    @objc private func menuHydrateHalf() {
+        handleHydrateHalf()
+    }
+
+    @objc private func menuFocusAction() {
+        switch HUDTitleFormatter.nextFocusHotKeyAction(for: currentStatus?.focus.active) {
+        case .start:
+            handleStartFocusPreset(subject: "Deep work", mode: "pomodoro", plannedMin: 25)
+        case .pause, .resume:
+            handlePauseResumeFocus()
+        }
+    }
+
+    @objc private func menuSyncWhoop() {
+        handleSyncWhoop()
+    }
+
+    @objc private func menuOpenSnapsFolder() {
+        handleOpenSnapsFolder()
+    }
+
+    @objc private func menuOpenMain() {
+        onOpenMain()
+    }
+
+    @objc private func menuOpenPreferences() {
+        onOpenPreferences()
+    }
+
+    @objc private func menuQuit() {
         onQuit()
     }
 
@@ -671,13 +1021,9 @@ public final class StatusItemController: NSObject, StatusPresenting {
     }
 
     private func resizePopoverIfNeeded() {
-        guard let hosting = hostingController else { return }
-        hosting.view.layoutSubtreeIfNeeded()
         let screen = statusItem.button?.window?.screen ?? NSScreen.main
         let visibleH = screen?.visibleFrame.height ?? 800
-        let maxH = min(640, visibleH - 12)
-        let fitting = hosting.view.fittingSize
-        let height = min(max(fitting.height, 420), maxH)
-        popover.contentSize = NSSize(width: 368, height: height)
+        popover.contentSize = Self.popoverContentSize(visibleFrameHeight: visibleH)
+        hostingController?.view.frame.size = popover.contentSize
     }
 }

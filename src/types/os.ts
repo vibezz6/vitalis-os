@@ -835,6 +835,8 @@ export interface DesktopStatusApiPayload {
     lateNightScreenMin: number;
     activeMin: number;
   } | null;
+  recentNotes?: Array<{ id: string; text: string; createdAt: string }>;
+  scratchpadPreview?: string | null;
 }
 
 export interface OSPayload {

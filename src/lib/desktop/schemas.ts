@@ -181,6 +181,13 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
       action: z.literal('capture_task'),
       id: OptionalUuid,
       title: z.string().trim().min(1).max(200),
+      isPriority: z.boolean().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('focus_extend'),
+      minutes: z.union([z.literal(5), z.literal(10), z.literal(15)]),
     })
     .strict(),
   z

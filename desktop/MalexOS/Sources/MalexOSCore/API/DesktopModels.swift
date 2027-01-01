@@ -636,6 +636,18 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         }
     }
 
+    public struct RecentNote: Codable, Equatable, Sendable, Identifiable {
+        public let id: String
+        public let text: String
+        public let createdAt: String
+
+        public init(id: String, text: String, createdAt: String) {
+            self.id = id
+            self.text = text
+            self.createdAt = createdAt
+        }
+    }
+
     public let ok: Bool
     public let serverTime: String
     public let todayDate: String
@@ -654,6 +666,8 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
     public let recentRecoveries: [RecentRecovery]?
     public let rituals: RitualsInfo?
     public let yesterdayMac: YesterdayMacRollup?
+    public let recentNotes: [RecentNote]?
+    public let scratchpadPreview: String?
 
     public init(
         ok: Bool,
@@ -673,7 +687,9 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         wakeBriefing: WakeBriefingInfo,
         recentRecoveries: [RecentRecovery]? = nil,
         rituals: RitualsInfo? = nil,
-        yesterdayMac: YesterdayMacRollup? = nil
+        yesterdayMac: YesterdayMacRollup? = nil,
+        recentNotes: [RecentNote]? = nil,
+        scratchpadPreview: String? = nil
     ) {
         self.ok = ok
         self.serverTime = serverTime
@@ -693,6 +709,8 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         self.recentRecoveries = recentRecoveries
         self.rituals = rituals
         self.yesterdayMac = yesterdayMac
+        self.recentNotes = recentNotes
+        self.scratchpadPreview = scratchpadPreview
     }
 }
 
@@ -801,6 +819,8 @@ public struct QuickActionRequest: Codable, Equatable, Sendable {
     public var energyLevel: Int?
     public var mood: String?
     public var durationMin: Int?
+    public var isPriority: Bool?
+    public var minutes: Int?
 
     public init(
         action: String,
@@ -830,7 +850,9 @@ public struct QuickActionRequest: Codable, Equatable, Sendable {
         dayRating: Int? = nil,
         energyLevel: Int? = nil,
         mood: String? = nil,
-        durationMin: Int? = nil
+        durationMin: Int? = nil,
+        isPriority: Bool? = nil,
+        minutes: Int? = nil
     ) {
         self.action = action
         self.id = id
@@ -860,6 +882,8 @@ public struct QuickActionRequest: Codable, Equatable, Sendable {
         self.energyLevel = energyLevel
         self.mood = mood
         self.durationMin = durationMin
+        self.isPriority = isPriority
+        self.minutes = minutes
     }
 }
 

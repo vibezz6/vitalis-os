@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   computeHotHomeInsights,
+  normalizeQuickNotes,
   parseActiveFocus,
   resolveCurrentVitals,
   shiftDayDate,
@@ -256,6 +257,28 @@ function habitTimeOfDay(value: string | null | undefined): HabitTimeOfDay {
   return 'anytime';
 }
 
+export function recentNotesFromQuickNotes(
+  raw: unknown,
+  limit = 5,
+): Array<{ id: string; text: string; createdAt: string }> {
+  const notes = normalizeQuickNotes(raw);
+  return notes.slice(-limit).reverse().map((note) => ({
+    id: note.id,
+    text: note.text.slice(0, 600),
+    createdAt: note.created_at,
+  }));
+}
+
+export function scratchpadPreviewFromBody(
+  body: string | null | undefined,
+  cap = 300,
+): string | null {
+  const trimmed = (body ?? '').trim();
+  if (!trimmed) return null;
+  if (trimmed.length <= cap) return trimmed;
+  return `…${trimmed.slice(-(cap - 1))}`;
+}
+
 function normalizeMitDrafts(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const drafts: string[] = [];
@@ -367,6 +390,7 @@ export async function buildDesktopStatusPayload(
     todayMetricRes,
     studySessionsRes,
     dailyEntriesRes,
+    scratchpadRes,
   ] = await Promise.all([
     supabase
       .from('whoop_connections')
@@ -434,11 +458,12 @@ export async function buildDesktopStatusPayload(
     supabase
       .from('daily_entries')
       .select(
-        'day_date, ritual_morning_done_at, ritual_evening_done_at, evening_wins, evening_open_loops, tomorrow_mit_drafts, day_rating, energy_level',
+        'day_date, ritual_morning_done_at, ritual_evening_done_at, evening_wins, evening_open_loops, tomorrow_mit_drafts, day_rating, energy_level, quick_notes',
       )
       .eq('user_id', userId)
       .in('day_date', [yesterdayDate, todayDate])
       .is('deleted_at', null),
+    supabase.from('scratchpad').select('body').eq('user_id', userId).maybeSingle(),
   ]);
 
   const queryError =
@@ -453,7 +478,8 @@ export async function buildDesktopStatusPayload(
     blocksRes.error ||
     todayMetricRes.error ||
     studySessionsRes.error ||
-    dailyEntriesRes.error;
+    dailyEntriesRes.error ||
+    scratchpadRes.error;
   if (queryError) {
     throw new Error(queryError.message);
   }
@@ -730,6 +756,8 @@ export async function buildDesktopStatusPayload(
     recentRecoveries: buildRecentRecoveries(metrics, todayDate),
     rituals,
     yesterdayMac,
+    recentNotes: recentNotesFromQuickNotes(todayEntry?.quick_notes),
+    scratchpadPreview: scratchpadPreviewFromBody(scratchpadRes.data?.body),
   };
 }
 

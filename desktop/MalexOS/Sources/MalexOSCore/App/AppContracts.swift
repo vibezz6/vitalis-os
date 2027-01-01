@@ -155,11 +155,17 @@ public protocol SpotlightControlling: AnyObject {
     func toggleSpotlight()
 }
 
+public enum SnapCaptureMode: Sendable {
+    case window
+    case region
+}
+
 @MainActor
 public protocol ScreenOCRControlling: AnyObject {
     func captureAndOCR(destination: OCRDestination, targetAppPID: pid_t?)
     func captureUsingDefaultDestination(targetAppPID: pid_t?)
     func captureRegionOCR(targetAppPID: pid_t?)
+    func captureSnap(mode: SnapCaptureMode, targetAppPID: pid_t?)
 }
 
 public extension ScreenOCRControlling {
@@ -168,10 +174,16 @@ public extension ScreenOCRControlling {
     }
 
     func captureUsingDefaultDestination(targetAppPID: pid_t?) {
-        captureAndOCR(destination: .vault, targetAppPID: targetAppPID)
+        captureSnap(mode: .window, targetAppPID: targetAppPID)
     }
 
-    func captureRegionOCR(targetAppPID: pid_t?) {}
+    func captureRegionOCR(targetAppPID: pid_t?) {
+        captureSnap(mode: .region, targetAppPID: targetAppPID)
+    }
+
+    func captureSnap(mode: SnapCaptureMode, targetAppPID: pid_t?) {
+        captureAndOCR(destination: .vault, targetAppPID: targetAppPID)
+    }
 }
 
 public enum OCRDestination: String, Sendable {
