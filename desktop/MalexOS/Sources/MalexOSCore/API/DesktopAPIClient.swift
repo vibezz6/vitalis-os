@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public protocol DesktopCredentialStoring: AnyObject {
     func save(_ credentials: DesktopSessionCredentials) throws
@@ -23,6 +24,7 @@ public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
     private let rePairLock = NSLock()
+    private static let apiLogger = Logger(subsystem: "app.malexos.desktop", category: "api")
     private var storedRePairProvider: (@Sendable () async -> DesktopSessionCredentials?)?
     private var storedRePairOutcomeProvider: (@Sendable () async -> TokenRenewalOutcome)?
 
@@ -397,12 +399,42 @@ public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
         return request
     }
 
+    /// Formats a `DecodingError` coding path for UI and logs, without including payload contents.
+    public nonisolated static func describeDecodingError(_ error: Error) -> String {
+        let path = decodingErrorPath(error)
+        if path.isEmpty {
+            return "Could not parse server response."
+        }
+        return "Could not parse server response (\(path))."
+    }
+
+    private nonisolated static func decodingErrorPath(_ error: Error) -> String {
+        let context: DecodingError.Context
+        switch error {
+        case let DecodingError.typeMismatch(_, ctx),
+             let DecodingError.valueNotFound(_, ctx),
+             let DecodingError.keyNotFound(_, ctx),
+             let DecodingError.dataCorrupted(ctx):
+            context = ctx
+        default:
+            return ""
+        }
+        return context.codingPath.map { key in
+            if let index = key.intValue {
+                return String(index)
+            }
+            return key.stringValue
+        }.joined(separator: ".")
+    }
+
     private func decode<Response: Decodable>(_ type: Response.Type, data: Data, status: Int) throws -> Response {
         if (200..<300).contains(status) {
             do {
                 return try decoder.decode(Response.self, from: data)
             } catch {
-                throw DesktopAPIError.decoding("Could not parse server response.")
+                let message = Self.describeDecodingError(error)
+                Self.apiLogger.error("JSON decode failed: \(message, privacy: .public); \(String(describing: error), privacy: .public)")
+                throw DesktopAPIError.decoding(message)
             }
         }
         throw mapHTTPError(status: status, data: data)

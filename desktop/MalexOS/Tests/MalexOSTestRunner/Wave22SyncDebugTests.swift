@@ -223,6 +223,159 @@ enum Wave22SyncDebugTests {
             try t.expect(omitted.whoop.lastSyncError == nil)
             try t.expectEqual(omitted.habits.items.first?.completed, false)
         }
+
+        t.test("DesktopStatus decodes fractional JS numbers across the live /api/desktop/status payload") {
+            let status = try JSONDecoder().decode(
+                DesktopStatus.self,
+                from: fractionalLiveStatusJSON.data(using: .utf8)!
+            )
+
+            try t.expectEqual(status.todayMac?.topApps?.map(\.appName), ["Xcode", "Safari", "Slack"])
+            try t.expectEqual(status.todayMac?.topApps?.map(\.minutes), [26, 4, 2])
+            try t.expectEqual(status.yesterdayMac?.deepWorkMin, 12)
+            try t.expectEqual(status.yesterdayMac?.lateNightScreenMin, 1)
+            try t.expectEqual(status.yesterdayMac?.activeMin, 45)
+            try t.expectEqual(status.focus.loggedMinToday, 46)
+            try t.expectEqual(status.focus.active?.accumulatedMs, 1235)
+            try t.expectEqual(status.focus.active?.plannedMin, 25)
+            try t.expectEqual(status.focus.elapsedSec, 90)
+            try t.expectEqual(status.focus.remainingSec, 1410)
+            try t.expectEqual(status.circadian.sleepDebtPayoff?.debtMin, 36)
+            try t.expectEqual(status.circadian.sleepDebtPayoff?.extraPerNight, 12)
+            try t.expectEqual(status.circadian.sleepDebtPayoff?.nights, 3)
+            try t.expectEqual(status.rituals?.dayRating, 4)
+            try t.expectEqual(status.rituals?.energyLevel, 3)
+            try t.expectEqual(status.recentRecoveries?.count, 2)
+            try t.expectEqual(status.recentRecoveries?[0].zone, .green)
+            try t.expectEqual(status.recentRecoveries?[1].zone, .unknown)
+            try t.expectEqual(status.vitals.recoveryZone, .unknown)
+            try t.expectEqual(status.habits.items.first?.exempt, true)
+            try t.expect(status.habits.items.first?.isSettled == true)
+            try t.expectEqual(status.habits.remaining, 1)
+            try t.expectEqual(status.todayMac?.contextSwitches, 18)
+            try t.expectEqual(status.hydration.todayMl, 750)
+            try t.expectEqual(status.tasks.openMits?.first?.slot, 1)
+            try t.expectEqual(status.circadian.localHour, 19)
+            try t.expectEqual(status.desktop.activeDeviceCount, 1)
+            try t.expectEqual(status.vitals.strainTargetN, 14)
+            try t.expectEqual(status.vitals.dayPeakHrPct, 81)
+
+            let encoded = try JSONEncoder().encode(status)
+            let roundTrip = try JSONDecoder().decode(DesktopStatus.self, from: encoded)
+            try t.expectEqual(roundTrip.todayMac?.topApps?.first?.minutes, 26)
+            try t.expectEqual(roundTrip.yesterdayMac?.deepWorkMin, 12)
+            try t.expectEqual(roundTrip.focus.loggedMinToday, 46)
+        }
+
+        t.test("DesktopAPIClient.describeDecodingError includes the dotted coding path") {
+            let json = """
+            {
+              "ok": true,
+              "serverTime": "2026-12-31T18:00:00.000Z",
+              "todayDate": "2026-12-31",
+              "timezone": "America/New_York",
+              "displayName": "Alex",
+              "desktop": {
+                "connected": true,
+                "deviceId": "11111111-1111-4111-8111-111111111111",
+                "label": "MacBook",
+                "lastSeenAt": "2026-12-31T17:59:00.000Z",
+                "activeDeviceCount": 1,
+                "trackingPaused": false,
+                "presence": "active"
+              },
+              "whoop": {
+                "connected": true,
+                "isStale": false,
+                "lastSyncedAt": "2026-12-31T12:00:00.000Z",
+                "lastSyncErrorCode": null
+              },
+              "vitals": {
+                "dayDate": "2026-12-31",
+                "recoveryScore": 78,
+                "recoveryZone": "green",
+                "hrvMs": 62.5,
+                "rhrBpm": 51,
+                "sleepMin": 431,
+                "sleepNeedMin": 480,
+                "sleepDebtMin": 22,
+                "deepMin": 88,
+                "sleepStart": "2026-12-30T04:10:00.000Z",
+                "sleepEnd": "2026-12-30T11:21:00.000Z",
+                "strain": 8.4,
+                "illnessActive": false,
+                "isHistorical": false
+              },
+              "hydration": {
+                "todayMl": 750,
+                "goalMl": 3000,
+                "bottleSizeMl": 750,
+                "todayBottles": 1,
+                "goalBottles": 4
+              },
+              "focus": {
+                "active": null,
+                "elapsedSec": 0,
+                "displayClock": null
+              },
+              "tasks": {
+                "openMitCount": 0,
+                "openMitTitles": [],
+                "mitPlanned": 0,
+                "mitCompleted": 0
+              },
+              "habits": {
+                "remaining": 0,
+                "items": []
+              },
+              "todayMac": {
+                "dayDate": "2026-12-31",
+                "deepWorkMin": 26.2,
+                "shallowMin": 4,
+                "commsMin": 1,
+                "callMin": 0,
+                "distractionMin": 2,
+                "activeMin": 33.2,
+                "contextSwitches": 8,
+                "lateNightScreenMin": 0,
+                "topApps": [
+                  { "appName": "Xcode", "minutes": "twenty-six" }
+                ]
+              },
+              "circadian": {
+                "localHour": 13,
+                "isLateNight": false,
+                "sleepNeedMin": 480,
+                "suggestedWindDownAt": "2026-12-31T02:30:00.000Z",
+                "lateNightScreenMin": 0,
+                "guard": "unknown"
+              },
+              "wakeBriefing": {
+                "ready": true,
+                "firstMorningSyncNeeded": false
+              }
+            }
+            """.data(using: .utf8)!
+
+            do {
+                _ = try JSONDecoder().decode(DesktopStatus.self, from: json)
+                throw TestFailure(message: "string minutes must fail DesktopStatus decoding")
+            } catch let failure as TestFailure {
+                throw failure
+            } catch {
+                let message = DesktopAPIClient.describeDecodingError(error)
+                try t.expect(
+                    message.contains("todayMac.topApps.0.minutes"),
+                    "expected dotted path in \(message)"
+                )
+                try t.expectEqual(message, "Could not parse server response (todayMac.topApps.0.minutes).")
+            }
+
+            try t.expectEqual(
+                DesktopAPIClient.describeDecodingError(DesktopAPIError.network("offline")),
+                "Could not parse server response."
+            )
+        }
     }
 
     private static func waitUntil(timeout: TimeInterval, _ predicate: () -> Bool) -> Bool {
@@ -330,6 +483,155 @@ enum Wave22SyncDebugTests {
         }
         """
     }
+
+    /// Realistic live `/api/desktop/status` body with JavaScript fractional numbers.
+    private static let fractionalLiveStatusJSON = """
+        {
+          "ok": true,
+          "serverTime": "2026-12-31T18:00:00.000Z",
+          "todayDate": "2026-12-31",
+          "timezone": "America/New_York",
+          "displayName": "Alex",
+          "desktop": {
+            "connected": true,
+            "deviceId": "11111111-1111-4111-8111-111111111111",
+            "label": "MacBook",
+            "lastSeenAt": "2026-12-31T17:59:00.000Z",
+            "activeDeviceCount": 1,
+            "trackingPaused": false,
+            "presence": "active"
+          },
+          "whoop": {
+            "connected": true,
+            "isStale": false,
+            "lastSyncedAt": "2026-12-31T12:00:00.000Z",
+            "lastSyncErrorCode": null,
+            "lastSyncError": null
+          },
+          "vitals": {
+            "dayDate": "2026-12-31",
+            "recoveryScore": 78.4,
+            "recoveryZone": "chartreuse",
+            "hrvMs": 62.5,
+            "rhrBpm": 51,
+            "sleepMin": 431,
+            "sleepNeedMin": 480,
+            "sleepDebtMin": 22,
+            "deepMin": 88,
+            "sleepStart": "2026-12-30T04:10:00.000Z",
+            "sleepEnd": "2026-12-30T11:21:00.000Z",
+            "strain": 8.4,
+            "illnessActive": false,
+            "isHistorical": false,
+            "sleepNeedNapMin": 22,
+            "strainLive": 8.1,
+            "strainTarget": 11.5,
+            "strainRemaining": 3.4,
+            "strainTargetState": "ready",
+            "strainTargetN": 14,
+            "maxHrBpm": 188,
+            "dayPeakHrPct": 81
+          },
+          "hydration": {
+            "todayMl": 750,
+            "goalMl": 3000,
+            "bottleSizeMl": 750,
+            "todayBottles": 1,
+            "goalBottles": 4
+          },
+          "focus": {
+            "active": {
+              "id": "focus-1",
+              "kind": "deep_work",
+              "subject": "Parse fix",
+              "mode": "pomodoro",
+              "plannedMin": 25,
+              "startedAt": "2026-12-31T17:30:00.000Z",
+              "pausedAt": null,
+              "accumulatedMs": 1234.5,
+              "taskId": "mit-1",
+              "goalId": null
+            },
+            "elapsedSec": 90,
+            "displayClock": "+01:30",
+            "remainingSec": 1410,
+            "loggedMinToday": 45.5
+          },
+          "tasks": {
+            "openMitCount": 2,
+            "openMitTitles": ["Write sprint notes", "Review recovery"],
+            "mitPlanned": 3,
+            "mitCompleted": 1,
+            "openMits": [
+              { "id": "mit-1", "title": "Write sprint notes", "slot": 1 },
+              { "id": "mit-2", "title": "Review recovery", "slot": 2 }
+            ]
+          },
+          "habits": {
+            "remaining": 1,
+            "items": [
+              { "id": "habit-1", "name": "Walk", "completed": false, "timeOfDay": "morning", "exempt": true },
+              { "id": "habit-2", "name": "Read", "completed": false, "timeOfDay": "evening" }
+            ]
+          },
+          "todayMac": {
+            "dayDate": "2026-12-31",
+            "deepWorkMin": 26.2,
+            "shallowMin": 3.8,
+            "commsMin": 1.8,
+            "callMin": 0,
+            "distractionMin": 4.1,
+            "activeMin": 35.9,
+            "contextSwitches": 18,
+            "lateNightScreenMin": 0.5,
+            "topApps": [
+              { "appName": "Xcode", "minutes": 26.2 },
+              { "appName": "Safari", "minutes": 3.8 },
+              { "appName": "Slack", "minutes": 1.8 }
+            ]
+          },
+          "circadian": {
+            "localHour": 19,
+            "isLateNight": false,
+            "sleepNeedMin": 472,
+            "suggestedWindDownAt": "2026-12-31T03:00:00.000Z",
+            "lateNightScreenMin": 0.5,
+            "guard": "unknown",
+            "targetBedtimeAt": "2026-12-31T03:45:00.000Z",
+            "targetBedtimeState": "ready",
+            "sleepDebtPayoff": {
+              "debtMin": 36,
+              "extraPerNight": 12,
+              "nights": 3,
+              "payoffBedtimeAt": "2026-12-31T03:33:00.000Z"
+            }
+          },
+          "wakeBriefing": {
+            "ready": true,
+            "firstMorningSyncNeeded": false
+          },
+          "recentRecoveries": [
+            { "dayDate": "2026-12-30", "score": 71, "zone": "green" },
+            { "dayDate": "2026-12-29", "score": null, "zone": "mystery" }
+          ],
+          "rituals": {
+            "morningDoneAt": "2026-12-31T12:10:00.000Z",
+            "eveningDoneAt": null,
+            "eveningWins": "Shipped Wave 22",
+            "eveningOpenLoops": "Reply to lab",
+            "tomorrowMitDrafts": ["Write notes", "Walk"],
+            "dayRating": 4,
+            "energyLevel": 3,
+            "yesterdayTomorrowMitDrafts": ["Promote MIT"]
+          },
+          "yesterdayMac": {
+            "dayDate": "2026-12-30",
+            "deepWorkMin": 12.4,
+            "lateNightScreenMin": 0.5,
+            "activeMin": 44.6
+          }
+        }
+        """
 }
 
 private final class MemoryCredentialStore: DesktopCredentialStoring, @unchecked Sendable {

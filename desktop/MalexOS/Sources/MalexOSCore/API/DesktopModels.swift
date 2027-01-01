@@ -15,6 +15,59 @@ public enum RecoveryZone: String, Codable, Sendable {
     case amber
     case red
     case unknown
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let raw = try? container.decode(String.self) {
+            self = RecoveryZone(rawValue: raw) ?? .unknown
+        } else {
+            self = .unknown
+        }
+    }
+}
+
+extension KeyedDecodingContainer {
+    /// Decodes a JSON number as `Int`, accepting either `26` or `26.2` from JavaScript math.
+    func decodeFlexibleInt(forKey key: Key) throws -> Int {
+        if let intValue = try? decodeIfPresent(Int.self, forKey: key) {
+            return intValue
+        }
+        if let doubleValue = try? decodeIfPresent(Double.self, forKey: key) {
+            return Int(doubleValue.rounded())
+        }
+        if !contains(key) {
+            throw DecodingError.keyNotFound(
+                key,
+                DecodingError.Context(
+                    codingPath: codingPath,
+                    debugDescription: "No value associated with key \(key.stringValue)."
+                )
+            )
+        }
+        if try decodeNil(forKey: key) {
+            throw DecodingError.valueNotFound(
+                Int.self,
+                DecodingError.Context(
+                    codingPath: codingPath + [key],
+                    debugDescription: "Expected Int or Double but found null."
+                )
+            )
+        }
+        throw DecodingError.typeMismatch(
+            Int.self,
+            DecodingError.Context(
+                codingPath: codingPath + [key],
+                debugDescription: "Expected Int or Double."
+            )
+        )
+    }
+
+    /// Decodes a missing/`null` JSON number as `nil`, otherwise as a flexible `Int`.
+    func decodeFlexibleIntIfPresent(forKey key: Key) throws -> Int? {
+        guard contains(key) else { return nil }
+        if try decodeNil(forKey: key) { return nil }
+        return try decodeFlexibleInt(forKey: key)
+    }
 }
 
 public struct DesktopStatus: Codable, Equatable, Sendable {
@@ -35,6 +88,17 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
             self.activeDeviceCount = activeDeviceCount
             self.trackingPaused = trackingPaused
             self.presence = presence
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            connected = try container.decode(Bool.self, forKey: .connected)
+            deviceId = try container.decodeIfPresent(String.self, forKey: .deviceId)
+            label = try container.decodeIfPresent(String.self, forKey: .label)
+            lastSeenAt = try container.decodeIfPresent(String.self, forKey: .lastSeenAt)
+            activeDeviceCount = try container.decodeFlexibleInt(forKey: .activeDeviceCount)
+            trackingPaused = try container.decode(Bool.self, forKey: .trackingPaused)
+            presence = try container.decode(String.self, forKey: .presence)
         }
     }
 
@@ -131,6 +195,32 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
             self.maxHrBpm = maxHrBpm
             self.dayPeakHrPct = dayPeakHrPct
         }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            dayDate = try container.decodeIfPresent(String.self, forKey: .dayDate)
+            recoveryScore = try container.decodeIfPresent(Double.self, forKey: .recoveryScore)
+            recoveryZone = try container.decode(RecoveryZone.self, forKey: .recoveryZone)
+            hrvMs = try container.decodeIfPresent(Double.self, forKey: .hrvMs)
+            rhrBpm = try container.decodeIfPresent(Double.self, forKey: .rhrBpm)
+            sleepMin = try container.decodeIfPresent(Double.self, forKey: .sleepMin)
+            sleepNeedMin = try container.decodeIfPresent(Double.self, forKey: .sleepNeedMin)
+            sleepDebtMin = try container.decodeIfPresent(Double.self, forKey: .sleepDebtMin)
+            deepMin = try container.decodeIfPresent(Double.self, forKey: .deepMin)
+            sleepStart = try container.decodeIfPresent(String.self, forKey: .sleepStart)
+            sleepEnd = try container.decodeIfPresent(String.self, forKey: .sleepEnd)
+            strain = try container.decodeIfPresent(Double.self, forKey: .strain)
+            illnessActive = try container.decode(Bool.self, forKey: .illnessActive)
+            isHistorical = try container.decode(Bool.self, forKey: .isHistorical)
+            sleepNeedNapMin = try container.decodeIfPresent(Double.self, forKey: .sleepNeedNapMin)
+            strainLive = try container.decodeIfPresent(Double.self, forKey: .strainLive)
+            strainTarget = try container.decodeIfPresent(Double.self, forKey: .strainTarget)
+            strainRemaining = try container.decodeIfPresent(Double.self, forKey: .strainRemaining)
+            strainTargetState = try container.decodeIfPresent(String.self, forKey: .strainTargetState)
+            strainTargetN = try container.decodeFlexibleIntIfPresent(forKey: .strainTargetN)
+            maxHrBpm = try container.decodeIfPresent(Double.self, forKey: .maxHrBpm)
+            dayPeakHrPct = try container.decodeFlexibleIntIfPresent(forKey: .dayPeakHrPct)
+        }
     }
 
     public struct HydrationInfo: Codable, Equatable, Sendable {
@@ -146,6 +236,15 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
             self.bottleSizeMl = bottleSizeMl
             self.todayBottles = todayBottles
             self.goalBottles = goalBottles
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            todayMl = try container.decodeFlexibleInt(forKey: .todayMl)
+            goalMl = try container.decodeFlexibleInt(forKey: .goalMl)
+            bottleSizeMl = try container.decodeFlexibleInt(forKey: .bottleSizeMl)
+            todayBottles = try container.decode(Double.self, forKey: .todayBottles)
+            goalBottles = try container.decodeFlexibleInt(forKey: .goalBottles)
         }
     }
 
@@ -173,6 +272,20 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
             self.taskId = taskId
             self.goalId = goalId
         }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decode(String.self, forKey: .id)
+            kind = try container.decode(String.self, forKey: .kind)
+            subject = try container.decode(String.self, forKey: .subject)
+            mode = try container.decode(String.self, forKey: .mode)
+            plannedMin = try container.decodeFlexibleIntIfPresent(forKey: .plannedMin)
+            startedAt = try container.decode(String.self, forKey: .startedAt)
+            pausedAt = try container.decodeIfPresent(String.self, forKey: .pausedAt)
+            accumulatedMs = try container.decodeFlexibleInt(forKey: .accumulatedMs)
+            taskId = try container.decodeIfPresent(String.self, forKey: .taskId)
+            goalId = try container.decodeIfPresent(String.self, forKey: .goalId)
+        }
     }
 
     public struct FocusInfo: Codable, Equatable, Sendable {
@@ -195,6 +308,15 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
             self.remainingSec = remainingSec
             self.loggedMinToday = loggedMinToday
         }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            active = try container.decodeIfPresent(ActiveFocus.self, forKey: .active)
+            elapsedSec = try container.decodeFlexibleInt(forKey: .elapsedSec)
+            displayClock = try container.decodeIfPresent(String.self, forKey: .displayClock)
+            remainingSec = try container.decodeFlexibleIntIfPresent(forKey: .remainingSec)
+            loggedMinToday = try container.decodeFlexibleIntIfPresent(forKey: .loggedMinToday)
+        }
     }
 
     public struct OpenMitItem: Codable, Equatable, Sendable, Identifiable {
@@ -206,6 +328,13 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
             self.id = id
             self.title = title
             self.slot = slot
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decode(String.self, forKey: .id)
+            title = try container.decode(String.self, forKey: .title)
+            slot = try container.decodeFlexibleIntIfPresent(forKey: .slot)
         }
     }
 
@@ -228,6 +357,15 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
             self.mitPlanned = mitPlanned
             self.mitCompleted = mitCompleted
             self.openMits = openMits
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            openMitCount = try container.decodeFlexibleInt(forKey: .openMitCount)
+            openMitTitles = try container.decode([String].self, forKey: .openMitTitles)
+            mitPlanned = try container.decodeFlexibleInt(forKey: .mitPlanned)
+            mitCompleted = try container.decodeFlexibleInt(forKey: .mitCompleted)
+            openMits = try container.decodeIfPresent([OpenMitItem].self, forKey: .openMits)
         }
 
         /// Prefer Wave 19 `openMits`; fall back to Wave 17.5 titles without ids.
@@ -269,6 +407,12 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
             self.remaining = remaining
             self.items = items
         }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            remaining = try container.decodeFlexibleInt(forKey: .remaining)
+            items = try container.decode([HabitItem].self, forKey: .items)
+        }
     }
 
     public struct CircadianInfo: Codable, Equatable, Sendable {
@@ -309,6 +453,19 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
             self.targetBedtimeState = targetBedtimeState
             self.sleepDebtPayoff = sleepDebtPayoff
         }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            localHour = try container.decodeFlexibleInt(forKey: .localHour)
+            isLateNight = try container.decode(Bool.self, forKey: .isLateNight)
+            sleepNeedMin = try container.decodeIfPresent(Double.self, forKey: .sleepNeedMin)
+            suggestedWindDownAt = try container.decodeIfPresent(String.self, forKey: .suggestedWindDownAt)
+            lateNightScreenMin = try container.decode(Double.self, forKey: .lateNightScreenMin)
+            guardState = try container.decode(String.self, forKey: .guardState)
+            targetBedtimeAt = try container.decodeIfPresent(String.self, forKey: .targetBedtimeAt)
+            targetBedtimeState = try container.decodeIfPresent(String.self, forKey: .targetBedtimeState)
+            sleepDebtPayoff = try container.decodeIfPresent(SleepDebtPayoff.self, forKey: .sleepDebtPayoff)
+        }
     }
 
     public struct SleepDebtPayoff: Codable, Equatable, Sendable {
@@ -323,6 +480,14 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
             self.nights = nights
             self.payoffBedtimeAt = payoffBedtimeAt
         }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            debtMin = try container.decodeFlexibleInt(forKey: .debtMin)
+            extraPerNight = try container.decodeFlexibleInt(forKey: .extraPerNight)
+            nights = try container.decodeFlexibleInt(forKey: .nights)
+            payoffBedtimeAt = try container.decodeIfPresent(String.self, forKey: .payoffBedtimeAt)
+        }
     }
 
     public struct TopAppEntry: Codable, Equatable, Sendable {
@@ -332,6 +497,12 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         public init(appName: String, minutes: Int) {
             self.appName = appName
             self.minutes = minutes
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            appName = try container.decode(String.self, forKey: .appName)
+            minutes = try container.decodeFlexibleInt(forKey: .minutes)
         }
     }
 
@@ -369,6 +540,20 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
             self.contextSwitches = contextSwitches
             self.lateNightScreenMin = lateNightScreenMin
             self.topApps = topApps
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            dayDate = try container.decode(String.self, forKey: .dayDate)
+            deepWorkMin = try container.decode(Double.self, forKey: .deepWorkMin)
+            shallowMin = try container.decode(Double.self, forKey: .shallowMin)
+            commsMin = try container.decode(Double.self, forKey: .commsMin)
+            callMin = try container.decode(Double.self, forKey: .callMin)
+            distractionMin = try container.decode(Double.self, forKey: .distractionMin)
+            activeMin = try container.decode(Double.self, forKey: .activeMin)
+            contextSwitches = try container.decodeFlexibleInt(forKey: .contextSwitches)
+            lateNightScreenMin = try container.decode(Double.self, forKey: .lateNightScreenMin)
+            topApps = try container.decodeIfPresent([TopAppEntry].self, forKey: .topApps)
         }
     }
 
@@ -411,6 +596,18 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
             self.energyLevel = energyLevel
             self.yesterdayTomorrowMitDrafts = yesterdayTomorrowMitDrafts
         }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            morningDoneAt = try container.decodeIfPresent(String.self, forKey: .morningDoneAt)
+            eveningDoneAt = try container.decodeIfPresent(String.self, forKey: .eveningDoneAt)
+            eveningWins = try container.decodeIfPresent(String.self, forKey: .eveningWins)
+            eveningOpenLoops = try container.decodeIfPresent(String.self, forKey: .eveningOpenLoops)
+            tomorrowMitDrafts = try container.decodeIfPresent([String].self, forKey: .tomorrowMitDrafts)
+            dayRating = try container.decodeFlexibleIntIfPresent(forKey: .dayRating)
+            energyLevel = try container.decodeFlexibleIntIfPresent(forKey: .energyLevel)
+            yesterdayTomorrowMitDrafts = try container.decodeIfPresent([String].self, forKey: .yesterdayTomorrowMitDrafts)
+        }
     }
 
     public struct YesterdayMacRollup: Codable, Equatable, Sendable {
@@ -433,26 +630,9 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             dayDate = try container.decode(String.self, forKey: .dayDate)
-            deepWorkMin = try Self.decodeMinute(container, key: .deepWorkMin)
-            lateNightScreenMin = try Self.decodeMinute(container, key: .lateNightScreenMin)
-            activeMin = try Self.decodeMinute(container, key: .activeMin)
-        }
-
-        private static func decodeMinute(
-            _ container: KeyedDecodingContainer<CodingKeys>,
-            key: CodingKeys
-        ) throws -> Int {
-            if let value = try? container.decode(Int.self, forKey: key) {
-                return value
-            }
-            if let value = try? container.decode(Double.self, forKey: key) {
-                return Int(value.rounded())
-            }
-            throw DecodingError.dataCorruptedError(
-                forKey: key,
-                in: container,
-                debugDescription: "Expected a minute count."
-            )
+            deepWorkMin = try container.decodeFlexibleInt(forKey: .deepWorkMin)
+            lateNightScreenMin = try container.decodeFlexibleInt(forKey: .lateNightScreenMin)
+            activeMin = try container.decodeFlexibleInt(forKey: .activeMin)
         }
     }
 
