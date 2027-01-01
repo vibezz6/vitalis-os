@@ -154,6 +154,8 @@ export function createFocusActions(
       subject,
       taskId: input.taskId ?? null,
       goalId: linkedGoalId,
+      ...(input.isLockIn !== undefined ? { isLockIn: input.isLockIn } : {}),
+      ...(input.presetKey !== undefined ? { presetKey: input.presetKey } : {}),
     });
     writeDismissedFocusId(null);
     writeUnconfirmedFocusId(session.id);
@@ -248,6 +250,9 @@ export function createFocusActions(
       task_id: isUuid(current.taskId) ? current.taskId : null,
       goal_id: isUuid(goalId) ? goalId : null,
       started_at: new Date(Date.now() - elapsedMs).toISOString(),
+      is_lock_in: current.isLockIn ?? true,
+      verified_sec: Math.min(86_400, Math.max(0, Math.round(elapsedMs / 1000))),
+      preset_key: current.presetKey ?? null,
     });
     if (!result.ok) return result;
     writeDismissedFocusId(current.id);

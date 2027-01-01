@@ -309,9 +309,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             },
             onEnd: { [weak self] in
                 guard let self else { return }
-                _ = self.lockInEngine?.finish(focusRating: nil, notes: nil)
+                let completion = self.lockInEngine?.finish(focusRating: nil, notes: nil)
                 Task { @MainActor in
-                    _ = await self.dispatcher?.stopFocus(rating: nil)
+                    _ = await self.dispatcher?.stopFocus(rating: nil, completion: completion)
                 }
             },
             onTrimIdleAndResume: { [weak self] in
@@ -347,6 +347,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
                         appName: sample.appName,
                         domain: sample.domain,
                         isPrivate: sample.category == .private,
+                        isCall: sample.isCall,
+                        isDistraction: sample.category == .distraction,
                         sampleIntervalSec: 5
                     )
                     self.topLockInBar?.refresh()

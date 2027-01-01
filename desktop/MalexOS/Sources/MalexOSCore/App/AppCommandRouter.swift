@@ -333,7 +333,8 @@ extension AppDelegate {
                     subject: subject,
                     kind: "deep_work",
                     mode: mode,
-                    plannedMin: plannedMin
+                    plannedMin: plannedMin,
+                    isLockIn: true
                 )
             }
         case .startLockInPreset(let preset):
@@ -346,7 +347,9 @@ extension AppDelegate {
                     subject: preset.label,
                     kind: preset.kind,
                     mode: preset.defaultMode,
-                    plannedMin: preset.defaultMode == "stopwatch" ? nil : preset.defaultPlannedMin
+                    plannedMin: preset.defaultMode == "stopwatch" ? nil : preset.defaultPlannedMin,
+                    isLockIn: true,
+                    presetKey: preset.key
                 )
             }
         case .trimLockInIdle:
@@ -369,9 +372,9 @@ extension AppDelegate {
             }
             Task { @MainActor in _ = await self.dispatcher?.pauseOrResumeFocus(currentStatus: self.poller?.latestStatus) }
         case .stopFocus(let rating):
-            _ = lockInEngine?.finish(focusRating: rating, notes: nil)
+            let completion = lockInEngine?.finish(focusRating: rating, notes: nil)
             topLockInBar?.refresh()
-            Task { @MainActor in _ = await self.dispatcher?.stopFocus(rating: rating) }
+            Task { @MainActor in _ = await self.dispatcher?.stopFocus(rating: rating, completion: completion) }
         case .extendFocus(let minutes):
             Task { @MainActor in await self.performExtendFocus(minutes: minutes) }
         case .startMitFocus(let title, let taskId):
@@ -383,7 +386,8 @@ extension AppDelegate {
                     kind: "deep_work",
                     mode: "countdown",
                     plannedMin: 50,
-                    taskId: taskId
+                    taskId: taskId,
+                    isLockIn: true
                 )
             }
         case .toggleFocusPill:

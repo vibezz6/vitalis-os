@@ -290,3 +290,72 @@ dialog.sanctuary-dialog::backdrop {
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
 }
+
+/* Semantic <progress> Lock-In Chronograph Ring (Modern Web Guidance) */
+@property --ring-value {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+.lockin-ring-wrapper {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+
+progress.lockin-progress-ring {
+  appearance: none;
+  -webkit-appearance: none;
+  --ring-size: 244px;
+  --ring-thickness: 4px;
+  --ring-track: var(--outline-subtle);
+  --ring-fill: var(--on-surface);
+  --ring-value: 0;
+  width: var(--ring-size);
+  height: var(--ring-size);
+  border-radius: 50%;
+  background: conic-gradient(
+    var(--ring-fill) calc(var(--ring-value) * 1%),
+    var(--ring-track) 0
+  );
+  background-clip: border-area;
+  border: var(--ring-thickness) solid transparent;
+  background-origin: border-box;
+  transition: --ring-value 0s ease-out;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  progress.lockin-progress-ring {
+    transition: --ring-value 0.35s var(--ease-crisp);
+  }
+}
+
+progress.lockin-progress-ring::-webkit-progress-bar,
+progress.lockin-progress-ring::-webkit-progress-value,
+progress.lockin-progress-ring::-moz-progress-bar {
+  display: none;
+  background: none;
+}
+
+@supports not (background-clip: border-area) {
+  progress.lockin-progress-ring {
+    border: 0;
+    mask-image: radial-gradient(
+      transparent calc(50% - var(--ring-thickness)),
+      #000 calc(50% - var(--ring-thickness) + 0.5px)
+    );
+    -webkit-mask-image: radial-gradient(
+      transparent calc(50% - var(--ring-thickness)),
+      #000 calc(50% - var(--ring-thickness) + 0.5px)
+    );
+  }
+}
+
+@media (forced-colors: active) {
+  progress.lockin-progress-ring {
+    forced-color-adjust: none;
+    --ring-fill: CanvasText;
+    --ring-track: Canvas;
+  }
+}

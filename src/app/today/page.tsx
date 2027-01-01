@@ -18,7 +18,7 @@ import {
   TITLE_CLASS,
 } from '@/components/ui/tokens';
 import { LockInStudioHeader } from '@/features/lockin/LockInStudioHeader';
-import { MalexMathBridgeCard } from '@/features/lockin/MalexMathBridgeCard';
+import { AttentionPulseCard } from '@/features/lockin/AttentionPulseCard';
 import {
   formatDateLong,
   formatDateShort,
@@ -182,9 +182,9 @@ function TodayWorkbench({
       <div className={GRID_CLASS}>
         <div className="flex min-w-0 flex-col gap-6 lg:col-span-7">
           <TodayTasksPanel />
+          {!simpleMode ? <AttentionPulseCard /> : null}
         </div>
         <div className="flex min-w-0 flex-col gap-5 lg:col-span-5">
-          <MalexMathBridgeCard recoveryScore={recovery} />
           {!simpleMode ? (
             <>
               <DailyProtocolPanel />

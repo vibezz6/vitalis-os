@@ -5,7 +5,8 @@ import { useId, useMemo, useState, type FormEvent, type KeyboardEvent } from 're
 import { ArrowRight, Check, ChevronDown, Plus, RefreshCw } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { HologramMount } from '@/components/HologramMount';
-import { useOSActions, useOSData, useOSMeta } from '@/components/OSProvider';
+import { useLiveNowMs } from '@/components/AmbientTabController';
+import { useOSActions, useOSData, useOSFocus, useOSMeta } from '@/components/OSProvider';
 import { WaterBottleCard } from '@/components/WaterBottleCard';
 import {
   CARD_CLASS,
@@ -32,6 +33,9 @@ import {
   getRecoveryColorClass,
   getRecoveryStatusLabel,
 } from '@/lib/format';
+import { elapsedFocusMs, formatElapsedClock } from '@/lib/focus/clock';
+import { computeDailyLockInTargetMin, computeLockInStreak, sessionVerifiedMinutes } from '@/lib/lockin/analytics';
+import { computeLockInRecoveryGuidance } from '@/lib/lockin/presets';
 import { toNum } from '@/lib/math';
 import { isImeComposing } from '@/lib/ui/ime';
 import { useSimpleMode } from '@/lib/ui/simple-mode';
@@ -498,6 +502,80 @@ function MorningPrioritiesCard({ data }: { data: OSPayload }) {
   );
 }
 
+function HomeLockInCta({
+  data,
+  recoveryScore,
+}: {
+  data: OSPayload;
+  recoveryScore: number | null;
+}) {
+  const { activeFocus } = useOSFocus();
+  const isRunning = Boolean(activeFocus && activeFocus.pausedAt == null);
+  const nowMs = useLiveNowMs(isRunning);
+
+  const todayVerifiedMin = useMemo(
+    () =>
+      data.studySessions
+        .filter((s) => s.day_date === data.todayDate)
+        .reduce((acc, s) => acc + sessionVerifiedMinutes(s), 0),
+    [data.studySessions, data.todayDate],
+  );
+  const targetMin = useMemo(() => computeDailyLockInTargetMin(recoveryScore), [recoveryScore]);
+  const guidance = useMemo(() => computeLockInRecoveryGuidance(recoveryScore), [recoveryScore]);
+  const streak = useMemo(
+    () => computeLockInStreak(data.studySessions, data.todayDate),
+    [data.studySessions, data.todayDate],
+  );
+
+  if (activeFocus) {
+    const clock = formatElapsedClock(elapsedFocusMs(activeFocus, nowMs));
+    return (
+      <Link
+        href="/today"
+        className={`group flex min-h-14 items-center justify-between gap-3 rounded-2xl border border-recovery-green/40 bg-surface px-5 py-3.5 text-on-surface shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition-[border-color,transform] duration-100 hover:border-recovery-green/70 active:scale-[0.99] ${FOCUS_CLASS}`}
+      >
+        <div className="flex min-w-0 flex-col text-left">
+          <span className="inline-flex items-center gap-2 font-body text-[15px] font-semibold leading-5">
+            <span
+              aria-hidden="true"
+              className={`h-2 w-2 shrink-0 rounded-full ${isRunning ? 'bg-recovery-green' : 'bg-recovery-amber'}`}
+            />
+            <span className="truncate">{activeFocus.subject}</span>
+          </span>
+          <span className="mt-0.5 font-mono text-[11px] leading-4 text-on-surface-muted tabular-nums">
+            {clock} · {isRunning ? 'Locked in' : 'Paused'} · Open studio
+          </span>
+        </div>
+        <ArrowRight
+          className="h-4 w-4 shrink-0 text-recovery-green transition-transform duration-100 group-hover:translate-x-0.5"
+          aria-hidden="true"
+        />
+      </Link>
+    );
+  }
+
+  const subtitle =
+    todayVerifiedMin > 0
+      ? `${formatMinutes(todayVerifiedMin)} / ${formatMinutes(targetMin)} today${streak.currentDays > 0 ? ` · ${streak.currentDays}d streak` : ''}`
+      : `Suggested ${guidance.suggestedBlockMin}m block · Malex Math · GED · Coding`;
+
+  return (
+    <Link
+      href="/today"
+      className={`group flex min-h-14 items-center justify-between gap-3 rounded-2xl bg-primary px-5 py-3.5 text-on-primary transition-[opacity,transform] duration-100 hover:opacity-92 active:scale-[0.99] ${FOCUS_CLASS}`}
+    >
+      <div className="flex flex-col text-left">
+        <span className="font-body text-[15px] font-semibold leading-5">Start Lock-In</span>
+        <span className="font-mono text-[11px] leading-4 opacity-75 tabular-nums">{subtitle}</span>
+      </div>
+      <ArrowRight
+        className="h-4 w-4 shrink-0 transition-transform duration-100 group-hover:translate-x-0.5"
+        aria-hidden="true"
+      />
+    </Link>
+  );
+}
+
 function HomeDashboard({ data, insights }: { data: OSPayload; insights: PersonalInsights | null }) {
   const { simpleMode } = useSimpleMode();
   const recoveryScore = toNum(data.currentVitals.primary?.recovery_score);
@@ -539,21 +617,7 @@ function HomeDashboard({ data, insights }: { data: OSPayload; insights: Personal
 
         {/* Right: Just the 3 Actions You Touch Every Day */}
         <section aria-label="Today's actions" className="flex min-w-0 flex-col gap-4 lg:col-span-4">
-          <Link
-            href="/today"
-            className={`group flex min-h-14 items-center justify-between gap-3 rounded-2xl bg-primary px-5 py-3.5 text-on-primary transition-[opacity,transform] duration-100 hover:opacity-92 active:scale-[0.99] ${FOCUS_CLASS}`}
-          >
-            <div className="flex flex-col text-left">
-              <span className="font-body text-[15px] font-semibold leading-5">Start Lock-In</span>
-              <span className="font-mono text-[11px] leading-4 opacity-75">
-                Malex Math · GED · Coding · ⌘L
-              </span>
-            </div>
-            <ArrowRight
-              className="h-4 w-4 shrink-0 transition-transform duration-100 group-hover:translate-x-0.5"
-              aria-hidden="true"
-            />
-          </Link>
+          <HomeLockInCta data={data} recoveryScore={recoveryScore} />
 
           <MorningPrioritiesCard data={data} />
           <WaterBottleCard variant="card" />

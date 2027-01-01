@@ -1,0 +1,318 @@
+import { shiftDayDate } from '@/lib/analytics/insights';
+import { formatTimeShort } from '@/lib/format';
+import type { LockInAppBreakdownEntry } from '@/lib/lockin/presets';
+import type {
+  DesktopActivityBlock,
+  DesktopActivityCategory,
+  DesktopDayRollup,
+  StudySession,
+} from '@/types/os';
+
+export interface LockInStreakSummary {
+  currentDays: number;
+  activeToday: boolean;
+  totalMinutes7d: number;
+  sessionsToday: number;
+}
+
+export interface AttentionTimelineSegment {
+  id: string;
+  startedAt: string;
+  endedAt: string;
+  timeRangeLabel: string;
+  category: DesktopActivityCategory;
+  appName: string;
+  domain: string | null;
+  durationSec: number;
+  durationMin: number;
+  contextSwitches: number;
+}
+
+export interface AttentionTopApp {
+  appName: string;
+  domain: string | null;
+  minutes: number;
+  category: DesktopActivityCategory;
+  sharePct: number;
+}
+
+export interface TodayAttentionSummary {
+  hasData: boolean;
+  deepWorkMin: number;
+  shallowMin: number;
+  commsCallMin: number;
+  distractionMin: number;
+  activeMin: number;
+  deepWorkPct: number | null;
+  contextSwitchesPerHour: number | null;
+  longestDeepRunMin: number;
+  unloggedDeepWorkMin: number;
+  segments: AttentionTimelineSegment[];
+  topApps: AttentionTopApp[];
+}
+
+/**
+ * Physiology-aligned daily deep-work target in minutes based on WHOOP recovery.
+ * Green >= 67% -> 180m (3h), Amber 34-66% -> 120m (2h), Red < 34% -> 60m (1h).
+ */
+export function computeDailyLockInTargetMin(recoveryScore: number | null | undefined): number {
+  if (recoveryScore == null || !Number.isFinite(recoveryScore)) return 120;
+  if (recoveryScore >= 67) return 180;
+  if (recoveryScore >= 34) return 120;
+  return 60;
+}
+
+/**
+ * Verified minutes for a single study/Lock-In session, preferring verified_sec when present.
+ */
+export function sessionVerifiedMinutes(session: StudySession): number {
+  if (session.verified_sec != null && session.verified_sec > 0) {
+    return Math.max(1, Math.round(session.verified_sec / 60));
+  }
+  return Math.max(0, Number(session.duration_min ?? 0));
+}
+
+/**
+ * Honest focus purity percentage: verified active time / (verified + trimmed idle).
+ * Returns null if no verified timing exists (never invents synthetic purity).
+ */
+export function computeSessionPurityPct(session: StudySession): number | null {
+  const verified = session.verified_sec != null ? Number(session.verified_sec) : null;
+  const trimmed = Math.max(0, Number(session.trimmed_idle_sec ?? 0));
+  if (verified == null || !Number.isFinite(verified) || verified <= 0) {
+    return null;
+  }
+  const total = verified + trimmed;
+  if (total <= 0) return null;
+  return Math.max(0, Math.min(100, Math.round((verified / total) * 100)));
+}
+
+/**
+ * Parses persisted `study_sessions.app_breakdown` JSON cleanly.
+ */
+export function parseAppBreakdown(raw: unknown): LockInAppBreakdownEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const entries: LockInAppBreakdownEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const app = typeof rec.app === 'string' ? rec.app.trim() : '';
+    const sec = typeof rec.sec === 'number' && Number.isFinite(rec.sec) ? Math.round(rec.sec) : 0;
+    if (!app || sec <= 0) continue;
+    const domain =
+      typeof rec.domain === 'string' && rec.domain.trim().length > 0 ? rec.domain.trim() : null;
+    entries.push({ app: app.slice(0, 64), domain, sec });
+  }
+  return entries.sort((a, b) => b.sec - a.sec).slice(0, 8);
+}
+
+export function formatAppBreakdownChip(entry: LockInAppBreakdownEntry): string {
+  const mins = Math.max(1, Math.round(entry.sec / 60));
+  const label = entry.domain ? entry.domain : entry.app;
+  return `${label} ${mins}m`;
+}
+
+/**
+ * Consecutive day streak with >= 1 verified/logged Lock-In or study session.
+ * If today has no session yet but yesterday does, the active streak count reflects
+ * consecutive days through yesterday with `activeToday: false`.
+ */
+export function computeLockInStreak(
+  studySessions: StudySession[],
+  todayDate: string,
+): LockInStreakSummary {
+  const minutesByDay = new Map<string, number>();
+  let sessionsToday = 0;
+  for (const s of studySessions) {
+    if (!s.day_date || s.day_date > todayDate) continue;
+    const mins = sessionVerifiedMinutes(s);
+    if (mins <= 0) continue;
+    minutesByDay.set(s.day_date, (minutesByDay.get(s.day_date) ?? 0) + mins);
+    if (s.day_date === todayDate) sessionsToday += 1;
+  }
+
+  const activeToday = (minutesByDay.get(todayDate) ?? 0) > 0;
+  let cursor = activeToday ? todayDate : shiftDayDate(todayDate, -1);
+  let currentDays = 0;
+  while ((minutesByDay.get(cursor) ?? 0) > 0 && currentDays < 365) {
+    currentDays += 1;
+    cursor = shiftDayDate(cursor, -1);
+  }
+
+  const sevenDayFloor = shiftDayDate(todayDate, -6);
+  let totalMinutes7d = 0;
+  for (const [day, mins] of minutesByDay) {
+    if (day >= sevenDayFloor && day <= todayDate) {
+      totalMinutes7d += mins;
+    }
+  }
+
+  return {
+    currentDays,
+    activeToday,
+    totalMinutes7d,
+    sessionsToday,
+  };
+}
+
+const VALID_CATEGORIES = new Set<DesktopActivityCategory>([
+  'deep_work',
+  'shallow',
+  'comms',
+  'call',
+  'distraction',
+  'idle',
+  'private',
+]);
+
+function normalizeDesktopCategory(raw: string): DesktopActivityCategory {
+  return VALID_CATEGORIES.has(raw as DesktopActivityCategory)
+    ? (raw as DesktopActivityCategory)
+    : 'shallow';
+}
+
+function formatShortClock(iso: string, timezone: string): string {
+  const formatted = formatTimeShort(iso, timezone);
+  if (formatted === '—') return '';
+  return formatted.replace(/\s*AM$/i, 'a').replace(/\s*PM$/i, 'p');
+}
+
+/**
+ * Builds today's live Mac attention summary directly from real 5-minute activity blocks.
+ */
+export function buildTodayAttentionSummary(params: {
+  blocks: DesktopActivityBlock[];
+  todayRollup: DesktopDayRollup | null;
+  loggedStudyMinToday: number;
+  todayDate: string;
+  timezone: string;
+}): TodayAttentionSummary {
+  const { blocks, todayRollup, loggedStudyMinToday, todayDate, timezone } = params;
+  const todayBlocks = blocks
+    .filter((b) => b.day_date === todayDate && b.duration_sec > 0)
+    .slice()
+    .sort((a, b) => a.started_at.localeCompare(b.started_at));
+
+  if (todayBlocks.length === 0 && !todayRollup) {
+    return {
+      hasData: false,
+      deepWorkMin: 0,
+      shallowMin: 0,
+      commsCallMin: 0,
+      distractionMin: 0,
+      activeMin: 0,
+      deepWorkPct: null,
+      contextSwitchesPerHour: null,
+      longestDeepRunMin: 0,
+      unloggedDeepWorkMin: 0,
+      segments: [],
+      topApps: [],
+    };
+  }
+
+  const segments: AttentionTimelineSegment[] = todayBlocks.map((b) => {
+    const startLabel = formatShortClock(b.started_at, timezone);
+    const endLabel = formatShortClock(b.ended_at, timezone);
+    const timeRangeLabel = startLabel && endLabel ? `${startLabel}–${endLabel}` : startLabel || '';
+    return {
+      id: b.id,
+      startedAt: b.started_at,
+      endedAt: b.ended_at,
+      timeRangeLabel,
+      category: normalizeDesktopCategory(b.category),
+      appName: b.category === 'private' ? 'Private' : b.app_name,
+      domain: b.category === 'private' ? null : b.domain,
+      durationSec: b.duration_sec,
+      durationMin: Math.max(1, Math.round(b.duration_sec / 60)),
+      contextSwitches: b.context_switches,
+    };
+  });
+
+  // Compute longest contiguous deep_work stretch (allowing <= 90s gap between adjacent 5m buckets)
+  let longestDeepSec = 0;
+  let currentDeepSec = 0;
+  let prevDeepEndMs: number | null = null;
+  for (const b of todayBlocks) {
+    if (b.category === 'deep_work') {
+      const startMs = Date.parse(b.started_at);
+      const endMs = Date.parse(b.ended_at);
+      const contiguous =
+        prevDeepEndMs != null &&
+        Number.isFinite(startMs) &&
+        startMs - prevDeepEndMs <= 90_000;
+      currentDeepSec = contiguous ? currentDeepSec + b.duration_sec : b.duration_sec;
+      if (currentDeepSec > longestDeepSec) longestDeepSec = currentDeepSec;
+      prevDeepEndMs = Number.isFinite(endMs) ? endMs : null;
+    } else {
+      currentDeepSec = 0;
+      prevDeepEndMs = null;
+    }
+  }
+
+  // Build top apps with dominant category
+  const appAgg = new Map<
+    string,
+    { sec: number; domain: string | null; catSec: Map<DesktopActivityCategory, number> }
+  >();
+  let nonIdleSec = 0;
+  for (const b of todayBlocks) {
+    if (b.category === 'idle' || b.category === 'private') continue;
+    const name = b.app_name.trim();
+    if (!name) continue;
+    nonIdleSec += b.duration_sec;
+    const rec = appAgg.get(name) ?? {
+      sec: 0,
+      domain: b.domain ?? null,
+      catSec: new Map<DesktopActivityCategory, number>(),
+    };
+    rec.sec += b.duration_sec;
+    if (!rec.domain && b.domain) rec.domain = b.domain;
+    const cat = normalizeDesktopCategory(b.category);
+    rec.catSec.set(cat, (rec.catSec.get(cat) ?? 0) + b.duration_sec);
+    appAgg.set(name, rec);
+  }
+
+  const topApps: AttentionTopApp[] = Array.from(appAgg.entries())
+    .map(([appName, info]) => {
+      let dominantCategory: DesktopActivityCategory = 'shallow';
+      let maxCatSec = -1;
+      for (const [cat, s] of info.catSec) {
+        if (s > maxCatSec) {
+          maxCatSec = s;
+          dominantCategory = cat;
+        }
+      }
+      return {
+        appName,
+        domain: info.domain,
+        minutes: Math.max(1, Math.round(info.sec / 60)),
+        category: dominantCategory,
+        sharePct: nonIdleSec > 0 ? Math.round((info.sec / nonIdleSec) * 100) : 0,
+      };
+    })
+    .sort((a, b) => b.minutes - a.minutes || a.appName.localeCompare(b.appName))
+    .slice(0, 5);
+
+  const deepWorkMin = Math.round(todayRollup?.deepWorkMin ?? 0);
+  const shallowMin = Math.round(todayRollup?.shallowMin ?? 0);
+  const commsCallMin = Math.round((todayRollup?.commsMin ?? 0) + (todayRollup?.callMin ?? 0));
+  const distractionMin = Math.round(todayRollup?.distractionMin ?? 0);
+  const activeMin = Math.round(todayRollup?.activeMin ?? 0);
+  const deepWorkPct = activeMin >= 5 ? Math.min(100, Math.round((deepWorkMin / activeMin) * 100)) : null;
+  const unloggedDeepWorkMin = Math.max(0, deepWorkMin - Math.max(0, Math.round(loggedStudyMinToday)));
+
+  return {
+    hasData: todayBlocks.length > 0 || activeMin > 0,
+    deepWorkMin,
+    shallowMin,
+    commsCallMin,
+    distractionMin,
+    activeMin,
+    deepWorkPct,
+    contextSwitchesPerHour: todayRollup?.contextSwitchesPerHour ?? null,
+    longestDeepRunMin: Math.round(longestDeepSec / 60),
+    unloggedDeepWorkMin,
+    segments,
+    topApps,
+  };
+}

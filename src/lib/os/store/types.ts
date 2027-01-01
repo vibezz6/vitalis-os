@@ -70,6 +70,11 @@ export interface StudySessionInput {
   mode?: FocusMode | null;
   planned_min?: number | null;
   started_at?: string;
+  is_lock_in?: boolean;
+  verified_sec?: number | null;
+  trimmed_idle_sec?: number;
+  idle_pauses?: number;
+  preset_key?: string | null;
 }
 
 export interface ProfileUpdateInput {
@@ -145,6 +150,8 @@ export interface StartFocusInput {
   kind?: FocusKind;
   taskId?: string | null;
   goalId?: string | null;
+  isLockIn?: boolean;
+  presetKey?: string | null;
 }
 
 export interface CompleteFocusOptions {

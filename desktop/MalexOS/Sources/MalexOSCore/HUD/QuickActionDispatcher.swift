@@ -63,7 +63,9 @@ public final class QuickActionDispatcher {
         kind: String = "deep_work",
         mode: String = "stopwatch",
         plannedMin: Int? = nil,
-        taskId: String? = nil
+        taskId: String? = nil,
+        isLockIn: Bool? = nil,
+        presetKey: String? = nil
     ) async -> Result<DesktopStatus?, Error> {
         let trimmed = String(subject.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
         let resolvedSubject = trimmed.isEmpty ? "Deep work" : trimmed
@@ -76,7 +78,9 @@ public final class QuickActionDispatcher {
             mode: resolvedMode.isEmpty ? "stopwatch" : resolvedMode,
             subject: resolvedSubject,
             plannedMin: plannedMin,
-            taskId: (resolvedTaskId?.isEmpty == false) ? resolvedTaskId : nil
+            taskId: (resolvedTaskId?.isEmpty == false) ? resolvedTaskId : nil,
+            isLockIn: isLockIn,
+            presetKey: presetKey
         ))
         if case .success = result {
             onFocusStarted()
@@ -92,16 +96,25 @@ public final class QuickActionDispatcher {
         return await post(QuickActionRequest(action: action))
     }
 
-    public func stopFocus(rating: Int?) async -> Result<DesktopStatus?, Error> {
+    public func stopFocus(rating: Int?, completion: LockInCompletionPayload? = nil) async -> Result<DesktopStatus?, Error> {
         let clamped: Int?
         if let rating {
             clamped = min(5, max(1, rating))
         } else {
             clamped = nil
         }
+        let slices = completion?.appBreakdown.isEmpty == false ? completion?.appBreakdown : nil
+        let trimmedNotes = completion?.notes?.trimmingCharacters(in: .whitespacesAndNewlines)
         let result = await post(QuickActionRequest(
             action: "focus_stop",
-            focusRating: clamped
+            focusRating: clamped,
+            notes: (trimmedNotes?.isEmpty == false) ? trimmedNotes : nil,
+            isLockIn: completion != nil ? true : nil,
+            presetKey: completion?.presetKey,
+            verifiedSec: completion?.verifiedSec,
+            trimmedIdleSec: completion?.trimmedIdleSec,
+            idlePauses: completion?.idlePauses,
+            appBreakdown: slices
         ))
         if case .success = result {
             onFocusStopped()

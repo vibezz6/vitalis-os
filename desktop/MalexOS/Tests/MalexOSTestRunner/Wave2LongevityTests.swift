@@ -90,5 +90,90 @@ enum Wave2LongevityTests {
                 minimumInterval: 6 * 3600
             ))
         }
+
+        t.test("QuickActionRequest encodes full Lock-In stop telemetry including appBreakdown") {
+            let req = QuickActionRequest(
+                action: "focus_stop",
+                focusRating: 5,
+                isLockIn: true,
+                presetKey: "malex-math",
+                verifiedSec: 2700,
+                trimmedIdleSec: 180,
+                idlePauses: 1,
+                appBreakdown: [
+                    LockInAppSlice(app: "Safari", domain: "malex-app.vercel.app", sec: 2100),
+                    LockInAppSlice(app: "Cursor", domain: nil, sec: 600)
+                ]
+            )
+            let data = try JSONEncoder().encode(req)
+            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            try t.expectEqual(json?["action"] as? String, "focus_stop")
+            try t.expectEqual(json?["isLockIn"] as? Bool, true)
+            try t.expectEqual(json?["presetKey"] as? String, "malex-math")
+            try t.expectEqual(json?["verifiedSec"] as? Int, 2700)
+            try t.expectEqual(json?["trimmedIdleSec"] as? Int, 180)
+            try t.expectEqual(json?["idlePauses"] as? Int, 1)
+            let slices = json?["appBreakdown"] as? [[String: Any]]
+            try t.expectEqual(slices?.count, 2)
+            try t.expectEqual(slices?.first?["app"] as? String, "Safari")
+            try t.expectEqual(slices?.first?["domain"] as? String, "malex-app.vercel.app")
+        }
+
+        t.test("LockInSessionEngine tracks distraction drift and computes progressFraction cleanly") {
+            try MainActor.assumeIsolated {
+                final class TestClock: @unchecked Sendable {
+                    var now = Date(timeIntervalSince1970: 1_800_000_000)
+                }
+                let clock = TestClock()
+                let engine = LockInSessionEngine(idleThresholdProvider: { 180 }, nowProvider: { clock.now })
+                _ = engine.start(customSubject: "GED Prep", kind: "study", mode: "countdown", plannedMin: 40)
+                try t.expectEqual(engine.progressFraction(at: clock.now), 0.0)
+
+                clock.now = clock.now.addingTimeInterval(20 * 60)
+                engine.recordVerificationSample(
+                    idleSeconds: 2,
+                    appName: "Safari",
+                    domain: "youtube.com",
+                    isPrivate: false,
+                    isCall: false,
+                    isDistraction: true,
+                    sampleIntervalSec: 5
+                )
+                try t.expect(engine.isCurrentAppDistraction)
+                try t.expectEqual(engine.currentAppName, "Safari")
+                try t.expect(abs(engine.progressFraction(at: clock.now) - 0.5) < 0.001)
+
+                // Returning to deep work clears drift immediately
+                engine.recordVerificationSample(
+                    idleSeconds: 1,
+                    appName: "Cursor",
+                    domain: nil,
+                    isPrivate: false,
+                    isCall: false,
+                    isDistraction: false,
+                    sampleIntervalSec: 5
+                )
+                try t.expect(!engine.isCurrentAppDistraction)
+                try t.expectEqual(engine.currentAppName, "Cursor")
+
+                // Private window redacts app name and never flags drift
+                engine.recordVerificationSample(
+                    idleSeconds: 1,
+                    appName: "1Password",
+                    domain: nil,
+                    isPrivate: true,
+                    isCall: false,
+                    isDistraction: true,
+                    sampleIntervalSec: 5
+                )
+                try t.expect(!engine.isCurrentAppDistraction)
+                try t.expect(engine.currentAppName == nil)
+
+                let payload = engine.finish(focusRating: 5, notes: nil)
+                try t.expect(payload != nil)
+                try t.expect(!engine.isCurrentAppDistraction)
+                try t.expect(engine.currentAppName == nil)
+            }
+        }
     }
 }

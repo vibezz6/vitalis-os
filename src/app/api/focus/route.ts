@@ -16,6 +16,8 @@ const ActiveFocusSchema = z.object({
   subject: z.string().trim().min(1).max(80),
   taskId: z.string().uuid().nullable(),
   goalId: z.string().uuid().nullable().optional().default(null),
+  isLockIn: z.boolean().optional(),
+  presetKey: z.string().trim().min(1).max(48).nullable().optional(),
 });
 
 const PutFocusSchema = z.object({

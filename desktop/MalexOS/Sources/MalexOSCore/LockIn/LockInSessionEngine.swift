@@ -140,6 +140,8 @@ public struct LockInCompletionPayload: Equatable, Sendable {
 public final class LockInSessionEngine: ObservableObject {
     @Published public private(set) var phase: LockInPhase = .idle
     @Published public private(set) var active: LockInActiveState?
+    @Published public private(set) var currentAppName: String?
+    @Published public private(set) var isCurrentAppDistraction: Bool = false
 
     private let idleThresholdProvider: () -> Int
     private let nowProvider: @Sendable () -> Date
@@ -190,6 +192,8 @@ public final class LockInSessionEngine: ObservableObject {
             idlePauses: 0
         )
         breakdownBuckets.removeAll()
+        currentAppName = nil
+        isCurrentAppDistraction = false
         active = state
         phase = .running
         onSessionStarted?(state)
@@ -210,12 +214,27 @@ public final class LockInSessionEngine: ObservableObject {
         }
     }
 
+    public func progressFraction(at now: Date? = nil, defaultFlowTargetMin: Int = 50) -> Double {
+        guard let active else { return 0 }
+        let elapsed = Double(verifiedElapsedMs(at: now))
+        let targetMin: Int
+        if active.mode != "stopwatch", let planned = active.plannedMin, planned > 0 {
+            targetMin = planned
+        } else {
+            targetMin = max(10, defaultFlowTargetMin)
+        }
+        let targetMs = Double(targetMin * 60_000)
+        guard targetMs > 0 else { return 0 }
+        return min(1.0, max(0.0, elapsed / targetMs))
+    }
+
     public func pause() {
         guard phase == .running, var state = active else { return }
         let now = nowProvider()
         let extra = max(0, Int(now.timeIntervalSince(state.segmentStartedAt) * 1000))
         state.accumulatedMs += extra
         active = state
+        isCurrentAppDistraction = false
         phase = .paused
     }
 
@@ -233,6 +252,7 @@ public final class LockInSessionEngine: ObservableObject {
         domain: String?,
         isPrivate: Bool = false,
         isCall: Bool = false,
+        isDistraction: Bool = false,
         sampleIntervalSec: Int = 10
     ) {
         guard var state = active else { return }
@@ -258,6 +278,8 @@ public final class LockInSessionEngine: ObservableObject {
 
             let safeApp = isPrivate ? "Private" : (appName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Unknown" : String(appName.prefix(64)))
             let safeDomain = isPrivate ? nil : domain
+            currentAppName = isPrivate ? nil : safeApp
+            isCurrentAppDistraction = !isPrivate && !isCall && isDistraction
             let bucketKey = "\(safeApp)|\(safeDomain ?? "")"
             let step = max(1, sampleIntervalSec)
             if let existing = breakdownBuckets[bucketKey] {
@@ -337,6 +359,8 @@ public final class LockInSessionEngine: ObservableObject {
 
         active = nil
         phase = .idle
+        currentAppName = nil
+        isCurrentAppDistraction = false
         breakdownBuckets.removeAll()
         onSessionFinished?(payload)
         return payload
@@ -345,6 +369,8 @@ public final class LockInSessionEngine: ObservableObject {
     public func discard() {
         active = nil
         phase = .idle
+        currentAppName = nil
+        isCurrentAppDistraction = false
         breakdownBuckets.removeAll()
     }
 

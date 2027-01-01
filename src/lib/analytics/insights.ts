@@ -223,6 +223,17 @@ export function parseActiveFocus(raw: unknown): ActiveFocusSession | null {
   const goalRaw = obj.goalId !== undefined ? obj.goalId : obj.goal_id;
   const goalId = goalRaw == null ? null : parseOptionalUuid(goalRaw);
 
+  const isLockInRaw = obj.isLockIn !== undefined ? obj.isLockIn : obj.is_lock_in;
+  const isLockIn = typeof isLockInRaw === "boolean" ? isLockInRaw : undefined;
+
+  const presetRaw = obj.presetKey !== undefined ? obj.presetKey : obj.preset_key;
+  const presetKey =
+    typeof presetRaw === "string" && presetRaw.trim().length > 0
+      ? presetRaw.trim().slice(0, 48)
+      : presetRaw === null
+        ? null
+        : undefined;
+
   return {
     id,
     startedAt,
@@ -234,6 +245,8 @@ export function parseActiveFocus(raw: unknown): ActiveFocusSession | null {
     subject,
     taskId,
     goalId,
+    ...(isLockIn !== undefined ? { isLockIn } : {}),
+    ...(presetKey !== undefined ? { presetKey } : {}),
   };
 }
 

@@ -67,8 +67,21 @@ extension MenuBarPopoverView {
 
     private var focusPowerCard: some View {
         let active = model.status?.focus.active
+        let loggedToday = model.status?.focus.loggedMinToday ?? 0
         return CompactCard {
             VStack(alignment: .leading, spacing: 6) {
+                if loggedToday > 0 && active == nil {
+                    HStack {
+                        Text("Lock-In")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(ObsidianTokens.mutedText)
+                        Spacer(minLength: 0)
+                        Text("Today · \(HUDTitleFormatter.formatMacDuration(minutes: Double(loggedToday)))")
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundStyle(ObsidianTokens.recoveryGreen)
+                            .monospacedDigit()
+                    }
+                }
                 if let active {
                     HStack(spacing: 8) {
                         Circle()

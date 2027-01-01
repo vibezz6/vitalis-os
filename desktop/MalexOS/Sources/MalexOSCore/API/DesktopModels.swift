@@ -832,6 +832,12 @@ public struct QuickActionRequest: Codable, Equatable, Sendable {
     public var durationMin: Int?
     public var isPriority: Bool?
     public var minutes: Int?
+    public var isLockIn: Bool?
+    public var presetKey: String?
+    public var verifiedSec: Int?
+    public var trimmedIdleSec: Int?
+    public var idlePauses: Int?
+    public var appBreakdown: [LockInAppSlice]?
 
     public init(
         action: String,
@@ -863,7 +869,13 @@ public struct QuickActionRequest: Codable, Equatable, Sendable {
         mood: String? = nil,
         durationMin: Int? = nil,
         isPriority: Bool? = nil,
-        minutes: Int? = nil
+        minutes: Int? = nil,
+        isLockIn: Bool? = nil,
+        presetKey: String? = nil,
+        verifiedSec: Int? = nil,
+        trimmedIdleSec: Int? = nil,
+        idlePauses: Int? = nil,
+        appBreakdown: [LockInAppSlice]? = nil
     ) {
         self.action = action
         self.id = id
@@ -895,6 +907,12 @@ public struct QuickActionRequest: Codable, Equatable, Sendable {
         self.durationMin = durationMin
         self.isPriority = isPriority
         self.minutes = minutes
+        self.isLockIn = isLockIn
+        self.presetKey = presetKey
+        self.verifiedSec = verifiedSec
+        self.trimmedIdleSec = trimmedIdleSec
+        self.idlePauses = idlePauses
+        self.appBreakdown = appBreakdown
     }
 }
 

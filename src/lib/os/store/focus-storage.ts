@@ -23,7 +23,9 @@ export function sameFocusSession(
     a.kind === b.kind &&
     a.subject === b.subject &&
     a.taskId === b.taskId &&
-    (a.goalId ?? null) === (b.goalId ?? null)
+    (a.goalId ?? null) === (b.goalId ?? null) &&
+    Boolean(a.isLockIn) === Boolean(b.isLockIn) &&
+    (a.presetKey ?? null) === (b.presetKey ?? null)
   );
 }
 

@@ -39,6 +39,8 @@ final class TopLockInBarModel: ObservableObject {
     @Published var isPaused: Bool = false
     @Published var awaySeconds: Int? = nil
     @Published var simpleMode: Bool = false
+    @Published var progressFraction: Double = 0
+    @Published var driftAppName: String? = nil
 }
 
 struct TopLockInBarView: View {
@@ -63,9 +65,21 @@ struct TopLockInBarView: View {
         .padding(.vertical, 4)
         .frame(height: 32)
         .background(ObsidianTokens.surface)
+        .overlay(alignment: .bottom) {
+            if model.awaySeconds == nil && model.progressFraction > 0 {
+                GeometryReader { geo in
+                    let fillWidth = max(0, min(geo.size.width, geo.size.width * CGFloat(model.progressFraction)))
+                    Rectangle()
+                        .fill((model.isPaused || model.driftAppName != nil) ? ObsidianTokens.recoveryAmber : ObsidianTokens.recoveryGreen)
+                        .frame(width: fillWidth, height: 2)
+                        .opacity(0.85)
+                }
+                .frame(height: 2)
+            }
+        }
         .overlay(
             Capsule()
-                .stroke(ObsidianTokens.hairline, lineWidth: 1)
+                .stroke(model.driftAppName != nil ? ObsidianTokens.recoveryAmber.opacity(0.55) : ObsidianTokens.hairline, lineWidth: 1)
         )
         .clipShape(Capsule())
     }
@@ -75,7 +89,7 @@ struct TopLockInBarView: View {
             Button(action: onOpenMain) {
                 HStack(spacing: 7) {
                     Circle()
-                        .fill(model.isPaused ? ObsidianTokens.recoveryAmber : ObsidianTokens.recoveryGreen)
+                        .fill((model.isPaused || model.driftAppName != nil) ? ObsidianTokens.recoveryAmber : ObsidianTokens.recoveryGreen)
                         .frame(width: 6, height: 6)
                     if !model.simpleMode {
                         Text(model.subject)
@@ -92,6 +106,13 @@ struct TopLockInBarView: View {
                         .font(.system(size: 12, weight: .medium, design: .monospaced))
                         .foregroundStyle(ObsidianTokens.primaryText)
                         .monospacedDigit()
+                    if !model.simpleMode, !model.isPaused, let driftApp = model.driftAppName {
+                        Text("· Drift \(driftApp)")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(ObsidianTokens.recoveryAmber)
+                            .lineLimit(1)
+                            .frame(maxWidth: 110, alignment: .leading)
+                    }
                 }
             }
             .buttonStyle(.plain)
@@ -275,6 +296,8 @@ public final class TopLockInBarController: NSObject {
         if let engine, engine.phase.isActive, let active = engine.active {
             model.subject = active.subject
             model.clock = TopLockInBarFormatter.formatElapsed(ms: engine.verifiedElapsedMs(at: now))
+            model.progressFraction = engine.progressFraction(at: now)
+            model.driftAppName = engine.isCurrentAppDistraction ? engine.currentAppName : nil
             switch engine.phase {
             case .running:
                 model.isPaused = false
@@ -282,11 +305,14 @@ public final class TopLockInBarController: NSObject {
             case .paused:
                 model.isPaused = true
                 model.awaySeconds = nil
+                model.driftAppName = nil
             case .awaitingIdleDecision(let prompt):
                 model.isPaused = true
                 model.awaySeconds = prompt.awaySeconds
+                model.driftAppName = nil
             case .idle:
                 model.awaySeconds = nil
+                model.driftAppName = nil
             }
             return
         }
@@ -297,6 +323,9 @@ public final class TopLockInBarController: NSObject {
             model.clock = TopLockInBarFormatter.formatElapsed(ms: ms)
             model.isPaused = active.pausedAt != nil
             model.awaySeconds = nil
+            model.driftAppName = nil
+            let targetMin = (active.mode != "stopwatch" ? active.plannedMin : nil) ?? 50
+            model.progressFraction = targetMin > 0 ? min(1.0, max(0.0, Double(ms) / Double(targetMin * 60_000))) : 0
         }
     }
 

@@ -428,12 +428,12 @@ export function createHydrationJournalStudyActions(rt: OSStoreRuntime) {
       mode: input.mode ?? null,
       planned_min: input.planned_min ?? null,
       goal_id: input.goal_id ?? null,
-      is_lock_in: false,
-      verified_sec: null,
-      trimmed_idle_sec: 0,
-      idle_pauses: 0,
+      is_lock_in: input.is_lock_in ?? false,
+      verified_sec: input.verified_sec ?? null,
+      trimmed_idle_sec: input.trimmed_idle_sec ?? 0,
+      idle_pauses: input.idle_pauses ?? 0,
       app_breakdown: null,
-      preset_key: null,
+      preset_key: input.preset_key ?? null,
     };
 
     rt.overlays.setPendingStudyAdds((prev) => [optimisticSession, ...prev]);
