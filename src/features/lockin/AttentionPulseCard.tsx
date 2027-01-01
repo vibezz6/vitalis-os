@@ -48,12 +48,12 @@ const CATEGORY_META: Record<
     textClass: 'text-sleep-indigo',
   },
   distraction: {
-    label: 'Distraction',
+    label: 'Drift',
     barClass: 'bg-recovery-amber/80',
     textClass: 'text-recovery-amber',
   },
   idle: {
-    label: 'Idle',
+    label: 'Away',
     barClass: 'bg-surface-container-highest',
     textClass: 'text-on-surface-muted',
   },
@@ -148,10 +148,10 @@ export function AttentionPulseCard() {
         duration_min: mins,
         is_lock_in: true,
         verified_sec: mins * 60,
-        notes: 'Harvested from verified Mac deep-work activity',
+        notes: 'Added from Mac deep-work activity',
       });
       if (res.ok) {
-        showToast({ message: `Saved +${mins}m Mac deep work to Today` });
+        showToast({ message: `Added ${mins}m from Mac to today` });
       } else if (res.error) {
         showToast({ message: res.error });
       }
@@ -161,15 +161,15 @@ export function AttentionPulseCard() {
   }
 
   return (
-    <section aria-label="Mac Attention Today" className={CARD_CLASS}>
+    <section aria-label="Mac Today" className={CARD_CLASS}>
       <header className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Monitor className="h-4 w-4 text-on-surface-muted" aria-hidden="true" />
-          <h2 className={TITLE_CLASS}>Mac Attention &amp; Rhythm</h2>
+          <h2 className={`${TITLE_CLASS} text-balance`}>Mac Today</h2>
         </div>
 
-        <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-outline-subtle bg-surface-container-low px-2.5 py-0.5 font-mono text-[11px] text-on-surface-muted">
+        <div className="flex items-center gap-2.5">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-outline-subtle bg-surface-container-low px-2.5 py-0.5 font-body text-[11px] text-on-surface-muted">
             <span
               aria-hidden="true"
               className={`h-1.5 w-1.5 rounded-full ${
@@ -180,27 +180,27 @@ export function AttentionPulseCard() {
                     : 'bg-recovery-green'
               }`}
             />
-            {!desktopConnected ? 'Not paired' : trackingPaused ? 'Paused' : 'Live 5m blocks'}
+            {!desktopConnected ? 'Not connected' : trackingPaused ? 'Paused' : 'Live'}
           </span>
           <Link
-            href="/charts"
-            className={`font-mono text-[11px] text-on-surface-muted hover:text-on-surface ${FOCUS_CLASS}`}
+            href="/charts?view=deep"
+            className={`font-body text-[12px] text-on-surface-muted hover:text-on-surface ${FOCUS_CLASS}`}
           >
-            Deep Lab →
+            Deep Dive →
           </Link>
         </div>
       </header>
 
       {!summary.hasData ? (
-        <div className={`${INSET_CLASS} flex flex-wrap items-center justify-between gap-3 px-4 py-3`}>
-          <p className="font-body text-[13px] leading-5 text-on-surface-muted">
+        <div className={`${INSET_CLASS} flex flex-wrap items-center justify-between gap-3 px-4 py-3.5`}>
+          <p className="font-body text-[13px] leading-5 text-on-surface-muted text-pretty">
             {desktopConnected
-              ? 'No Mac activity blocks synced for today yet. Keep working — 5-minute blocks roll in automatically.'
-              : 'Pair the MalexOS Mac app to map deep-work ribbons, app breakdowns, and context-switch cadence here.'}
+              ? 'No Mac activity logged yet today. Blocks roll in every 5 minutes as you work.'
+              : 'Connect the Mac app to see your daily timeline, top apps, and focus rhythm here.'}
           </p>
           {!desktopConnected ? (
             <Link href="/settings#malexos-desktop" className={SECONDARY_PILL_CLASS}>
-              Set up Mac app
+              Connect Mac app
             </Link>
           ) : null}
         </div>
@@ -209,19 +209,19 @@ export function AttentionPulseCard() {
           {/* Key Attention KPI Strip */}
           <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <div className={METRIC_TILE_CLASS}>
-              <dt className="font-body text-[11px] text-on-surface-muted">Deep Work</dt>
+              <dt className="font-body text-[11px] text-on-surface-muted">Deep work</dt>
               <dd className="font-mono text-[16px] leading-6 tabular-nums text-recovery-green">
                 {formatMinutes(summary.deepWorkMin)}
               </dd>
             </div>
             <div className={METRIC_TILE_CLASS}>
-              <dt className="font-body text-[11px] text-on-surface-muted">Focus Share</dt>
+              <dt className="font-body text-[11px] text-on-surface-muted">Deep share</dt>
               <dd className="font-mono text-[16px] leading-6 tabular-nums text-on-surface">
                 {summary.deepWorkPct != null ? `${summary.deepWorkPct}%` : '—'}
               </dd>
             </div>
             <div className={METRIC_TILE_CLASS}>
-              <dt className="font-body text-[11px] text-on-surface-muted">Longest Run</dt>
+              <dt className="font-body text-[11px] text-on-surface-muted">Best stretch</dt>
               <dd className="font-mono text-[16px] leading-6 tabular-nums text-on-surface">
                 {summary.longestDeepRunMin > 0 ? formatMinutes(summary.longestDeepRunMin) : '—'}
               </dd>
@@ -236,12 +236,17 @@ export function AttentionPulseCard() {
             </div>
           </dl>
 
-          {/* Chronological Focus Ribbon */}
+          {/* Chronological Timeline */}
           {summary.segments.length > 0 ? (
             <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between font-mono text-[11px] text-on-surface-muted">
-                <span>Focus ribbon · {summary.segments.length} blocks</span>
-                <span className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 font-body text-[12px] text-on-surface-muted">
+                <span>
+                  Timeline{' '}
+                  <span className="font-mono text-[11px] tabular-nums">
+                    · {summary.segments.length} {summary.segments.length === 1 ? 'block' : 'blocks'}
+                  </span>
+                </span>
+                <span className="flex items-center gap-3 text-[11px]">
                   <span className="inline-flex items-center gap-1">
                     <span className="h-2 w-2 rounded-xs bg-recovery-green/85" aria-hidden="true" />
                     Deep
@@ -259,7 +264,7 @@ export function AttentionPulseCard() {
 
               <div
                 role="group"
-                aria-label="Today chronological focus blocks"
+                aria-label="Today focus timeline"
                 className="flex h-7 w-full items-stretch gap-px overflow-hidden rounded-lg border border-outline-subtle bg-surface-container-lowest p-0.5"
               >
                 {summary.segments.map((seg) => {
@@ -300,7 +305,7 @@ export function AttentionPulseCard() {
                     {activeSegment.timeRangeLabel ? `${activeSegment.timeRangeLabel} · ` : ''}
                     {activeSegment.durationMin}m
                     {activeSegment.contextSwitches > 0
-                      ? ` · ${activeSegment.contextSwitches} sw`
+                      ? ` · ${activeSegment.contextSwitches} ${activeSegment.contextSwitches === 1 ? 'switch' : 'switches'}`
                       : ''}
                   </span>
                 </div>
@@ -308,12 +313,12 @@ export function AttentionPulseCard() {
             </div>
           ) : null}
 
-          {/* Top Apps Horizontal Micro-Bars */}
+          {/* Top Apps */}
           {summary.topApps.length > 0 ? (
             <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between font-mono text-[11px] text-on-surface-muted">
-                <span>Top apps today</span>
-                <span>{formatMinutes(summary.activeMin)} active</span>
+              <div className="flex items-center justify-between font-body text-[12px] text-on-surface-muted">
+                <span>Top apps</span>
+                <span className="font-mono text-[11px] tabular-nums">{formatMinutes(summary.activeMin)} active</span>
               </div>
               <ul className="flex flex-col gap-1.5">
                 {summary.topApps.map((app) => {
@@ -321,7 +326,7 @@ export function AttentionPulseCard() {
                   return (
                     <li
                       key={app.appName}
-                      className="flex flex-col gap-1 rounded-lg border border-outline-subtle/70 bg-surface-container-low/60 px-3 py-2"
+                      className="flex flex-col gap-1.5 rounded-xl border border-outline-subtle/70 bg-surface-container-low/70 px-3 py-2"
                     >
                       <div className="flex items-center justify-between gap-2 text-[12px]">
                         <div className="flex min-w-0 items-center gap-2">
@@ -352,59 +357,63 @@ export function AttentionPulseCard() {
             </div>
           ) : null}
 
-          {/* Harvest Unlogged Mac Deep Work CTA */}
+          {/* Add Unlogged Mac Deep Work */}
           {summary.unloggedDeepWorkMin >= 25 ? (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-recovery-green/30 bg-recovery-green/[0.06] px-3.5 py-2.5">
-              <div className="flex items-center gap-2 text-[12px]">
+              <div className="flex items-center gap-2 text-[13px]">
                 <Sparkles className="h-3.5 w-3.5 shrink-0 text-recovery-green" aria-hidden="true" />
-                <span className="font-body text-on-surface">
-                  Mac tracked{' '}
+                <span className="font-body text-on-surface text-pretty">
+                  You have{' '}
                   <span className="font-mono text-recovery-green tabular-nums">
-                    +{formatMinutes(summary.unloggedDeepWorkMin)}
+                    {formatMinutes(summary.unloggedDeepWorkMin)}
                   </span>{' '}
-                  of unlogged deep work today.
+                  of unlogged deep work on Mac today.
                 </span>
               </div>
               <button
                 type="button"
                 disabled={harvesting}
                 onClick={() => void handleHarvestUnlogged()}
-                className={`inline-flex min-h-8 items-center gap-1 rounded-full border border-recovery-green/45 bg-surface px-3 font-mono text-[11px] text-recovery-green transition-colors hover:bg-recovery-green/15 ${FOCUS_CLASS}`}
+                className={`inline-flex min-h-8 items-center gap-1 rounded-full border border-recovery-green/45 bg-surface px-3 font-body text-[12px] font-medium text-recovery-green transition-colors hover:bg-recovery-green/15 ${FOCUS_CLASS}`}
               >
-                <Plus className="h-3 w-3" aria-hidden="true" />
-                <span>{harvesting ? 'Logging…' : 'Log to Today'}</span>
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{harvesting ? 'Adding…' : 'Add to today'}</span>
               </button>
             </div>
           ) : null}
         </>
       )}
 
-      {/* 7-Day Lock-In Rhythm & Focus Velocity (Real Verified + WHOOP Target Alignment) */}
+      {/* This Week 7-Day Rhythm */}
       {weeklyRhythm && (weeklyRhythm.totalVerifiedMin7d > 0 || weeklyRhythm.days.some((d) => d.macDeepWorkMin > 0)) ? (
         <div className="flex flex-col gap-2.5 border-t border-outline-subtle/70 pt-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
-            <span className="text-on-surface-muted">
-              7-day Lock-In rhythm ·{' '}
-              <span className="text-on-surface">{formatMinutes(weeklyRhythm.totalVerifiedMin7d)}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+            <span className="font-body text-on-surface-muted">
+              This week ·{' '}
+              <span className="font-mono text-on-surface tabular-nums">
+                {formatMinutes(weeklyRhythm.totalVerifiedMin7d)}
+              </span>
               {weeklyRhythm.daysHitTarget > 0 ? (
-                <span className="text-recovery-green"> · {weeklyRhythm.daysHitTarget}/7 target</span>
+                <span className="font-mono text-[11px] text-recovery-green tabular-nums">
+                  {' '}· {weeklyRhythm.daysHitTarget}/7 goal days
+                </span>
               ) : null}
             </span>
             {weeklyRhythm.deltaMin != null ? (
               <span
-                className={
+                className={`font-mono text-[11px] tabular-nums ${
                   weeklyRhythm.deltaMin >= 0 ? 'text-recovery-green' : 'text-on-surface-muted'
-                }
+                }`}
               >
                 {weeklyRhythm.deltaMin >= 0 ? '+' : '−'}
-                {formatMinutes(Math.abs(weeklyRhythm.deltaMin))} vs prior 7d
+                {formatMinutes(Math.abs(weeklyRhythm.deltaMin))} vs last week
               </span>
             ) : null}
           </div>
 
           <div
             role="group"
-            aria-label="Last 7 days Lock-In momentum"
+            aria-label="Last 7 days focus rhythm"
             className="grid grid-cols-7 gap-2"
           >
             {weeklyRhythm.days.map((day) => {
@@ -418,8 +427,8 @@ export function AttentionPulseCard() {
                   onMouseEnter={() => setSelectedRhythmDay(day.dayDate)}
                   onFocus={() => setSelectedRhythmDay(day.dayDate)}
                   onClick={() => setSelectedRhythmDay(day.dayDate)}
-                  aria-label={`${day.weekdayShort} ${formatMinutes(day.verifiedMin)} locked in of ${formatMinutes(day.targetMin)} target`}
-                  className={`flex flex-col items-center gap-1.5 rounded-lg border px-1 py-2 transition-colors ${FOCUS_CLASS} ${
+                  aria-label={`${day.weekdayShort}: ${formatMinutes(day.verifiedMin)} logged of ${formatMinutes(day.targetMin)} goal`}
+                  className={`flex flex-col items-center gap-1.5 rounded-xl border px-1 py-2 transition-colors ${FOCUS_CLASS} ${
                     selected
                       ? 'border-outline bg-surface-container-low'
                       : 'border-transparent hover:border-outline-subtle'
@@ -458,8 +467,8 @@ export function AttentionPulseCard() {
               </span>
               {' · '}
               {activeRhythmDay.verifiedMin > 0
-                ? `${formatMinutes(activeRhythmDay.verifiedMin)} locked in (${activeRhythmDay.pctOfTarget}% of ${formatMinutes(activeRhythmDay.targetMin)} target)`
-                : `No Lock-In blocks (${formatMinutes(activeRhythmDay.targetMin)} target)`}
+                ? `${formatMinutes(activeRhythmDay.verifiedMin)} logged (${activeRhythmDay.pctOfTarget}% of ${formatMinutes(activeRhythmDay.targetMin)} goal)`
+                : `No sessions yet (${formatMinutes(activeRhythmDay.targetMin)} goal)`}
               {activeRhythmDay.macDeepWorkMin > 0
                 ? ` · ${formatMinutes(activeRhythmDay.macDeepWorkMin)} Mac deep`
                 : ''}
@@ -469,10 +478,10 @@ export function AttentionPulseCard() {
       ) : null}
 
       {/* Quiet Privacy Footer */}
-      <p className="flex items-center justify-between border-t border-outline-subtle/70 pt-2.5 font-mono text-[11px] text-on-surface-muted">
+      <p className="flex flex-wrap items-center justify-between gap-2 border-t border-outline-subtle/70 pt-3 font-body text-[12px] text-on-surface-muted">
         <span className="inline-flex items-center gap-1.5">
-          <Activity className="h-3 w-3" aria-hidden="true" />
-          App &amp; host metadata only · zero window titles
+          <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+          Private · app names only, no window titles
         </span>
         <Link
           href="/settings#malexos-desktop"

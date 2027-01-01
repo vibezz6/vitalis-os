@@ -3,12 +3,12 @@
 import { useMemo, useState, type CSSProperties } from 'react';
 import {
   Camera,
+  CheckCircle2,
   ExternalLink,
   Flame,
   Moon,
   Pause,
   Play,
-  ShieldCheck,
   Square,
   Target,
 } from 'lucide-react';
@@ -139,7 +139,6 @@ export function LockInStudioHeader() {
   const dailyTargetMin = useMemo(() => computeDailyLockInTargetMin(recoveryScore), [recoveryScore]);
   const idleThresholdMin = 3;
 
-  // Today's verified study sessions (human-declared ground truth only)
   const todayStudySessions = useMemo(() => {
     if (!data) return [];
     const today = data.todayDate;
@@ -165,7 +164,6 @@ export function LockInStudioHeader() {
     return computeLockInStreak(data.studySessions, data.todayDate);
   }, [data]);
 
-  // Semantic <progress> ring fill (0-100)
   const ringPct = useMemo(() => {
     if (!activeFocus) {
       return dailyTargetMin > 0 ? Math.min(100, Math.round((todayVerifiedMin / dailyTargetMin) * 100)) : 0;
@@ -173,7 +171,6 @@ export function LockInStudioHeader() {
     if (activeFocus.mode !== 'stopwatch' && activeFocus.plannedMin && activeFocus.plannedMin > 0) {
       return Math.min(100, Math.round((elapsedMs / (activeFocus.plannedMin * 60_000)) * 100));
     }
-    // Stopwatch / Flow mode fills smoothly toward WHOOP-suggested block duration
     const milestoneMs = Math.max(15, guidance.suggestedBlockMin) * 60_000;
     return Math.min(100, Math.round((elapsedMs / milestoneMs) * 100));
   }, [activeFocus, dailyTargetMin, elapsedMs, guidance.suggestedBlockMin, todayVerifiedMin]);
@@ -213,7 +210,7 @@ export function LockInStudioHeader() {
       window.open(preset.launchUrl, '_blank', 'noopener,noreferrer');
     }
 
-    showToast({ message: `Lock-In started · ${subject}` });
+    showToast({ message: `Locked in · ${subject}` });
   }
 
   function handleOpenReceipt() {
@@ -244,7 +241,7 @@ export function LockInStudioHeader() {
         }
         setReceiptOpen(false);
         setLinkedMitId(null);
-        showToast({ message: `Session verified & logged · ${subject}` });
+        showToast({ message: `Saved · ${subject}` });
       } else if (res.error) {
         showToast({ message: res.error });
       }
@@ -256,7 +253,7 @@ export function LockInStudioHeader() {
   function handleDiscardReceipt() {
     discardFocus();
     setReceiptOpen(false);
-    showToast({ message: 'Focus block discarded' });
+    showToast({ message: 'Session discarded' });
   }
 
   function handleSnapNote() {
@@ -289,10 +286,24 @@ export function LockInStudioHeader() {
     '--ring-fill': ringFillColor,
   } as CSSProperties;
 
+  const ringStatusLabel = isCountdownComplete
+    ? 'Block complete'
+    : isRunning
+      ? activeFocus?.mode === 'stopwatch'
+        ? 'Locked in'
+        : 'Time left'
+      : activeFocus
+        ? 'Paused'
+        : resolvedDuration.mode === 'stopwatch'
+          ? todayVerifiedMin > 0
+            ? `${dailyPct}% of daily goal`
+            : 'Open flow'
+          : `${resolvedDuration.label} block`;
+
   return (
     <>
       <section aria-label="Lock-In Studio" className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Left/Center Main Focus Stage */}
+        {/* Main Focus Stage */}
         <div
           className={`relative flex flex-col justify-between overflow-hidden rounded-2xl border p-6 transition-colors duration-200 lg:col-span-8 ${
             darkroom
@@ -305,19 +316,19 @@ export function LockInStudioHeader() {
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums">
               <span className="text-on-surface">
                 {formatMinutes(todayVerifiedMin)}{' '}
-                <span className="text-on-surface-muted">/ {formatMinutes(dailyTargetMin)} today</span>
+                <span className="text-on-surface-muted">of {formatMinutes(dailyTargetMin)} today</span>
               </span>
               {streak.currentDays > 0 ? (
-                <span className="inline-flex items-center gap-1 rounded-full border border-outline-subtle bg-surface-container-low px-2 py-0.5 text-on-surface-variant">
+                <span className="inline-flex items-center gap-1 rounded-full border border-outline-subtle bg-surface-container-low px-2.5 py-0.5 text-on-surface-variant">
                   <Flame className="h-3 w-3 text-recovery-amber" aria-hidden="true" />
                   <span>
-                    {streak.currentDays}d streak{!streak.activeToday ? ' · keep alive' : ''}
+                    {streak.currentDays}d streak{!streak.activeToday ? ' · keep going' : ''}
                   </span>
                 </span>
               ) : null}
               {!simpleMode ? (
                 <span className="hidden text-on-surface-muted sm:inline">
-                  Suggested {guidance.suggestedBlockMin}m blocks
+                  Best pace: {guidance.suggestedBlockMin}m blocks
                 </span>
               ) : null}
             </div>
@@ -327,16 +338,16 @@ export function LockInStudioHeader() {
                 type="button"
                 onClick={() => setDarkroom((v) => !v)}
                 aria-pressed={darkroom}
-                title="Toggle true-black OLED darkroom"
-                className={`inline-flex min-h-8 items-center gap-1.5 rounded-full border border-outline-subtle px-2.5 font-mono text-[11px] text-on-surface-muted transition-colors hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
+                title="True-black focus backdrop"
+                className={`inline-flex min-h-8 items-center gap-1.5 rounded-full border border-outline-subtle px-2.5 font-body text-[12px] text-on-surface-muted transition-colors hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
               >
                 <Moon className="h-3 w-3" aria-hidden="true" />
-                <span>{darkroom ? 'OLED On' : 'Darkroom'}</span>
+                <span>{darkroom ? 'Darkroom on' : 'Darkroom'}</span>
               </button>
             ) : null}
           </div>
 
-          {/* Preset Selector Bar */}
+          {/* Preset & Duration Bar (Idle State) */}
           {!activeFocus ? (
             <div className="mt-4 flex flex-col gap-3">
               <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Lock-In subjects">
@@ -366,7 +377,7 @@ export function LockInStudioHeader() {
                   type="button"
                   onClick={() => setShowCustomInput((v) => !v)}
                   aria-pressed={showCustomInput}
-                  className={`inline-flex min-h-9 items-center rounded-full border px-3 font-mono text-[12px] transition-colors duration-100 ${FOCUS_CLASS} ${
+                  className={`inline-flex min-h-9 items-center rounded-full border px-3 font-body text-[12px] transition-colors duration-100 ${FOCUS_CLASS} ${
                     showCustomInput
                       ? 'border-outline bg-surface-container-high text-on-surface'
                       : 'border-outline-subtle bg-surface-container-lowest text-on-surface-muted hover:text-on-surface'
@@ -376,12 +387,11 @@ export function LockInStudioHeader() {
                 </button>
               </div>
 
-              {/* Mode / Duration + MIT Binding Strip */}
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <div
                   className="obsidian-segmented"
                   role="group"
-                  aria-label="Session duration mode"
+                  aria-label="Session length"
                 >
                   {DURATION_OPTIONS.map((opt) => {
                     const active =
@@ -393,7 +403,7 @@ export function LockInStudioHeader() {
                         type="button"
                         aria-pressed={active}
                         onClick={() => setDurationOverride(opt)}
-                        className={`min-h-7 rounded-full px-2.5 font-mono text-[11px] transition-colors ${FOCUS_CLASS} ${
+                        className={`min-h-8 rounded-full px-3 font-mono text-[11px] transition-colors ${FOCUS_CLASS} ${
                           active
                             ? 'bg-surface-container-high text-on-surface'
                             : 'text-on-surface-muted hover:text-on-surface'
@@ -407,9 +417,9 @@ export function LockInStudioHeader() {
 
                 {!simpleMode && openMits.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="inline-flex items-center gap-1 font-mono text-[11px] text-on-surface-muted">
+                    <span className="inline-flex items-center gap-1 font-body text-[11px] text-on-surface-muted">
                       <Target className="h-3 w-3" aria-hidden="true" />
-                      MIT:
+                      Top 3:
                     </span>
                     {openMits.slice(0, 3).map((mit, idx) => {
                       const bound = linkedMitId === mit.id;
@@ -419,7 +429,7 @@ export function LockInStudioHeader() {
                           type="button"
                           aria-pressed={bound}
                           onClick={() => setLinkedMitId(bound ? null : mit.id)}
-                          className={`inline-flex max-w-[180px] min-h-7 items-center gap-1 rounded-full border px-2.5 font-body text-[11px] transition-colors ${FOCUS_CLASS} ${
+                          className={`inline-flex max-w-[180px] min-h-8 items-center gap-1.5 rounded-full border px-2.5 font-body text-[12px] transition-colors ${FOCUS_CLASS} ${
                             bound
                               ? 'border-recovery-green/50 bg-recovery-green/12 text-on-surface'
                               : 'border-outline-subtle bg-surface-container-lowest text-on-surface-muted hover:border-outline hover:text-on-surface'
@@ -439,14 +449,14 @@ export function LockInStudioHeader() {
               {showCustomInput ? (
                 <div className="max-w-sm">
                   <label htmlFor="custom-lockin-subject" className="sr-only">
-                    Custom study subject
+                    Custom session name
                   </label>
                   <input
                     id="custom-lockin-subject"
                     type="text"
                     value={customSubject}
                     onChange={(e) => setCustomSubject(e.target.value)}
-                    placeholder="Subject name (e.g. Calculus Proofs, GED Essay)…"
+                    placeholder="What are you working on? (e.g. Calculus, GED Essay)…"
                     className={INPUT_CLASS}
                   />
                 </div>
@@ -454,8 +464,8 @@ export function LockInStudioHeader() {
             </div>
           ) : null}
 
-          {/* Monumental Center Chronograph Ring */}
-          <div className="relative my-7 flex flex-col items-center text-center sm:my-9">
+          {/* Center Chronograph Ring */}
+          <div className="relative my-8 flex flex-col items-center text-center sm:my-10">
             {!darkroom ? (
               <div
                 aria-hidden="true"
@@ -470,11 +480,11 @@ export function LockInStudioHeader() {
                 aria-label={
                   activeFocus
                     ? `${activeSubject} session progress`
-                    : `Daily Lock-In target progress`
+                    : 'Daily focus goal progress'
                 }
                 aria-valuetext={
                   activeFocus
-                    ? `${displayClock} elapsed (${ringPct}%)`
+                    ? `${displayClock} (${ringPct}%)`
                     : `${formatMinutes(todayVerifiedMin)} of ${formatMinutes(dailyTargetMin)} today (${dailyPct}%)`
                 }
                 style={ringStyle}
@@ -482,53 +492,36 @@ export function LockInStudioHeader() {
               />
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-5"
+                className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-6"
               >
-                <span className="font-mono text-[10px] tracking-[0.14em] text-on-surface-muted uppercase">
-                  {isCountdownComplete
-                    ? 'Block complete'
-                    : isRunning
-                      ? activeFocus?.mode === 'stopwatch'
-                        ? 'Flow active'
-                        : 'Remaining'
-                      : activeFocus
-                        ? 'Paused'
-                        : resolvedDuration.mode === 'stopwatch'
-                          ? `${dailyPct}% daily goal`
-                          : `${resolvedDuration.label} block`}
+                <span className="inline-flex items-center gap-1.5 font-body text-[12px] font-medium text-on-surface-muted">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      isRunning
+                        ? 'bg-recovery-green'
+                        : activeFocus
+                          ? 'bg-recovery-amber'
+                          : 'bg-outline'
+                    }`}
+                  />
+                  <span>{ringStatusLabel}</span>
                 </span>
-                <div className="mt-1 font-mono text-[44px] leading-none font-normal tracking-[-0.03em] text-on-surface tabular-nums sm:text-[52px]">
+                <div className="mt-1.5 font-mono text-[44px] leading-none font-normal tracking-[-0.03em] text-on-surface tabular-nums sm:text-[52px]">
                   {displayClock}
                 </div>
-                <span className="mt-2 max-w-[170px] truncate font-body text-[12px] text-on-surface-variant">
+                <span className="mt-2 max-w-[175px] truncate font-body text-[13px] text-on-surface-variant">
                   {activeSubject}
                 </span>
               </div>
             </div>
 
-            <div className="relative mt-5 inline-flex flex-wrap items-center justify-center gap-2 rounded-full border border-outline-subtle bg-surface-container-low px-3.5 py-1.5 font-mono text-[11px] text-on-surface-muted tabular-nums">
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  isRunning
-                    ? 'bg-recovery-green'
-                    : activeFocus
-                      ? 'bg-recovery-amber'
-                      : 'bg-outline'
-                }`}
-                aria-hidden="true"
-              />
-              <span className="text-on-surface">{activeSubject}</span>
-              <span>·</span>
-              <span>
+            {activeFocus ? (
+              <p className="relative mt-4 font-body text-[12px] text-on-surface-muted">
                 {isRunning
-                  ? 'Verified Active'
-                  : activeFocus
-                    ? 'Paused'
-                    : 'Human-Declared Ground Truth'}
-              </span>
-              <span>·</span>
-              <span>Idle Guard {idleThresholdMin}m</span>
-            </div>
+                  ? `Pauses automatically if you step away for ${idleThresholdMin}m`
+                  : 'Paused — resume whenever you’re back'}
+              </p>
+            ) : null}
 
             {/* Primary Action Strip */}
             <div className="relative mt-6 flex flex-wrap items-center justify-center gap-2.5">
@@ -573,7 +566,7 @@ export function LockInStudioHeader() {
                     className={PRIMARY_PILL_CLASS}
                   >
                     <Camera className="h-4 w-4" aria-hidden="true" />
-                    <span>Snap Note (⌘⇧R)</span>
+                    <span>Snap note (⌘⇧R)</span>
                   </button>
                   <button
                     type="button"
@@ -582,7 +575,7 @@ export function LockInStudioHeader() {
                     className={SECONDARY_PILL_CLASS}
                   >
                     <Square className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>End Session</span>
+                    <span>Finish</span>
                   </button>
                 </>
               ) : (
@@ -601,7 +594,7 @@ export function LockInStudioHeader() {
                     className={SECONDARY_PILL_CLASS}
                   >
                     <Camera className="h-4 w-4" aria-hidden="true" />
-                    <span>Snap Note</span>
+                    <span>Snap note</span>
                   </button>
                   <button
                     type="button"
@@ -610,43 +603,43 @@ export function LockInStudioHeader() {
                     className={SECONDARY_PILL_CLASS}
                   >
                     <Square className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>End Session</span>
+                    <span>Finish</span>
                   </button>
                 </>
               )}
             </div>
           </div>
 
-          {/* Bottom Quiet Telemetry Strip */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-outline-subtle/70 pt-3 font-mono text-[11px] text-on-surface-muted tabular-nums">
+          {/* Quiet Footer */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-outline-subtle/70 pt-3 font-body text-[12px] text-on-surface-muted">
             <span>
               {isMalexDesktopApp()
-                ? 'Top Floating Lock-In Bar synced · Apple Focus hook armed'
-                : 'Open MalexOS on Mac for top floating bar & CGEventSource idle guard'}
+                ? 'Synced with Mac floating bar'
+                : 'Open MalexOS on Mac for the floating timer bar'}
             </span>
-            <span>AirPods Pro 3 · Apple Focus</span>
+            <span className="font-mono text-[11px] tabular-nums">Idle guard · {idleThresholdMin}m</span>
           </div>
         </div>
 
-        {/* Right Inspector Column: Malex Math Bridge + Verified Today */}
+        {/* Right Inspector Column: Malex Math + Today's Sessions */}
         <div className="flex flex-col gap-5 lg:col-span-4">
           <MalexMathBridgeCard recoveryScore={recoveryScore} />
 
           <section
-            aria-label="Session-Only Verified Activity"
+            aria-label="Today's sessions"
             className="flex flex-col gap-3 rounded-2xl border border-outline-subtle bg-surface p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
           >
             <header className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <ShieldCheck className="h-4 w-4 text-recovery-green" aria-hidden="true" />
-                <h2 className={TITLE_CLASS}>Verified Today</h2>
+                <CheckCircle2 className="h-4 w-4 text-recovery-green" aria-hidden="true" />
+                <h2 className={`${TITLE_CLASS} text-balance`}>Today’s Sessions</h2>
               </div>
               <span className="font-mono text-[12px] text-on-surface tabular-nums">
                 {formatMinutes(todayVerifiedMin)} / {formatMinutes(dailyTargetMin)}
               </span>
             </header>
 
-            <div className="h-1 w-full overflow-hidden rounded-full bg-surface-container-high">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-container-high">
               <div
                 className="h-full rounded-full bg-recovery-green/85 transition-[width] duration-200"
                 style={{ width: `${dailyPct}%` }}
@@ -654,9 +647,8 @@ export function LockInStudioHeader() {
             </div>
 
             {todayStudySessions.length === 0 ? (
-              <p className="font-body text-[13px] leading-5 text-on-surface-muted">
-                No completed Lock-In blocks today yet. Background tabs stay ignored until you
-                explicitly lock in.
+              <p className="font-body text-[13px] leading-5 text-on-surface-muted text-pretty">
+                No sessions logged yet today.
               </p>
             ) : (
               <ul className="flex flex-col gap-2">
@@ -680,7 +672,7 @@ export function LockInStudioHeader() {
                                 purity >= 90 ? 'text-recovery-green' : 'text-on-surface-muted'
                               }
                             >
-                              {purity}% pure
+                              {purity}% focus
                             </span>
                           ) : null}
                           <span className="text-on-surface-variant">{formatMinutes(mins)}</span>
@@ -699,7 +691,7 @@ export function LockInStudioHeader() {
                           ))}
                         </div>
                       ) : session.notes ? (
-                        <p className="truncate font-body text-[11px] text-on-surface-muted">
+                        <p className="truncate font-body text-[12px] text-on-surface-muted">
                           {session.notes}
                         </p>
                       ) : null}
@@ -709,12 +701,14 @@ export function LockInStudioHeader() {
               </ul>
             )}
 
-            <div className="flex items-center justify-between border-t border-outline-subtle/70 pt-2.5 font-mono text-[11px] text-on-surface-muted tabular-nums">
-              <span>{todayTrimmedMin}m trimmed idle</span>
-              <span>
+            <div className="flex items-center justify-between border-t border-outline-subtle/70 pt-2.5 font-body text-[12px] text-on-surface-muted">
+              <span className="font-mono text-[11px] tabular-nums">
+                {todayTrimmedMin > 0 ? `${todayTrimmedMin}m away trimmed` : 'Idle time auto-trimmed'}
+              </span>
+              <span className="font-mono text-[11px] tabular-nums">
                 {streak.totalMinutes7d > 0
-                  ? `${formatMinutes(streak.totalMinutes7d)} / 7d`
-                  : '100% human-verified'}
+                  ? `${formatMinutes(streak.totalMinutes7d)} this week`
+                  : 'Ready when you are'}
               </span>
             </div>
           </section>

@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { shiftDayDate } from '@/lib/analytics/insights';
-import { formatDateLong, formatMinutes } from '@/lib/format';
+import { formatDateLong, formatMinutes, getRecoveryColorClass } from '@/lib/format';
 import type { DaySummary } from '@/types/os';
 
 type HeatmapMode = 'recovery' | 'protocol' | 'focus';
@@ -13,7 +13,7 @@ const WINDOW_DAYS = WEEKS * DAYS_PER_WEEK;
 const WEEKDAY_SHORT = ['S', 'M', 'T', 'W', 'T', 'F', 'S'] as const;
 const MODES: Array<{ id: HeatmapMode; label: string }> = [
   { id: 'recovery', label: 'Recovery' },
-  { id: 'protocol', label: 'Protocol' },
+  { id: 'protocol', label: 'Habits' },
   { id: 'focus', label: 'Focus' },
 ];
 
@@ -31,9 +31,9 @@ const MONO_STEPS = [
 
 const FOCUS =
   'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
-const PANEL = 'min-w-0 rounded-2xl border border-outline-subtle bg-surface-container-low';
+const PANEL =
+  'min-w-0 rounded-2xl border border-outline-subtle bg-surface shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]';
 const LABEL = 'font-body text-[12px] leading-4 text-on-surface-muted';
-const METRIC_SM = 'font-mono text-[12px] leading-4 tabular-nums';
 const GRID_ROWS = { gridTemplateRows: 'repeat(7, minmax(0, 1fr))' } as const;
 
 function weekdayIndex(dayDate: string): number {
@@ -45,9 +45,9 @@ function weekdayIndex(dayDate: string): number {
 function formatHeatmapDate(dayDate: string): string {
   const dt = new Date(`${dayDate}T12:00:00Z`);
   if (Number.isNaN(dt.getTime())) return dayDate;
-  return new Intl.DateTimeFormat('en-GB', {
-    day: 'numeric',
+  return new Intl.DateTimeFormat('en-US', {
     month: 'short',
+    day: 'numeric',
     timeZone: 'UTC',
   }).format(dt);
 }
@@ -58,7 +58,7 @@ function recoveryScore(day: DaySummary | undefined): number | null {
   return Number.isFinite(raw) ? raw : null;
 }
 
-function protocolCopy(day: DaySummary | undefined): string {
+function habitsCopy(day: DaySummary | undefined): string {
   if (!day || day.habitLoggedCount <= 0) return '—';
   return `${day.habitCompletedCount}/${day.habitLoggedCount}`;
 }
@@ -111,15 +111,11 @@ function cellFill(
 }
 
 function dayAriaLabel(dayDate: string, day: DaySummary | undefined): string {
-  return `${formatDateLong(dayDate)}, Recovery ${recoveryCopy(recoveryScore(day))}, Protocol ${protocolCopy(day)}, Focus ${focusCopy(day)}`;
-}
-
-function summaryLine(dayDate: string, day: DaySummary | undefined): string {
-  return `${formatHeatmapDate(dayDate)} · Recovery ${recoveryCopy(recoveryScore(day))} · Protocol ${protocolCopy(day)} · Focus ${focusCopy(day)}`;
+  return `${formatDateLong(dayDate)}, Recovery ${recoveryCopy(recoveryScore(day))}, Habits ${habitsCopy(day)}, Focus ${focusCopy(day)}`;
 }
 
 function modePillClass(active: boolean): string {
-  return `inline-flex min-h-11 items-center rounded-full px-3.5 font-body text-[13px] transition-colors duration-100 ${FOCUS} ${
+  return `inline-flex min-h-9 items-center rounded-full px-3.5 font-body text-[13px] font-medium transition-colors duration-100 ${FOCUS} ${
     active ? 'bg-surface-container-high text-on-surface' : 'text-on-surface-muted hover:text-on-surface'
   }`;
 }
@@ -167,22 +163,22 @@ export function ConsistencyHeatmap({
 
   const summaryDate = previewDate ?? selectedDate ?? todayDate;
   const summaryDay = byDate.get(summaryDate);
+  const summaryRecovery = recoveryScore(summaryDay);
   const modeLabel = MODES.find((item) => item.id === mode)?.label ?? 'Recovery';
-  const showTooltip = previewDate != null;
 
   return (
     <section aria-labelledby="consistency-heatmap" className={`${PANEL} flex flex-col gap-4 p-5 sm:p-6`}>
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
-          <h2 id="consistency-heatmap" className="font-headline text-[20px] leading-[26px] text-on-surface">
+          <h2 id="consistency-heatmap" className="font-headline text-[20px] leading-[26px] text-on-surface text-balance">
             Consistency
           </h2>
-          <p className={LABEL}>Last 91 days · Recovery, protocol, and focus</p>
+          <p className={LABEL}>Last 91 days · Recovery, habits, and focus</p>
         </div>
         <div
           role="group"
-          aria-label="Heatmap mode"
-          className="inline-flex rounded-full border border-outline-subtle bg-surface p-0.5"
+          aria-label="Heatmap metric"
+          className="inline-flex items-center gap-0.5 rounded-full border border-outline-subtle bg-surface p-1"
         >
           {MODES.map((item) => (
             <button
@@ -198,10 +194,10 @@ export function ConsistencyHeatmap({
         </div>
       </header>
 
-      <div className="relative -mx-1 overflow-x-auto px-1 pb-1">
+      <div className="-mx-1 overflow-x-auto px-1 pb-1">
         <div className="flex min-w-max gap-2">
           <div
-            className="grid shrink-0 gap-1 font-mono text-[10px] leading-none text-on-surface-muted tabular-nums"
+            className="grid shrink-0 gap-1.5 font-mono text-[10px] leading-none text-on-surface-muted tabular-nums"
             style={GRID_ROWS}
             aria-hidden="true"
           >
@@ -214,7 +210,7 @@ export function ConsistencyHeatmap({
           <div
             role="group"
             aria-label={`${modeLabel} consistency over the last 91 days`}
-            className="grid grid-flow-col gap-1"
+            className="grid grid-flow-col gap-1.5"
             style={{
               ...GRID_ROWS,
               gridTemplateColumns: `repeat(${WEEKS}, minmax(0, 1fr))`,
@@ -240,7 +236,7 @@ export function ConsistencyHeatmap({
                     setPreviewDate((current) => (current === date ? null : current))
                   }
                   className={`min-h-11 min-w-11 rounded-[3px] transition-opacity duration-100 sm:h-3.5 sm:w-3.5 sm:min-h-0 sm:min-w-0 ${FOCUS} ${
-                    selected ? 'ring-1 ring-on-surface ring-offset-1 ring-offset-surface-container-low' : ''
+                    selected ? 'ring-1 ring-on-surface ring-offset-1 ring-offset-surface' : ''
                   } ${isToday && !selected ? 'ring-1 ring-outline' : ''} ${fill.className}`}
                   style={fill.hex ? { backgroundColor: fill.hex } : undefined}
                 />
@@ -248,23 +244,47 @@ export function ConsistencyHeatmap({
             })}
           </div>
         </div>
-        {showTooltip ? (
-          <div
-            role="status"
-            className="pointer-events-none absolute bottom-0 left-8 z-20 min-w-[12rem] rounded-xl border border-outline bg-surface-container px-3 py-2 shadow-none"
-          >
-            <p className="font-mono text-[12px] tabular-nums text-on-surface">{formatDateLong(summaryDate)}</p>
-            <p className="font-mono text-[12px] tabular-nums text-on-surface-variant">
-              Recovery {recoveryCopy(recoveryScore(summaryDay))} · Protocol {protocolCopy(summaryDay)} · Focus{' '}
-              {focusCopy(summaryDay)}
-            </p>
-          </div>
-        ) : null}
       </div>
 
-      <p aria-live="polite" className={`${METRIC_SM} text-on-surface-variant`}>
-        {summaryLine(summaryDate, summaryDay)}
-      </p>
+      {/* Non-overlapping inline readout & color legend */}
+      <footer className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-subtle/70 bg-surface-container-low/75 px-3.5 py-2.5">
+        <p
+          aria-live="polite"
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums text-on-surface-variant"
+        >
+          <span className="font-medium text-on-surface">{formatHeatmapDate(summaryDate)}</span>
+          <span className={summaryRecovery != null ? getRecoveryColorClass(summaryRecovery) : 'text-on-surface-muted'}>
+            Recovery {recoveryCopy(summaryRecovery)}
+          </span>
+          <span>Habits {habitsCopy(summaryDay)}</span>
+          <span>Focus {focusCopy(summaryDay)}</span>
+        </p>
+
+        {mode === 'recovery' ? (
+          <div className="flex items-center gap-2.5 font-body text-[11px] text-on-surface-muted" aria-hidden="true">
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2.5 w-2.5 rounded-[2px] bg-recovery-red" />
+              Red
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2.5 w-2.5 rounded-[2px] bg-recovery-amber" />
+              Amber
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2.5 w-2.5 rounded-[2px] bg-recovery-green" />
+              Green
+            </span>
+          </div>
+        ) : (
+          <div className="flex items-center gap-1.5 font-body text-[11px] text-on-surface-muted" aria-hidden="true">
+            <span>Less</span>
+            {MONO_STEPS.map((cls) => (
+              <span key={cls} className={`h-2.5 w-2.5 rounded-[2px] ${cls}`} />
+            ))}
+            <span>More</span>
+          </div>
+        )}
+      </footer>
     </section>
   );
 }

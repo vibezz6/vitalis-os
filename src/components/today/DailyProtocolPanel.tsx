@@ -563,7 +563,7 @@ export function DailyProtocolPanel() {
     <section className={CARD_CLASS}>
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-baseline gap-2">
-          <h2 className={HEADLINE_MD_CLASS}>Daily protocol</h2>
+          <h2 className={`${HEADLINE_MD_CLASS} text-balance`}>Daily habits</h2>
           <span className={MONO_CLASS}>
             {doneTodayCount}/{activeHabits.length}
           </span>

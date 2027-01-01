@@ -15,7 +15,7 @@ import type {
   WhoopDailyMetric,
 } from '@/types/os';
 
-const PANEL = 'min-w-0 rounded-2xl border border-outline-subtle bg-surface-container-low';
+const PANEL = 'min-w-0 rounded-2xl border border-outline-subtle bg-surface shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]';
 const FOCUS =
   'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
 const LABEL = 'font-body text-[12px] leading-4 text-on-surface-muted';

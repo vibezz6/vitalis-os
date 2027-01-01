@@ -1,6 +1,6 @@
 'use client';
 
-import type { KeyboardEvent, ReactNode } from 'react';
+import { useId, type KeyboardEvent, type ReactNode } from 'react';
 import { isSubstantiveWhoopDay, shiftDayDate } from '@/lib/analytics/insights';
 import { formatDateShort, formatMinutes, getRecoveryColorClass } from '@/lib/format';
 import type { BaselineMetric, OSRange, WhoopDailyMetric } from '@/types/os';
@@ -16,17 +16,18 @@ export const PLOT_W = PLOT_R - PLOT_L;
 export const PLOT_T = 18;
 export const PLOT_B = 164;
 
-export const PANEL = 'min-w-0 rounded-2xl border border-outline-subtle bg-surface-container-low';
+export const PANEL =
+  'min-w-0 rounded-2xl border border-outline-subtle bg-surface shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]';
 export const CARD = `${PANEL} flex h-full flex-col justify-between gap-4 p-5 sm:p-6`;
-export const CARD_TITLE = 'font-headline text-[20px] leading-[26px] text-on-surface';
+export const CARD_TITLE = 'font-headline text-[20px] leading-[26px] text-on-surface text-balance';
 export const METRIC_LG = 'font-mono text-[20px] leading-[26px] tabular-nums';
 export const METRIC_SM = 'font-mono text-[12px] leading-4 tabular-nums';
 export const LABEL = 'font-body text-[12px] leading-4 text-on-surface-muted';
 export const FOOTER =
   'flex flex-wrap items-center justify-between gap-x-4 gap-y-1 font-mono text-[12px] leading-4 text-on-surface-variant tabular-nums';
-export const INNER = 'rounded-lg border border-outline-subtle bg-surface-container';
+export const INNER = 'rounded-xl border border-outline-subtle bg-surface-container-low';
 export const CHIP =
-  'inline-flex items-center gap-1.5 rounded-lg border border-outline-subtle bg-surface px-2 py-1 font-mono text-[11px] leading-4 tabular-nums';
+  'inline-flex items-center gap-1.5 rounded-full border border-outline-subtle bg-surface-container-low px-2.5 py-1 font-mono text-[11px] leading-4 tabular-nums';
 export const BADGE =
   'inline-flex items-center rounded-full border border-outline px-2 py-0.5 font-body text-[11px] leading-4 text-on-surface-variant';
 export const TEXT_LINK =
@@ -36,7 +37,7 @@ export const TD = 'px-3 py-2.5 font-mono text-[12px] tabular-nums';
 export const FOCUS =
   'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
 export const VIEW_TOGGLE_WRAP =
-  'inline-flex rounded-full border border-outline-subtle bg-surface-container-low p-0.5';
+  'inline-flex items-center gap-0.5 rounded-full border border-outline-subtle bg-surface p-1';
 export const SLEEP_STAGES = {
   deep: { label: 'Deep', text: 'text-sleep-indigo', bg: 'bg-sleep-indigo' },
   rem: { label: 'REM', text: 'text-sleep-indigo/70', bg: 'bg-sleep-indigo/70' },
@@ -214,6 +215,56 @@ export function isIsolated(values: Array<number | null>, i: number): boolean {
   return values[i] != null && values[i - 1] == null && values[i + 1] == null;
 }
 
+export function SeriesArea({
+  values,
+  toY,
+  className = 'text-on-surface',
+  topOpacity = 0.09,
+}: {
+  values: Array<number | null>;
+  toY: (v: number) => number;
+  className?: string;
+  topOpacity?: number;
+}) {
+  const gradId = useId();
+  const segments: Array<Array<{ x: number; y: number }>> = [];
+  let current: Array<{ x: number; y: number }> = [];
+
+  values.forEach((v, i) => {
+    if (v == null) {
+      if (current.length > 1) segments.push(current);
+      current = [];
+      return;
+    }
+    current.push({ x: xAt(i, values.length), y: toY(v) });
+  });
+  if (current.length > 1) segments.push(current);
+
+  if (segments.length === 0) return null;
+
+  return (
+    <g className={className} aria-hidden="true">
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="currentColor" stopOpacity={topOpacity} />
+          <stop offset="100%" stopColor="currentColor" stopOpacity={0} />
+        </linearGradient>
+      </defs>
+      {segments.map((segment) => {
+        const first = segment[0]!;
+        const last = segment[segment.length - 1]!;
+        const d = [
+          `M ${first.x.toFixed(1)} ${PLOT_B}`,
+          ...segment.map((p) => `L ${p.x.toFixed(1)} ${p.y.toFixed(1)}`),
+          `L ${last.x.toFixed(1)} ${PLOT_B}`,
+          'Z',
+        ].join(' ');
+        return <path key={`${first.x}-${last.x}`} d={d} fill={`url(#${gradId})`} />;
+      })}
+    </g>
+  );
+}
+
 export function SeriesLine({
   values,
   toY,
@@ -304,7 +355,7 @@ export function AnchorDot({
   return (
     <g className={className}>
       {selected ? (
-        <circle cx={x} cy={y} r={r + 3} fill="none" stroke="currentColor" strokeWidth={1} opacity={0.5} />
+        <circle cx={x} cy={y} r={r + 3.5} fill="none" stroke="currentColor" strokeWidth={1.25} opacity={0.55} />
       ) : null}
       <circle cx={x} cy={y} r={r} fill="currentColor" />
       {label ? (
@@ -344,9 +395,12 @@ export function parseDayDateParam(value: string | null): string | null {
 export function SelectedDayReadout({ day }: { day: CalendarDay | undefined }) {
   if (!day) {
     return (
-      <p aria-live="polite" className="font-mono text-[12px] tabular-nums text-on-surface-variant">
-        No day selected
-      </p>
+      <div
+        aria-live="polite"
+        className="rounded-xl border border-outline-subtle/70 bg-surface-container-low/75 px-3 py-2 font-mono text-[11px] tabular-nums text-on-surface-muted"
+      >
+        Hover or tap a day to inspect
+      </div>
     );
   }
   const metric = day.metric;
@@ -355,19 +409,19 @@ export function SelectedDayReadout({ day }: { day: CalendarDay | undefined }) {
   const sleep = metric ? num(metric.sleep_duration_min) : null;
   const strain = metric ? num(metric.strain) : null;
   return (
-    <p
+    <div
       aria-live="polite"
-      className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[12px] tabular-nums text-on-surface-variant"
+      className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-outline-subtle/70 bg-surface-container-low/75 px-3 py-2 font-mono text-[11px] tabular-nums text-on-surface-variant"
     >
-      <span className="text-on-surface">{formatDateShort(day.date)}</span>
+      <span className="font-medium text-on-surface">{formatDateShort(day.date)}</span>
       {recovery != null ? (
         <span className={getRecoveryColorClass(recovery)}>Recovery {fmt(recovery, 0, '%')}</span>
       ) : null}
       {hrv != null ? <span>HRV {fmt(hrv, 0, ' ms')}</span> : null}
       {sleep != null ? <span className="text-sleep-indigo">Sleep {formatMinutes(sleep)}</span> : null}
       {strain != null ? <span>Strain {fmt(strain, 1)}</span> : null}
-      {!metric ? <span>No WHOOP score</span> : null}
-    </p>
+      {!metric ? <span className="text-on-surface-muted">No WHOOP data</span> : null}
+    </div>
   );
 }
 
@@ -434,59 +488,60 @@ export function CalendarChart({
   };
 
   return (
-    <>
-    <svg
-      viewBox="0 0 560 190"
-      className={`block h-auto w-full cursor-crosshair touch-pan-y select-none ${FOCUS}`}
-      tabIndex={0}
-      role="group"
-      aria-label={label}
-      onKeyDown={onKeyDown}
-      onPointerMove={(event) => {
-        if (event.pointerType === 'mouse') selectAt(event);
-      }}
-      onClick={selectAt}
-    >
-      {selection.index >= 0 ? (
-        <>
-          <rect
-            x={cursorX - slot / 2}
-            y={PLOT_T - 8}
-            width={slot}
-            height={PLOT_B - PLOT_T + 8}
-            rx={2}
-            fill="currentColor"
-            className="text-on-surface/5"
-          />
-          <line
-            x1={cursorX}
-            x2={cursorX}
-            y1={PLOT_T - 8}
-            y2={PLOT_B}
-            stroke="currentColor"
-            strokeWidth={1}
-            className="text-outline-subtle"
-          />
-        </>
-      ) : null}
-      {children}
-      <g className="font-mono text-on-surface-muted tabular-nums">
-        {ticks.map((i, pos) => (
-          <text
-            key={days[i].date}
-            x={pos === 0 ? PLOT_L : pos === 2 ? PLOT_R : xAt(i, count)}
-            y={184}
-            textAnchor={pos === 0 ? 'start' : pos === 2 ? 'end' : 'middle'}
-            fontSize={11}
-            fill="currentColor"
-          >
-            {formatDateShort(days[i].date)}
-          </text>
-        ))}
-      </g>
-    </svg>
+    <div className="flex flex-col gap-2.5">
+      <svg
+        viewBox="0 0 560 190"
+        className={`block h-auto w-full cursor-crosshair touch-pan-y select-none rounded-lg ${FOCUS}`}
+        tabIndex={0}
+        role="group"
+        aria-label={label}
+        onKeyDown={onKeyDown}
+        onPointerMove={(event) => {
+          if (event.pointerType === 'mouse') selectAt(event);
+        }}
+        onClick={selectAt}
+      >
+        {selection.index >= 0 ? (
+          <>
+            <rect
+              x={cursorX - slot / 2}
+              y={PLOT_T - 8}
+              width={slot}
+              height={PLOT_B - PLOT_T + 8}
+              rx={3}
+              fill="currentColor"
+              className="text-on-surface/[0.06]"
+            />
+            <line
+              x1={cursorX}
+              x2={cursorX}
+              y1={PLOT_T - 8}
+              y2={PLOT_B}
+              stroke="currentColor"
+              strokeWidth={1}
+              strokeDasharray="2 2"
+              className="text-outline"
+            />
+          </>
+        ) : null}
+        {children}
+        <g className="font-mono text-on-surface-muted tabular-nums">
+          {ticks.map((i, pos) => (
+            <text
+              key={days[i].date}
+              x={pos === 0 ? PLOT_L : pos === 2 ? PLOT_R : xAt(i, count)}
+              y={184}
+              textAnchor={pos === 0 ? 'start' : pos === 2 ? 'end' : 'middle'}
+              fontSize={11}
+              fill="currentColor"
+            >
+              {formatDateShort(days[i].date)}
+            </text>
+          ))}
+        </g>
+      </svg>
       <SelectedDayReadout day={selectedDay} />
-    </>
+    </div>
   );
 }
 
@@ -512,14 +567,9 @@ export function Swatch({ className }: { className: string }) {
 }
 
 export function ChartNote({ children }: { children: ReactNode }) {
-  return <p className="font-body text-[12px] leading-4 text-on-surface-muted">{children}</p>;
+  return <p className="font-body text-[12px] leading-5 text-on-surface-muted text-pretty">{children}</p>;
 }
 
 export function windowLabel(days: CalendarDay[]): string {
   return `${formatDateShort(days[0].date)} to ${formatDateShort(days[days.length - 1].date)}`;
 }
-
-/* ------------------------------------------------------------------ */
-/* Page                                                                */
-/* ------------------------------------------------------------------ */
-

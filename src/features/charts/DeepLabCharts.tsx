@@ -163,7 +163,7 @@ export function DeepLabSection({
         href="/charts?view=lab"
         className={`inline-flex min-h-11 items-center self-start font-body text-[13px] text-on-surface-variant hover:text-on-surface ${FOCUS}`}
       >
-        Open N-of-1 Lab →
+        Open Experiments →
       </Link>
     </>
   );
@@ -1050,7 +1050,7 @@ function WeeklySnapshotCard({ data, insights }: { data: OSPayload; insights: Per
           }
         />
         <SnapshotMetric
-          label="Protocol (7d)"
+          label="Habits (7d)"
           value={
             habitAdherence7d.eligible > 0 && habitAdherence7d.rate != null
               ? `${Math.round(habitAdherence7d.rate * 100)}%`
@@ -1733,13 +1733,13 @@ function ExecutionConsistencyPanel({ execution }: { execution: ExecutionConsiste
     <section aria-labelledby="intel-execution" className={INTEL_PANEL}>
       <PanelHeader
         id="intel-execution"
-        title="Protocol & Execution Consistency"
+        title="Habits & Focus Consistency"
         summary={execution.summary}
         state={execution.state}
       />
       <dl className="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-4">
         <div className="flex min-w-0 flex-col gap-1">
-          <dt className={LABEL}>Protocol 7d</dt>
+          <dt className={LABEL}>Habits 7d</dt>
           <dd className={`${METRIC_LG} text-on-surface`}>{adherenceCopy(execution.habitAdherence7d)}</dd>
           <p className={`${METRIC_SM} text-on-surface-variant`}>
             {execution.habitAdherence7d.eligible > 0 && execution.habitAdherence7d.rate != null
@@ -1748,7 +1748,7 @@ function ExecutionConsistencyPanel({ execution }: { execution: ExecutionConsiste
           </p>
         </div>
         <div className="flex min-w-0 flex-col gap-1">
-          <dt className={LABEL}>Protocol 30d</dt>
+          <dt className={LABEL}>Habits 30d</dt>
           <dd className={`${METRIC_LG} text-on-surface`}>{adherenceCopy(execution.habitAdherence30d)}</dd>
           <p className={`${METRIC_SM} text-on-surface-variant`}>
             {execution.habitAdherence30d.eligible > 0 && execution.habitAdherence30d.rate != null
@@ -1824,7 +1824,7 @@ function RecoveryZoneExecutionPanel({ execution }: { execution: RecoveryZoneExec
           </caption>
           <thead className="bg-surface">
             <tr className="border-b border-outline-subtle">
-              {['Zone', 'Days', 'Avg Focus', 'Avg Tasks', 'Protocol %'].map((col) => (
+              {['Zone', 'Days', 'Avg Focus', 'Avg Tasks', 'Habits %'].map((col) => (
                 <th key={col} scope="col" className={`${TH} whitespace-nowrap`}>
                   {col}
                 </th>

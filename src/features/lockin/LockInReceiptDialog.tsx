@@ -11,14 +11,21 @@ import {
 } from '@/components/ui/tokens';
 import { formatElapsedClock } from '@/lib/focus/clock';
 import { formatMinutes } from '@/lib/format';
-import type { ActiveFocusSession, Task } from '@/types/os';
+import type { ActiveFocusSession, FocusKind, Task } from '@/types/os';
 
 const RATING_LABELS: Record<number, string> = {
   1: 'Scattered',
-  2: 'Drifting',
+  2: 'Distracted',
   3: 'Steady',
-  4: 'Locked in',
-  5: 'Flow state',
+  4: 'Focused',
+  5: 'Deep flow',
+};
+
+const KIND_LABELS: Record<FocusKind, string> = {
+  study: 'Study',
+  deep_work: 'Deep work',
+  reading: 'Reading',
+  building: 'Coding',
 };
 
 interface LockInReceiptDialogProps {
@@ -135,13 +142,13 @@ export function LockInReceiptDialog({
         <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-5 p-6">
           <header className="flex items-start justify-between gap-3">
             <div>
-              <div className="inline-flex items-center gap-1.5 font-mono text-[11px] text-recovery-green">
+              <div className="inline-flex items-center gap-1.5 font-body text-[12px] font-medium text-recovery-green">
                 <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>SESSION RECEIPT</span>
+                <span>Session complete</span>
               </div>
               <h1
                 id={titleId}
-                className="mt-1 font-headline text-[20px] leading-6 text-on-surface"
+                className="mt-1 font-headline text-[20px] leading-6 text-on-surface text-balance"
               >
                 {session.subject}
               </h1>
@@ -149,39 +156,39 @@ export function LockInReceiptDialog({
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close session receipt"
-              className={`inline-flex h-8 w-8 items-center justify-center rounded-full border border-outline-subtle text-on-surface-muted hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
+              aria-label="Close session summary"
+              className={`inline-flex min-h-9 min-w-9 items-center justify-center rounded-full border border-outline-subtle text-on-surface-muted hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </header>
 
-          {/* Verified Duration Strip */}
+          {/* Time Focused Strip */}
           <div className={`${INSET_CLASS} flex items-center justify-between gap-3 px-4 py-3`}>
             <div>
-              <p className="font-mono text-[11px] text-on-surface-muted">Verified Duration</p>
+              <p className="font-body text-[12px] text-on-surface-muted">Time focused</p>
               <p className="mt-0.5 font-mono text-[24px] leading-7 text-on-surface tabular-nums">
                 {formatElapsedClock(elapsedMs)}
               </p>
             </div>
             <div className="text-right">
-              <p className="font-mono text-[11px] text-on-surface-muted">Will log</p>
-              <p className="mt-0.5 font-mono text-[14px] text-on-surface-variant tabular-nums">
-                {formatMinutes(durationMin)} · {session.kind.replace('_', ' ')}
+              <p className="font-body text-[12px] text-on-surface-muted">Logging</p>
+              <p className="mt-0.5 font-mono text-[13px] text-on-surface-variant tabular-nums">
+                {formatMinutes(durationMin)} · {KIND_LABELS[session.kind] ?? session.kind}
               </p>
             </div>
           </div>
 
           {isUnderMinimum ? (
-            <p className="rounded-xl border border-recovery-amber/35 bg-recovery-amber/10 px-3.5 py-2.5 font-body text-[12px] leading-5 text-recovery-amber">
-              This block is under 30 seconds. You can still log it as 1m or discard it cleanly.
+            <p className="rounded-xl border border-recovery-amber/35 bg-recovery-amber/10 px-3.5 py-2.5 font-body text-[12px] leading-5 text-recovery-amber text-pretty">
+              Under 30 seconds — log as 1m or discard.
             </p>
           ) : null}
 
           {/* Focus Quality Selector */}
           <fieldset className="flex flex-col gap-2">
             <legend className="flex w-full items-center justify-between font-body text-[12px] text-on-surface-muted">
-              <span>Focus quality</span>
+              <span>How did it feel?</span>
               <span className="font-mono text-[11px] text-on-surface-variant">
                 {rating}/5 · {RATING_LABELS[rating]}
               </span>
@@ -208,10 +215,10 @@ export function LockInReceiptDialog({
             </div>
           </fieldset>
 
-          {/* Optional Takeaway Note */}
+          {/* Optional Note */}
           <div className="flex flex-col gap-1.5">
             <label htmlFor={noteId} className="font-body text-[12px] text-on-surface-muted">
-              What did you finish or learn? <span className="text-on-surface-muted/70">(optional)</span>
+              Quick note <span className="text-on-surface-muted/70">(optional)</span>
             </label>
             <input
               id={noteId}
@@ -219,12 +226,12 @@ export function LockInReceiptDialog({
               maxLength={300}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="e.g. Finished 18 chain-rule problems, 0 errors…"
+              placeholder="What did you finish or figure out?"
               className={INPUT_CLASS}
             />
           </div>
 
-          {/* Linked MIT Quick Checkoff */}
+          {/* Linked Top-3 Task Quick Checkoff */}
           {openLinkedTask ? (
             <label className={`${INSET_CLASS} flex cursor-pointer items-center gap-3 px-3.5 py-2.5`}>
               <input
@@ -234,7 +241,7 @@ export function LockInReceiptDialog({
                 className="h-4 w-4 rounded border-outline accent-on-surface"
               />
               <span className="min-w-0 flex-1 truncate font-body text-[13px] text-on-surface">
-                Mark MIT done: <span className="text-on-surface-variant">{openLinkedTask.title}</span>
+                Mark done: <span className="text-on-surface-variant">{openLinkedTask.title}</span>
               </span>
             </label>
           ) : null}
@@ -266,7 +273,7 @@ export function LockInReceiptDialog({
                 className={PRIMARY_PILL_CLASS}
               >
                 <Check className="h-4 w-4" aria-hidden="true" />
-                <span>{submitting ? 'Saving…' : isUnderMinimum ? 'Log 1m' : 'Save Session'}</span>
+                <span>{submitting ? 'Saving…' : isUnderMinimum ? 'Log 1m' : 'Save session'}</span>
               </button>
             </div>
           </footer>

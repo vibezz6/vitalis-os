@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo } from 'react';
+import { ChevronDown } from 'lucide-react';
 import {
   computeBedtimeGuidance,
   computeSleepNeedDecomposition,
@@ -31,6 +32,7 @@ import {
   CalendarChart,
   ChartNote,
   FOCUS,
+  INNER,
   LABEL,
   Legend,
   LegendItem,
@@ -38,7 +40,10 @@ import {
   METRIC_SM,
   PANEL,
   PLOT_B,
+  PLOT_L,
+  PLOT_R,
   SLEEP_STAGES,
+  SeriesArea,
   SeriesLine,
   Swatch,
   average,
@@ -68,15 +73,15 @@ export function VitalsStrip({ data }: { data: OSPayload }) {
     { label: 'Recovery', value: recovery, text: (v) => fmt(v, 0, '%'), tone: getRecoveryColorClass(recovery) },
     { label: 'HRV', value: num(primary.hrv_rmssd_milli), text: (v) => fmt(v, 0, ' ms'), tone: 'text-on-surface' },
     {
-      label: 'Resting HR',
+      label: 'RHR',
       value: num(primary.resting_heart_rate),
       text: (v) => fmt(v, 0, ' bpm'),
       tone: 'text-on-surface-variant',
     },
     { label: 'SpO₂', value: num(primary.spo2_percentage), text: (v) => fmt(v, 1, '%'), tone: 'text-on-surface' },
-    { label: 'Skin Temp', value: num(primary.skin_temp_celsius), text: (v) => fmt(v, 1, '°C'), tone: 'text-on-surface' },
+    { label: 'Skin temp', value: num(primary.skin_temp_celsius), text: (v) => fmt(v, 1, '°C'), tone: 'text-on-surface' },
     {
-      label: 'Resp. Rate',
+      label: 'Breathing',
       value: num(primary.respiratory_rate),
       text: (v) => fmt(v, 1, ' rpm'),
       tone: 'text-on-surface',
@@ -89,57 +94,57 @@ export function VitalsStrip({ data }: { data: OSPayload }) {
 
   return (
     <section
-      aria-label="Latest physiological snapshot"
-      className={`${PANEL} flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-5 py-5`}
+      aria-label="Latest vitals"
+      className={`${PANEL} flex flex-col gap-3 p-4 sm:p-5`}
     >
-      <dl className="flex flex-1 flex-wrap items-start gap-x-8 gap-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-body text-[12px] font-medium text-on-surface-muted">Latest WHOOP snapshot</span>
+        <div className="flex items-center gap-2">
+          {primary.user_calibrating === true ? <span className={BADGE}>Calibrating</span> : null}
+          {primary.day_date !== data.todayDate ? (
+            <span className="rounded-full border border-outline-subtle bg-surface-container-low px-2.5 py-0.5 font-mono text-[11px] text-on-surface-muted">
+              {formatDateRelative(primary.day_date, data.todayDate)}
+            </span>
+          ) : null}
+        </div>
+      </div>
+
+      <dl className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
         {metrics.map((m) => (
-          <div key={m.label} className="flex flex-col gap-1">
+          <div key={m.label} className={`${INNER} flex flex-col gap-1 px-3.5 py-3`}>
             <dt className={LABEL}>{m.label}</dt>
-            <dd className="flex items-center gap-2">
-              <span
-                className={`${
-                  m.label === 'Recovery'
-                    ? 'font-mono text-[28px] leading-8 tabular-nums'
-                    : METRIC_LG
-                } ${m.tone}`}
-              >
-                {m.text(m.value)}
-              </span>
-              {m.label === 'Recovery' && primary.user_calibrating === true ? (
-                <span className={BADGE}>Calibrating</span>
-              ) : null}
+            <dd
+              className={`${
+                m.label === 'Recovery'
+                  ? 'font-mono text-[22px] leading-7 font-medium tabular-nums'
+                  : 'font-mono text-[18px] leading-6 tabular-nums'
+              } ${m.tone}`}
+            >
+              {m.text(m.value)}
             </dd>
           </div>
         ))}
       </dl>
-      {primary.day_date !== data.todayDate ? (
-        <span className={`${METRIC_SM} text-on-surface-muted`}>
-          Cycle · {formatDateRelative(primary.day_date, data.todayDate)}
-        </span>
-      ) : null}
     </section>
   );
 }
 
 /* ------------------------------------------------------------------ */
-/* Calibration progress                                                */
+/* Recovery & Strain                                                   */
 /* ------------------------------------------------------------------ */
 
 function StrainLoadChip({ strainLoad }: { strainLoad: StrainLoadSummary }) {
   if (strainLoad.state === 'locked') {
     return (
       <span className={`${CHIP} text-on-surface-muted`} title={strainLoad.label}>
-        <span className="font-body">Strain Load</span>
-        Calibrating ({strainLoad.days28d}/14d)
+        Strain baseline · {strainLoad.days28d}/14 days
       </span>
     );
   }
   const recent = strainLoad.avg7d != null ? fmt(strainLoad.avg7d, 1) : `${strainLoad.days7d}/3d`;
   return (
     <span className={`${CHIP} text-on-surface-variant`} title={strainLoad.label}>
-      <span className="font-body text-on-surface-muted">Strain Load</span>
-      7d {recent} · 28d {fmt(strainLoad.avg28d, 1)}
+      7d strain {recent} · 28d {fmt(strainLoad.avg28d, 1)}
     </span>
   );
 }
@@ -158,7 +163,7 @@ export function RecoveryCard({ days, selection, strainLoad }: ChartProps & { str
 
   return (
     <section aria-labelledby="matrix-recovery" className={CARD}>
-      <header className="flex flex-col gap-2">
+      <header className="flex flex-col gap-2.5">
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
           <h2 id="matrix-recovery" className={CARD_TITLE}>
             Recovery &amp; Strain
@@ -181,13 +186,34 @@ export function RecoveryCard({ days, selection, strainLoad }: ChartProps & { str
         <CalendarChart
           days={days}
           selection={selection}
-          label={`Recovery and Strain from ${windowLabel(days)}. ${scored.length} scored ${plural(scored.length, 'day', 'days')}${
+          label={`Recovery and Strain from ${windowLabel(days)}. ${scored.length} synced ${plural(scored.length, 'day', 'days')}${
             avgRecovery != null ? `, average recovery ${fmt(avgRecovery, 0, '%')}` : ''
           }.`}
         >
           {[100, 50, 0].map((tick) => (
             <AxisTick key={tick} y={recoveryY(tick)} label={`${tick}%`} />
           ))}
+          {/* Subtle WHOOP zone reference thresholds (67% green / 34% amber) */}
+          <line
+            x1={PLOT_L}
+            x2={PLOT_R}
+            y1={recoveryY(67)}
+            y2={recoveryY(67)}
+            stroke="currentColor"
+            strokeWidth={0.75}
+            strokeDasharray="3 4"
+            className="text-recovery-green/25"
+          />
+          <line
+            x1={PLOT_L}
+            x2={PLOT_R}
+            y1={recoveryY(34)}
+            y2={recoveryY(34)}
+            stroke="currentColor"
+            strokeWidth={0.75}
+            strokeDasharray="3 4"
+            className="text-recovery-amber/25"
+          />
           <g className="text-surface-container-high">
             {strains.map((s, i) => {
               if (s == null) return null;
@@ -199,13 +225,15 @@ export function RecoveryCard({ days, selection, strainLoad }: ChartProps & { str
                   y={y}
                   width={width}
                   height={Math.max(0, PLOT_B - y)}
-                  rx={Math.min(2, width / 2)}
+                  rx={Math.min(2.5, width / 2)}
                   fill="currentColor"
+                  opacity={i === selection.index ? 0.95 : 0.65}
                 />
               );
             })}
           </g>
-          <SeriesLine values={recoveries} toY={recoveryY} className="text-on-surface-muted/60" width={1.5} />
+          <SeriesArea values={recoveries} toY={recoveryY} className="text-on-surface" topOpacity={0.08} />
+          <SeriesLine values={recoveries} toY={recoveryY} className="text-on-surface-muted/70" width={1.75} />
           {recoveries.map((v, i) => {
             if (v == null) return null;
             const selected = i === selection.index;
@@ -224,7 +252,9 @@ export function RecoveryCard({ days, selection, strainLoad }: ChartProps & { str
             );
           })}
         </CalendarChart>
-        {scored.length === 0 ? <ChartNote>Recovery readings appear here once a WHOOP cycle is scored.</ChartNote> : null}
+        {scored.length === 0 ? (
+          <ChartNote>Recovery and strain will appear here after your next WHOOP sync.</ChartNote>
+        ) : null}
       </div>
 
       <footer>
@@ -238,7 +268,7 @@ export function RecoveryCard({ days, selection, strainLoad }: ChartProps & { str
               </span>
             }
           >
-            Recovery
+            Recovery (67% / 34% zones)
           </LegendItem>
           <LegendItem swatch={<Swatch className="bg-surface-container-high ring-1 ring-outline-subtle" />}>
             Strain (0–21)
@@ -250,7 +280,7 @@ export function RecoveryCard({ days, selection, strainLoad }: ChartProps & { str
 }
 
 /* ------------------------------------------------------------------ */
-/* Card 2 — HRV & Resting HR                                           */
+/* Sleep                                                               */
 /* ------------------------------------------------------------------ */
 
 function sleepStages(m: WhoopDailyMetric) {
@@ -274,8 +304,8 @@ function signedNeedMinutes(value: number): string {
 
 function sleepNeedLatestCopy(parts: SleepNeedParts): string {
   const nap = Math.round(parts.napMin) !== 0 ? ` + Nap ${signedNeedMinutes(parts.napMin)}` : '';
-  const met = parts.metNeedPct != null ? ` · Met ${Math.round(parts.metNeedPct)}%` : '';
-  return `Need breakdown · Base ${formatMinutes(parts.baselineMin)} + Debt ${signedNeedMinutes(parts.debtMin)} + Strain ${signedNeedMinutes(parts.strainMin)}${nap} = ${formatMinutes(parts.totalNeedMin)}${met}`;
+  const met = parts.metNeedPct != null ? ` · ${Math.round(parts.metNeedPct)}% met` : '';
+  return `Last night’s need: ${formatMinutes(parts.baselineMin)} base + ${signedNeedMinutes(parts.debtMin)} debt + ${signedNeedMinutes(parts.strainMin)} strain${nap} = ${formatMinutes(parts.totalNeedMin)}${met}`;
 }
 
 function sleepNeedWindowCopy(window: SleepNeedWindowMeans, label: '7d' | '30d'): string {
@@ -286,9 +316,9 @@ function sleepNeedWindowCopy(window: SleepNeedWindowMeans, label: '7d' | '30d'):
       : '';
   const met = window.avgMetNeedPct != null ? `${Math.round(window.avgMetNeedPct)}%` : '—';
   const early = window.state === 'provisional' ? ' · early' : '';
-  return `${label} avg · Base ${window.baselineMin != null ? formatMinutes(window.baselineMin) : '—'} · Debt ${debt} · Strain ${
+  return `${label} average · Base ${window.baselineMin != null ? formatMinutes(window.baselineMin) : '—'} · Debt ${debt} · Strain ${
     window.strainMin != null ? signedNeedMinutes(window.strainMin) : '—'
-  }${nap} · Met ${met}${early}`;
+  }${nap} · ${met} met${early}`;
 }
 
 function pickSleepNeedWindow(
@@ -329,7 +359,9 @@ function SleepNeedStrip({ summary }: { summary: SleepNeedDecompositionSummary })
     <div className="flex flex-col gap-2">
       {latest != null ? (
         <>
-          <p className={`${METRIC_SM} text-sleep-indigo`}>{sleepNeedLatestCopy(latest)}</p>
+          <p className="font-body text-[12px] leading-5 text-on-surface-variant text-pretty">
+            {sleepNeedLatestCopy(latest)}
+          </p>
           {segments.length > 0 ? (
             <>
               <div
@@ -337,7 +369,7 @@ function SleepNeedStrip({ summary }: { summary: SleepNeedDecompositionSummary })
                 aria-label={`Sleep need parts: ${segments
                   .map((segment) => `${segment.label} ${formatMinutes(segment.minutes)}`)
                   .join(', ')}`}
-                className="flex h-2.5 w-full gap-0.5 overflow-hidden rounded-full bg-surface"
+                className="flex h-2 w-full gap-0.5 overflow-hidden rounded-full bg-surface-container-high"
               >
                 {segments.map((segment) => (
                   <span
@@ -407,25 +439,36 @@ export function SleepCard({
   const bedtimeClock =
     bedtime.state !== 'locked' && bedtime.bedMin != null && bedtime.windDownMin != null
       ? `Target bed ${formatBedClock(bedtime.bedMin)} · Wind-down ${formatBedClock(bedtime.windDownMin)}${
-          bedtime.state === 'provisional' ? ' · early' : ''
+          bedtime.state === 'provisional' ? ' (early)' : ''
         }`
       : null;
   const payoffCopy =
     bedtime.payoff != null && bedtime.payoff.nights > 0
       ? `${bedtime.payoff.copy}${
           bedtime.state !== 'locked' && bedtime.payoff.payoffBedMin != null
-            ? ` · Payoff bed ${formatBedClock(bedtime.payoff.payoffBedMin)}`
+            ? ` · Catch-up bed ${formatBedClock(bedtime.payoff.payoffBedMin)}`
             : ''
         }`
       : null;
 
+  const hasTimingDetails =
+    Boolean(insights.sleepTiming && insights.sleepTiming.state !== 'locked') ||
+    Boolean(payoffCopy) ||
+    sleepNeed.latest != null ||
+    pickSleepNeedWindow(sleepNeed) != null;
+
   return (
     <section aria-labelledby="matrix-sleep" className={CARD}>
       <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-        <h2 id="matrix-sleep" className={CARD_TITLE}>
-          Sleep Architecture
-        </h2>
-        <div className="flex flex-col items-end gap-1">
+        <div className="flex flex-col gap-1">
+          <h2 id="matrix-sleep" className={CARD_TITLE}>
+            Sleep
+          </h2>
+          {bedtimeClock ? (
+            <p className="font-mono text-[11px] text-sleep-indigo tabular-nums">{bedtimeClock}</p>
+          ) : null}
+        </div>
+        <div className="flex flex-col items-end gap-0.5">
           {duration != null ? (
             <span className="inline-flex items-baseline gap-2">
               <span className={LABEL}>
@@ -434,59 +477,27 @@ export function SleepCard({
               <span className={`${METRIC_LG} text-sleep-indigo`}>{formatMinutes(duration)}</span>
             </span>
           ) : null}
-          <span className={`${METRIC_SM} flex flex-wrap justify-end gap-x-3 text-on-surface-variant`}>
-            {efficiency != null ? <span>{fmt(efficiency, 0, '%')} Efficiency</span> : null}
-            {debt != null ? <span>Sleep Debt {formatMinutes(debt)}</span> : null}
+          <span className={`${METRIC_SM} flex flex-wrap justify-end gap-x-3 text-on-surface-muted`}>
+            {efficiency != null ? <span>{fmt(efficiency, 0, '%')} efficient</span> : null}
+            {debt != null ? <span>{formatMinutes(debt)} debt</span> : null}
           </span>
         </div>
       </header>
 
-      <dl className="grid grid-cols-2 gap-3">
-        <div className="flex flex-col gap-0.5">
+      <dl className="grid grid-cols-2 gap-2.5">
+        <div className={`${INNER} flex items-baseline justify-between gap-2 px-3.5 py-2.5`}>
           <dt className={LABEL}>Consistency</dt>
-          <dd className={`${METRIC_SM} text-on-surface`}>
+          <dd className="font-mono text-[14px] text-on-surface tabular-nums">
             {sleep.avgConsistency != null ? `${Math.round(sleep.avgConsistency)}%` : '—'}
           </dd>
         </div>
-        <div className="flex flex-col gap-0.5">
+        <div className={`${INNER} flex items-baseline justify-between gap-2 px-3.5 py-2.5`}>
           <dt className={LABEL}>Avg need</dt>
-          <dd className={`${METRIC_SM} text-sleep-indigo`}>
+          <dd className="font-mono text-[14px] text-sleep-indigo tabular-nums">
             {sleep.avgNeedMin != null ? formatMinutes(sleep.avgNeedMin) : '—'}
           </dd>
         </div>
-        {insights.sleepTiming && insights.sleepTiming.state !== 'locked' ? (
-          <>
-            <div className="flex flex-col gap-0.5">
-              <dt className={LABEL}>Sleep Midpoint</dt>
-              <dd className={`${METRIC_SM} text-sleep-indigo`}>
-                {formatClockFromMinutes(insights.sleepTiming.avgMidpointMin)}
-              </dd>
-            </div>
-            <div className="flex flex-col gap-0.5">
-              <dt className={LABEL}>Social Jetlag</dt>
-              <dd className={`${METRIC_SM} text-on-surface`}>
-                {insights.sleepTiming.socialJetlagHours != null
-                  ? `${insights.sleepTiming.socialJetlagHours.toFixed(1)}h`
-                  : '—'}
-              </dd>
-              <p className={`${METRIC_SM} text-on-surface-muted`}>Weekday vs weekend</p>
-            </div>
-          </>
-        ) : null}
       </dl>
-
-      {bedtimeClock || payoffCopy ? (
-        <div className="flex flex-col gap-1">
-          {bedtimeClock ? (
-            <p className={`${METRIC_SM} text-sleep-indigo`}>{bedtimeClock}</p>
-          ) : null}
-          {payoffCopy ? (
-            <p className={`${METRIC_SM} text-on-surface-variant`}>{payoffCopy}</p>
-          ) : null}
-        </div>
-      ) : null}
-
-      <SleepNeedStrip summary={sleepNeed} />
 
       {nights.length >= 1 && nights.length <= 3 ? (
         <SleepBreakdown nights={nights} selection={selection} timezone={timezone} />
@@ -500,6 +511,49 @@ export function SleepCard({
           ) : null}
         </div>
       )}
+
+      {hasTimingDetails ? (
+        <details className="group obsidian-disclosure border-t border-outline-subtle pt-3">
+          <summary
+            className={`inline-flex min-h-8 cursor-pointer list-none items-center gap-1.5 font-body text-[12px] text-on-surface-muted marker:hidden hover:text-on-surface ${FOCUS}`}
+          >
+            <ChevronDown
+              className="h-3.5 w-3.5 transition-transform duration-150 group-open:rotate-180"
+              aria-hidden="true"
+            />
+            <span>Sleep need &amp; timing details</span>
+          </summary>
+
+          <div className="mt-3 flex flex-col gap-3">
+            {insights.sleepTiming && insights.sleepTiming.state !== 'locked' ? (
+              <dl className="grid grid-cols-2 gap-2.5">
+                <div className={`${INNER} flex flex-col gap-0.5 px-3 py-2.5`}>
+                  <dt className={LABEL}>Sleep midpoint</dt>
+                  <dd className={`${METRIC_SM} text-sleep-indigo`}>
+                    {formatClockFromMinutes(insights.sleepTiming.avgMidpointMin)}
+                  </dd>
+                </div>
+                <div className={`${INNER} flex flex-col gap-0.5 px-3 py-2.5`}>
+                  <dt className={LABEL}>Weekend shift</dt>
+                  <dd className={`${METRIC_SM} text-on-surface`}>
+                    {insights.sleepTiming.socialJetlagHours != null
+                      ? `${insights.sleepTiming.socialJetlagHours.toFixed(1)}h`
+                      : '—'}
+                  </dd>
+                </div>
+              </dl>
+            ) : null}
+
+            {payoffCopy ? (
+              <p className="font-body text-[12px] leading-5 text-on-surface-variant text-pretty">
+                {payoffCopy}
+              </p>
+            ) : null}
+
+            <SleepNeedStrip summary={sleepNeed} />
+          </div>
+        </details>
+      ) : null}
     </section>
   );
 }
@@ -528,7 +582,7 @@ function SleepBreakdown({
     { label: 'Performance', value: num(night.sleep_performance), unit: '%' },
     { label: 'Efficiency', value: num(night.sleep_efficiency), unit: '%' },
     { label: 'Cycles', value: num(night.sleep_cycles), unit: '' },
-    { label: 'Disturbances', value: num(night.sleep_disturbances), unit: '' },
+    { label: 'Wakeups', value: num(night.sleep_disturbances), unit: '' },
   ].filter((s): s is { label: string; value: number; unit: string } => s.value != null);
 
   return (
@@ -544,7 +598,7 @@ function SleepBreakdown({
                   type="button"
                   aria-pressed={active}
                   onClick={() => selection.select(n.day_date)}
-                    className={`min-h-11 rounded-lg border px-3 py-1 font-mono text-[11px] leading-4 tabular-nums transition-colors duration-100 ${FOCUS} ${
+                  className={`min-h-10 rounded-full border px-3 font-mono text-[11px] leading-4 tabular-nums transition-colors duration-100 ${FOCUS} ${
                     active
                       ? 'border-outline bg-surface-container-high text-on-surface'
                       : 'border-outline-subtle text-on-surface-muted hover:text-on-surface'
@@ -567,13 +621,13 @@ function SleepBreakdown({
       </div>
 
       {stages.total > 0 ? (
-        <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-3.5">
           <div
             role="img"
             aria-label={`Sleep stages for ${formatDateShort(night.day_date)}: ${rows
               .map((s) => `${s.label} ${Math.round(s.minutes)} minutes`)
               .join(', ')}`}
-            className={`flex ${compact ? 'h-4' : 'h-7'} w-full gap-0.5 overflow-hidden rounded-lg bg-surface`}
+            className={`flex ${compact ? 'h-3.5' : 'h-6'} w-full gap-0.5 overflow-hidden rounded-lg bg-surface-container-high`}
           >
             {rows.map((s) =>
               s.minutes > 0 ? (
@@ -588,16 +642,16 @@ function SleepBreakdown({
                   <Swatch className={s.bg} />
                   {s.label}
                 </dt>
-                <dd className="font-mono text-[15px] leading-5 text-on-surface tabular-nums">
+                <dd className="font-mono text-[14px] leading-5 text-on-surface tabular-nums">
                   {Math.round(s.minutes)}m
-                  <span className="ml-1.5 text-[12px] text-on-surface-muted">{Math.round(s.pct)}%</span>
+                  <span className="ml-1.5 text-[11px] text-on-surface-muted">{Math.round(s.pct)}%</span>
                 </dd>
               </div>
             ))}
           </dl>
         </div>
       ) : (
-        <ChartNote>Stage detail is not available for this night.</ChartNote>
+        <ChartNote>Stage detail isn’t available for this night.</ChartNote>
       )}
 
       {stats.length > 0 ? (
@@ -641,7 +695,7 @@ function SleepStackChart({
         <CalendarChart
           days={days}
           selection={selection}
-          label={`Stacked sleep stages from ${windowLabel(days)} across ${nightCount} ${plural(nightCount, 'night', 'nights')}.`}
+          label={`Sleep stages from ${windowLabel(days)} across ${nightCount} ${plural(nightCount, 'night', 'nights')}.`}
         >
           {[maxHours, maxHours / 2, 0].map((h) => (
             <AxisTick key={h} y={toY(h * 60)} label={`${h}h`} />
@@ -653,7 +707,7 @@ function SleepStackChart({
             const remTop = toY(s.deep + s.rem);
             const lightTop = toY(s.asleep);
             return (
-              <g key={days[i].date} opacity={i === selection.index ? 1 : 0.8}>
+              <g key={days[i].date} opacity={i === selection.index ? 1 : 0.78}>
                 <rect x={x} y={lightTop} width={width} height={remTop - lightTop} fill="currentColor" className={SLEEP_STAGES.light.text} />
                 <rect x={x} y={remTop} width={width} height={deepTop - remTop} fill="currentColor" className={SLEEP_STAGES.rem.text} />
                 <rect x={x} y={deepTop} width={width} height={PLOT_B - deepTop} fill="currentColor" className={SLEEP_STAGES.deep.text} />
@@ -661,7 +715,7 @@ function SleepStackChart({
             );
           })}
         </CalendarChart>
-        {nightCount === 0 ? <ChartNote>Sleep stages appear here once a WHOOP sleep cycle syncs.</ChartNote> : null}
+        {nightCount === 0 ? <ChartNote>Sleep stages will appear here after your next WHOOP sync.</ChartNote> : null}
       </div>
 
       <footer>
@@ -683,7 +737,3 @@ function SleepStackChart({
     </>
   );
 }
-
-/* ------------------------------------------------------------------ */
-/* Card 4 — Hydration & Records                                        */
-/* ------------------------------------------------------------------ */

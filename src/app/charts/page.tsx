@@ -19,7 +19,6 @@ import {
   EARLY_HISTORY_DAYS,
   EARLY_RANGE_HINT,
   FOCUS,
-  METRIC_SM,
   PANEL,
   RANGES,
   VIEW_TOGGLE_WRAP,
@@ -34,12 +33,15 @@ import {
   useOSMeta,
 } from '@/components/OSProvider';
 import { isSubstantiveWhoopDay } from '@/lib/analytics/insights';
+import { useSimpleMode } from '@/lib/ui/simple-mode';
 
 import type {
   OSPayload,
   OSRange,
   PersonalInsights,
 } from '@/types/os';
+
+type ChartsView = 'overview' | 'deep' | 'lab';
 
 const ExperimentsPanel = dynamic(
   () => import('@/components/charts/ExperimentsPanel').then((m) => m.ExperimentsPanel),
@@ -55,9 +57,9 @@ const DeepLabSection = dynamic(
   {
     loading: () => (
       <div role="status" className="grid grid-cols-1 gap-6">
-        <span className="sr-only">Loading Deep Lab charts…</span>
-        <div className="h-64 animate-pulse rounded-2xl border border-outline-subtle bg-surface-container-low" />
-        <div className="h-64 animate-pulse rounded-2xl border border-outline-subtle bg-surface-container-low" />
+        <span className="sr-only">Loading Deep Dive charts…</span>
+        <div className={`${PANEL} h-64 animate-pulse`} />
+        <div className={`${PANEL} h-64 animate-pulse`} />
       </div>
     ),
   },
@@ -67,7 +69,7 @@ function ChartsFallback() {
   return (
     <div role="status" className="mt-6">
       <span className="sr-only">Loading charts</span>
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch" aria-hidden="true">
+      <div className="grid grid-cols-1 gap-6 items-stretch lg:grid-cols-2" aria-hidden="true">
         {[0, 1, 2, 3].map((i) => (
           <div key={i} className={`${PANEL} h-[340px] animate-pulse`} />
         ))}
@@ -77,79 +79,108 @@ function ChartsFallback() {
 }
 
 function viewToggleClass(active: boolean): string {
-  return `inline-flex min-h-11 items-center gap-1.5 rounded-full px-3.5 font-body text-[13px] transition-colors duration-100 ${FOCUS} ${
-    active ? 'bg-surface-container-high text-on-surface' : 'text-on-surface-muted hover:text-on-surface'
+  return `inline-flex min-h-9 items-center gap-1.5 rounded-full px-3.5 font-body text-[13px] font-medium transition-colors duration-100 ${FOCUS} ${
+    active
+      ? 'bg-surface-container-high text-on-surface'
+      : 'text-on-surface-muted hover:text-on-surface'
   }`;
+}
+
+function parseChartsView(param: string | null): ChartsView {
+  if (param === 'deep') return 'deep';
+  if (param === 'lab') return 'lab';
+  return 'overview';
 }
 
 function ChartsRoute() {
   const { data, insights } = useOSData();
   const { loading, error, range, setRange } = useOSMeta();
   const { refresh } = useOSActions();
+  const { simpleMode } = useSimpleMode();
   const searchParams = useSearchParams();
   const router = useRouter();
-  const view = searchParams.get('view') === 'lab' ? 'lab' : 'overview';
+
+  const rawView = parseChartsView(searchParams.get('view'));
+  const view: ChartsView = simpleMode ? 'overview' : rawView;
   const dateParam = parseDayDateParam(searchParams.get('date'));
   const early =
     data != null && data.allHistoryMetrics.filter(isSubstantiveWhoopDay).length < EARLY_HISTORY_DAYS;
   const activeExperimentCount =
     data?.experiments.filter((experiment) => experiment.status === 'active').length ?? 0;
 
-  function setView(next: 'overview' | 'lab') {
+  function setView(next: ChartsView) {
     if (next === view) return;
     const params = new URLSearchParams();
+    if (next === 'deep') params.set('view', 'deep');
     if (next === 'lab') params.set('view', 'lab');
-    if (dateParam) params.set('date', dateParam);
+    if (dateParam && next !== 'lab') params.set('date', dateParam);
     const query = params.toString();
     router.replace(query ? `/charts?${query}` : '/charts', { scroll: false });
   }
 
+  const subtitle =
+    view === 'lab'
+      ? 'Test habits and routines against your own baseline'
+      : view === 'deep'
+        ? `Last ${range} days · HRV, body metrics & Mac patterns`
+        : `Last ${range} days${
+            insights
+              ? ` · ${insights.syncedDaysInRange} synced ${plural(insights.syncedDaysInRange, 'day', 'days')}`
+              : ''
+          }`;
+
   return (
     <>
-      <header className="flex flex-wrap items-baseline justify-between gap-4 border-b border-outline-subtle pb-4">
-        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-          <h1 className="font-headline text-[28px] leading-[34px] text-on-surface">Charts</h1>
-          <p className={`${METRIC_SM} text-on-surface-variant`} aria-live="polite">
-            {view === 'lab'
-              ? 'N-of-1 Lab'
-              : `${range}-Day Window${
-                  insights
-                    ? ` · ${insights.syncedDaysInRange} scored ${plural(insights.syncedDaysInRange, 'day', 'days')}`
-                    : ''
-                }`}
+      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-outline-subtle pb-4">
+        <div>
+          <h1 className="font-headline text-[26px] leading-[32px] text-on-surface text-balance">
+            Charts
+          </h1>
+          <p className="mt-1 font-body text-[13px] text-on-surface-muted" aria-live="polite">
+            {subtitle}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 self-center">
-          <div role="group" aria-label="Charts view" className={VIEW_TOGGLE_WRAP}>
-            <button
-              type="button"
-              aria-pressed={view === 'overview'}
-              onClick={() => setView('overview')}
-              className={viewToggleClass(view === 'overview')}
-            >
-              Overview
-            </button>
-            <button
-              type="button"
-              aria-pressed={view === 'lab'}
-              onClick={() => setView('lab')}
-              className={viewToggleClass(view === 'lab')}
-            >
-              Lab
-              {activeExperimentCount > 0 ? (
-                <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-on-surface px-1 font-mono text-[10px] leading-4 text-surface tabular-nums">
-                  {activeExperimentCount}
-                </span>
-              ) : null}
-            </button>
-          </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {!simpleMode ? (
+            <div role="group" aria-label="Charts view" className={VIEW_TOGGLE_WRAP}>
+              <button
+                type="button"
+                aria-pressed={view === 'overview'}
+                onClick={() => setView('overview')}
+                className={viewToggleClass(view === 'overview')}
+              >
+                Overview
+              </button>
+              <button
+                type="button"
+                aria-pressed={view === 'deep'}
+                onClick={() => setView('deep')}
+                className={viewToggleClass(view === 'deep')}
+              >
+                Deep Dive
+              </button>
+              <button
+                type="button"
+                aria-pressed={view === 'lab'}
+                onClick={() => setView('lab')}
+                className={viewToggleClass(view === 'lab')}
+              >
+                Experiments
+                {activeExperimentCount > 0 ? (
+                  <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-on-surface px-1 font-mono text-[10px] leading-4 text-surface tabular-nums">
+                    {activeExperimentCount}
+                  </span>
+                ) : null}
+              </button>
+            </div>
+          ) : null}
 
-          {view === 'overview' ? (
+          {view !== 'lab' ? (
             <div
               role="group"
-              aria-label="Analysis window"
-              className="inline-flex items-center gap-1 rounded-full border border-outline bg-surface p-1"
+              aria-label="Time range"
+              className={VIEW_TOGGLE_WRAP}
             >
               {RANGES.map((r) => {
                 const active = r === range;
@@ -161,7 +192,7 @@ function ChartsRoute() {
                     aria-pressed={active}
                     title={dimmed ? EARLY_RANGE_HINT : undefined}
                     onClick={() => setRange(r)}
-                    className={`min-h-11 rounded-full px-3 py-1 font-mono text-[12px] leading-4 tabular-nums transition-colors duration-100 ${FOCUS} ${
+                    className={`min-h-9 rounded-full px-3 font-mono text-[12px] leading-4 tabular-nums transition-colors duration-100 ${FOCUS} ${
                       active
                         ? dimmed
                           ? 'bg-surface-container-highest text-on-surface'
@@ -189,7 +220,7 @@ function ChartsRoute() {
           <button
             type="button"
             onClick={() => void refresh()}
-            className={`min-h-11 rounded-lg border border-outline px-3 py-1.5 text-[13px] text-on-surface transition-colors duration-100 hover:bg-surface-container-low ${FOCUS}`}
+            className={`min-h-10 rounded-full border border-outline px-4 text-[13px] text-on-surface transition-colors duration-100 hover:bg-surface-container-low ${FOCUS}`}
           >
             Retry
           </button>
@@ -207,6 +238,7 @@ function ChartsRoute() {
             data={data}
             insights={insights}
             range={range}
+            view={view}
             initialDate={dateParam}
           />
         )
@@ -231,11 +263,13 @@ function ChartsContent({
   data,
   insights,
   range,
+  view,
   initialDate,
 }: {
   data: OSPayload;
   insights: PersonalInsights;
   range: OSRange;
+  view: 'overview' | 'deep';
   initialDate: string | null;
 }) {
   const { allHistoryMetrics, todayDate } = data;
@@ -284,7 +318,6 @@ function ChartsContent({
   ]);
 
   const [chosenDate, setChosenDate] = useState<string | null>(null);
-  const [section, setSection] = useState<'overview' | 'deep'>('overview');
   const defaultDate =
     syncedDates[syncedDates.length - 1] ?? navigableDates[navigableDates.length - 1] ?? todayDate;
   const selectedDate = chosenDate ?? initialDate ?? defaultDate;
@@ -293,45 +326,11 @@ function ChartsContent({
 
   return (
     <div className="mt-6 flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div role="group" aria-label="Insights depth" className={VIEW_TOGGLE_WRAP}>
-          <button
-            type="button"
-            aria-pressed={section === 'overview'}
-            onClick={() => setSection('overview')}
-            className={`min-h-10 rounded-full px-4 font-body text-[12px] font-medium transition-colors ${FOCUS} ${
-              section === 'overview'
-                ? 'bg-surface-container-high text-on-surface'
-                : 'text-on-surface-muted hover:text-on-surface'
-            }`}
-          >
-            Overview
-          </button>
-          <button
-            type="button"
-            aria-pressed={section === 'deep'}
-            onClick={() => setSection('deep')}
-            className={`min-h-10 rounded-full px-4 font-body text-[12px] font-medium transition-colors ${FOCUS} ${
-              section === 'deep'
-                ? 'bg-surface-container-high text-on-surface'
-                : 'text-on-surface-muted hover:text-on-surface'
-            }`}
-          >
-            Deep Lab
-          </button>
-        </div>
-        <span className="font-body text-[12px] text-on-surface-muted">
-          {section === 'overview'
-            ? 'Core readiness, sleep, Lock-In correlation, and consistency'
-            : 'Full physiology, HRV trends, body metrics, and N-of-1 experiments'}
-        </span>
-      </div>
-
       <VitalsStrip data={data} />
 
-      {section === 'overview' ? (
+      {view === 'overview' ? (
         <>
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+          <div className="grid grid-cols-1 gap-6 items-stretch lg:grid-cols-2">
             <RecoveryCard days={days} selection={selection} strainLoad={insights.strainLoad} />
             <SleepCard
               days={days}

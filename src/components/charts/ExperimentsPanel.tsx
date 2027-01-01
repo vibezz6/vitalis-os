@@ -25,7 +25,7 @@ const COMPUTE_MIN_PHASE_N = 3;
 const DISPLAY_MIN_PHASE_N = 7;
 const READY_PHASE_N = 14;
 
-const PANEL = 'min-w-0 rounded-2xl border border-outline-subtle bg-surface-container-low';
+const PANEL = 'min-w-0 rounded-2xl border border-outline-subtle bg-surface shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]';
 const INNER = 'rounded-lg border border-outline-subtle bg-surface-container';
 const FOCUS =
   'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';

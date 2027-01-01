@@ -543,7 +543,7 @@ function HomeLockInCta({
             <span className="truncate">{activeFocus.subject}</span>
           </span>
           <span className="mt-0.5 font-mono text-[11px] leading-4 text-on-surface-muted tabular-nums">
-            {clock} · {isRunning ? 'Locked in' : 'Paused'} · Open studio
+            {clock} · {isRunning ? 'Locked in' : 'Paused'} · Return to session
           </span>
         </div>
         <ArrowRight
@@ -556,8 +556,8 @@ function HomeLockInCta({
 
   const subtitle =
     todayVerifiedMin > 0
-      ? `${formatMinutes(todayVerifiedMin)} / ${formatMinutes(targetMin)} today${streak.currentDays > 0 ? ` · ${streak.currentDays}d streak` : ''}`
-      : `Suggested ${guidance.suggestedBlockMin}m block · Malex Math · GED · Coding`;
+      ? `${formatMinutes(todayVerifiedMin)} of ${formatMinutes(targetMin)} today${streak.currentDays > 0 ? ` · ${streak.currentDays}d streak` : ''}`
+      : `${guidance.suggestedBlockMin}m blocks fit today · Malex Math, GED, Coding`;
 
   return (
     <Link

@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useState } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { useOSActions, useOSData, useOSFocus, useOSMeta } from '@/components/OSProvider';
 import { DailyProtocolPanel } from '@/components/today/DailyProtocolPanel';
@@ -188,12 +189,15 @@ function TodayWorkbench({
           {!simpleMode ? (
             <>
               <DailyProtocolPanel />
-              <details className="obsidian-disclosure rounded-2xl border border-outline-subtle bg-surface px-4 py-3">
+              <details className="group obsidian-disclosure rounded-2xl border border-outline-subtle bg-surface px-5 py-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
                 <summary
-                  className={`flex cursor-pointer list-none items-center justify-between font-body text-[13px] text-on-surface-muted marker:hidden hover:text-on-surface ${FOCUS_CLASS}`}
+                  className={`flex min-h-8 cursor-pointer list-none items-center gap-2 font-body text-[13px] font-medium text-on-surface-muted marker:hidden hover:text-on-surface ${FOCUS_CLASS}`}
                 >
+                  <ChevronDown
+                    className="h-3.5 w-3.5 transition-transform duration-150 group-open:rotate-180"
+                    aria-hidden="true"
+                  />
                   <span>Scratchpad &amp; Goals</span>
-                  <span className="font-mono text-[11px]">Expand</span>
                 </summary>
                 <div className="mt-4 flex flex-col gap-5">
                   <ScratchpadPanel />

@@ -542,7 +542,7 @@ export function TodayTasksPanel() {
   return (
     <section className={CARD_CLASS}>
       <div className="flex items-baseline justify-between gap-3">
-        <h2 className={HEADLINE_MD_CLASS}>Today’s three</h2>
+        <h2 className={`${HEADLINE_MD_CLASS} text-balance`}>Today’s Top 3</h2>
         <p className="font-mono text-[12px] tabular-nums text-on-surface-muted">
           {todayMits.filter((task) => task.status === 'done').length}/3
         </p>
@@ -653,9 +653,9 @@ export function TodayTasksPanel() {
                         type="button"
                         aria-label={`Lock in on ${task.title}`}
                         onClick={() => startMitFocus(task)}
-                        className={`inline-flex min-h-8 items-center rounded-full border border-outline-subtle bg-surface px-2.5 font-mono text-[11px] text-on-surface-variant transition-colors hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
+                        className={`inline-flex min-h-8 items-center rounded-full border border-outline-subtle bg-surface px-3 font-body text-[12px] font-medium text-on-surface-variant transition-colors hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
                       >
-                        Lock In
+                        Lock in
                       </button>
                     ) : null}
                     {showJournalLog ? (

@@ -115,8 +115,8 @@ export function computeLockInRecoveryGuidance(
       zone: 'unknown',
       headline:
         dueMathReviews > 0
-          ? `${dueMathReviews} math reviews due — start with a steady 45m Lock-In`
-          : 'Declare a focused Lock-In block when ready',
+          ? `${dueMathReviews} reviews due — start with a steady 45m block.`
+          : 'Start a focus block whenever you’re ready.',
       suggestedBlockMin: 45,
       mathMode: 'balanced_review_and_lesson',
     };
@@ -126,8 +126,8 @@ export function computeLockInRecoveryGuidance(
       zone: 'green',
       headline:
         dueMathReviews > 0
-          ? `Green recovery (${Math.round(recoveryScore)}%) — clear ${dueMathReviews} reviews then push harder math concepts`
-          : `Green recovery (${Math.round(recoveryScore)}%) — prime window for hard proofs & new tiers`,
+          ? `Good energy — clear ${dueMathReviews} reviews, then push into new material.`
+          : 'Good energy — great window for harder problems and new topics.',
       suggestedBlockMin: 60,
       mathMode: 'push_new_concepts',
     };
@@ -137,8 +137,8 @@ export function computeLockInRecoveryGuidance(
       zone: 'amber',
       headline:
         dueMathReviews > 0
-          ? `Amber recovery (${Math.round(recoveryScore)}%) — clear ${dueMathReviews} spaced reviews + 1 steady lesson`
-          : `Amber recovery (${Math.round(recoveryScore)}%) — steady 45m blocks with deliberate breaks`,
+          ? `Steady day — clear ${dueMathReviews} reviews and one focused lesson.`
+          : 'Steady day — stick to 45m blocks with real breaks between them.',
       suggestedBlockMin: 45,
       mathMode: 'balanced_review_and_lesson',
     };
@@ -147,8 +147,8 @@ export function computeLockInRecoveryGuidance(
     zone: 'red',
     headline:
       dueMathReviews > 0
-        ? `Red recovery (${Math.round(recoveryScore)}%) — keep it light with ${dueMathReviews} FSRS reviews & protect sleep`
-        : `Red recovery (${Math.round(recoveryScore)}%) — short 25m consolidation blocks only`,
+        ? `Low recovery — keep it light with ${dueMathReviews} quick reviews and protect tonight’s sleep.`
+        : 'Low recovery — short 25m review blocks only today.',
     suggestedBlockMin: 25,
     mathMode: 'light_fsrs_review',
   };
