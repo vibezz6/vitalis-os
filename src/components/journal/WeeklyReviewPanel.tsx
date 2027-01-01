@@ -1,7 +1,7 @@
 'use client';
 
 import { useId, useMemo, useState } from 'react';
-import { useOS } from '@/components/OSProvider';
+import { useOSActions, useOSData } from '@/components/OSProvider';
 import {
   compileWeeklyReviewMetrics,
   getWorkoutLocalDayDate,
@@ -579,7 +579,7 @@ function ReviewForm({
   data: OSPayload;
   weekStart: string;
   savedReview: WeeklyReview | null;
-  saveWeeklyReview: ReturnType<typeof useOS>['saveWeeklyReview'];
+  saveWeeklyReview: ReturnType<typeof useOSActions>['saveWeeklyReview'];
 }) {
   const uid = useId();
   const liveMetrics = useMemo(() => compileLiveMetrics(data, weekStart), [data, weekStart]);
@@ -927,7 +927,8 @@ function QuarterRollup({ data, quarterId }: { data: OSPayload; quarterId: string
 }
 
 export function WeeklyReviewPanel() {
-  const { data, saveWeeklyReview } = useOS();
+  const { data } = useOSData();
+  const { saveWeeklyReview } = useOSActions();
   const reviews = data?.weeklyReviews ?? [];
   const [scope, setScope] = useState<ReviewScope>('week');
   const [selectedWeekStart, setSelectedWeekStart] = useState(() =>

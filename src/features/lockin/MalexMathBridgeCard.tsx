@@ -15,18 +15,21 @@ export function MalexMathBridgeCard({ recoveryScore }: MalexMathBridgeCardProps)
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    let active = true;
-    void fetch('/api/integrations/malex-math', { cache: 'no-store' })
+    const controller = new AbortController();
+    void fetch('/api/integrations/malex-math', {
+      cache: 'no-store',
+      signal: controller.signal,
+    })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: MalexMathSummary | null) => {
-        if (active && data) setSummary(data);
+        if (!controller.signal.aborted && data) setSummary(data);
       })
       .catch(() => undefined)
       .finally(() => {
-        if (active) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, []);
 

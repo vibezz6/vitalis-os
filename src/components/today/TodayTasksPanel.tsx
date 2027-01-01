@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
-import { useOS } from '@/components/OSProvider';
+import { useOSActions, useOSData, useOSFocus } from '@/components/OSProvider';
 import {
   CARD_CLASS,
   FOCUS_CLASS,
@@ -113,18 +113,17 @@ function TaskMetaChips({
 }
 
 export function TodayTasksPanel() {
+  const { data } = useOSData();
+  const { activeFocus, startFocus } = useOSFocus();
   const {
-    data,
-    activeFocus,
     appendQuickBullet,
     createTask,
     toggleTaskComplete,
     setTaskPriority,
     updateTask,
     rolloverOpenTasks,
-    startFocus,
     refresh,
-  } = useOS();
+  } = useOSActions();
 
   const [slotDrafts, setSlotDrafts] = useState<Record<Slot, string>>({ 1: '', 2: '', 3: '' });
   const [inboxDraft, setInboxDraft] = useState('');

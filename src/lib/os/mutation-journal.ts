@@ -14,10 +14,21 @@ export interface DurableMutation {
   createdAt: string;
   attempts: number;
   dedupeKey?: string;
+  lastAttemptAt?: string;
+  lastError?: string;
+}
+
+export interface DurableMutationSummary {
+  pending: DurableMutation[];
+  failed: DurableMutation[];
+  totalCount: number;
+  pendingCount: number;
+  failedCount: number;
 }
 
 const STORAGE_KEY = 'malexos:mutation-journal:v1';
-const MAX_ATTEMPTS = 5;
+export const MAX_MUTATION_ATTEMPTS = 5;
+export const MUTATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const DETERMINISTIC_CLIENT_STATUSES = new Set([400, 409, 422]);
 
 let flushing = false;
@@ -50,9 +61,10 @@ function parseEntry(value: unknown): DurableMutation | null {
   if (value.method !== 'POST' && value.method !== 'PATCH') return null;
   if (!isRecord(value.body)) return null;
   if (typeof value.createdAt !== 'string' || value.createdAt.length === 0) return null;
-  const attempts = typeof value.attempts === 'number' && Number.isFinite(value.attempts)
-    ? Math.max(0, Math.floor(value.attempts))
-    : 0;
+  const attempts =
+    typeof value.attempts === 'number' && Number.isFinite(value.attempts)
+      ? Math.max(0, Math.floor(value.attempts))
+      : 0;
   const parsed: DurableMutation = {
     id: value.id,
     kind: value.kind,
@@ -64,6 +76,12 @@ function parseEntry(value: unknown): DurableMutation | null {
   };
   if (typeof value.dedupeKey === 'string' && value.dedupeKey.length > 0) {
     parsed.dedupeKey = value.dedupeKey;
+  }
+  if (typeof value.lastAttemptAt === 'string' && value.lastAttemptAt.length > 0) {
+    parsed.lastAttemptAt = value.lastAttemptAt;
+  }
+  if (typeof value.lastError === 'string' && value.lastError.length > 0) {
+    parsed.lastError = value.lastError;
   }
   return parsed;
 }
@@ -81,7 +99,7 @@ function writeDurableMutations(entries: DurableMutation[]): void {
   }
 }
 
-export function readDurableMutations(): DurableMutation[] {
+function readRawDurableMutations(): DurableMutation[] {
   if (!canUseStorage()) return [];
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -94,9 +112,56 @@ export function readDurableMutations(): DurableMutation[] {
   }
 }
 
+export function isExpiredDurableMutation(
+  entry: Pick<DurableMutation, 'createdAt'>,
+  nowMs = Date.now(),
+): boolean {
+  const createdMs = Date.parse(entry.createdAt);
+  if (!Number.isFinite(createdMs)) return true;
+  return nowMs - createdMs > MUTATION_TTL_MS;
+}
+
+export function isFailedDurableMutation(entry: Pick<DurableMutation, 'attempts'>): boolean {
+  return entry.attempts >= MAX_MUTATION_ATTEMPTS;
+}
+
+export function pruneExpiredDurableMutations(nowMs = Date.now()): DurableMutation[] {
+  const raw = readRawDurableMutations();
+  if (raw.length === 0) return [];
+  const active = raw.filter((entry) => !isExpiredDurableMutation(entry, nowMs));
+  if (active.length !== raw.length) {
+    writeDurableMutations(active);
+  }
+  return active;
+}
+
+export function readDurableMutations(nowMs = Date.now()): DurableMutation[] {
+  return pruneExpiredDurableMutations(nowMs);
+}
+
+export function readDurableMutationSummary(nowMs = Date.now()): DurableMutationSummary {
+  const entries = pruneExpiredDurableMutations(nowMs);
+  const pending: DurableMutation[] = [];
+  const failed: DurableMutation[] = [];
+  for (const entry of entries) {
+    if (isFailedDurableMutation(entry)) {
+      failed.push(entry);
+    } else {
+      pending.push(entry);
+    }
+  }
+  return {
+    pending,
+    failed,
+    totalCount: entries.length,
+    pendingCount: pending.length,
+    failedCount: failed.length,
+  };
+}
+
 export function enqueueDurableMutation(
   entry: Omit<DurableMutation, 'createdAt' | 'attempts'> &
-    Partial<Pick<DurableMutation, 'createdAt' | 'attempts'>>,
+    Partial<Pick<DurableMutation, 'createdAt' | 'attempts' | 'lastAttemptAt' | 'lastError'>>,
 ): void {
   const next: DurableMutation = {
     id: entry.id,
@@ -110,12 +175,20 @@ export function enqueueDurableMutation(
   if (typeof entry.dedupeKey === 'string' && entry.dedupeKey.length > 0) {
     next.dedupeKey = entry.dedupeKey;
   }
+  if (typeof entry.lastAttemptAt === 'string' && entry.lastAttemptAt.length > 0) {
+    next.lastAttemptAt = entry.lastAttemptAt;
+  }
+  if (typeof entry.lastError === 'string' && entry.lastError.length > 0) {
+    next.lastError = entry.lastError;
+  }
 
   const current = readDurableMutations();
   if (next.dedupeKey) {
     const existingIndex = current.findIndex((row) => row.dedupeKey === next.dedupeKey);
     if (existingIndex >= 0) {
-      const replaced = current.filter((row, index) => index === existingIndex || row.id !== next.id);
+      const replaced = current.filter(
+        (row, index) => index === existingIndex || row.id !== next.id,
+      );
       const replaceAt = replaced.findIndex((row) => row.dedupeKey === next.dedupeKey);
       replaced[replaceAt] = next;
       writeDurableMutations(replaced);
@@ -132,17 +205,54 @@ export function removeDurableMutation(id: string): void {
   writeDurableMutations(readDurableMutations().filter((row) => row.id !== id));
 }
 
+export function dismissFailedDurableMutations(id?: string): number {
+  const current = readDurableMutations();
+  const next = id
+    ? current.filter((row) => row.id !== id)
+    : current.filter((row) => !isFailedDurableMutation(row));
+  const removedCount = current.length - next.length;
+  if (removedCount > 0) {
+    writeDurableMutations(next);
+  }
+  return removedCount;
+}
+
+export async function retryFailedDurableMutations(onReplayed?: () => void): Promise<void> {
+  const current = readDurableMutations();
+  let resetAny = false;
+  const resetEntries = current.map((row) => {
+    if (!isFailedDurableMutation(row)) return row;
+    resetAny = true;
+    const next: DurableMutation = {
+      id: row.id,
+      kind: row.kind,
+      endpoint: row.endpoint,
+      method: row.method,
+      body: row.body,
+      createdAt: row.createdAt,
+      attempts: 0,
+    };
+    if (row.dedupeKey) next.dedupeKey = row.dedupeKey;
+    return next;
+  });
+
+  if (resetAny) {
+    writeDurableMutations(resetEntries);
+  }
+  await flushDurableMutations(onReplayed);
+}
+
 export function shouldClearDurableMutation(status: number): boolean {
   if (status >= 200 && status < 300) return true;
   return DETERMINISTIC_CLIENT_STATUSES.has(status);
 }
 
 async function replayDurableMutations(onReplayed?: () => void): Promise<void> {
-  const snapshot = readDurableMutations();
+  const snapshot = pruneExpiredDurableMutations();
   let replayedAny = false;
 
   for (const entry of snapshot) {
-    if (entry.attempts >= MAX_ATTEMPTS) continue;
+    if (isFailedDurableMutation(entry)) continue;
 
     const current = readDurableMutations();
     const live =
@@ -150,9 +260,14 @@ async function replayDurableMutations(onReplayed?: () => void): Promise<void> {
       (entry.dedupeKey
         ? current.find((row) => row.dedupeKey === entry.dedupeKey)
         : undefined);
-    if (!live) continue;
+    if (!live || isFailedDurableMutation(live)) continue;
 
-    const nextAttempt: DurableMutation = { ...live, attempts: live.attempts + 1 };
+    const attemptAt = new Date().toISOString();
+    const nextAttempt: DurableMutation = {
+      ...live,
+      attempts: live.attempts + 1,
+      lastAttemptAt: attemptAt,
+    };
     writeDurableMutations(current.map((row) => (row.id === live.id ? nextAttempt : row)));
 
     try {
@@ -164,9 +279,24 @@ async function replayDurableMutations(onReplayed?: () => void): Promise<void> {
       if (shouldClearDurableMutation(res.status)) {
         removeDurableMutation(nextAttempt.id);
         replayedAny = true;
+      } else {
+        const after = readDurableMutations();
+        writeDurableMutations(
+          after.map((row) =>
+            row.id === nextAttempt.id
+              ? { ...row, lastError: `HTTP ${res.status}` }
+              : row,
+          ),
+        );
       }
     } catch {
       // Network errors keep the entry for the next online/mount flush.
+      const after = readDurableMutations();
+      writeDurableMutations(
+        after.map((row) =>
+          row.id === nextAttempt.id ? { ...row, lastError: 'Network error' } : row,
+        ),
+      );
     }
   }
 

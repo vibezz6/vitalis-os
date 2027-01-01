@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { ArrowUpRight, Bell, BookOpenCheck, FolderCheck, Moon } from 'lucide-react';
-import { useOS, useOSActions } from '@/components/OSProvider';
+import { useOSActions, useOSData } from '@/components/OSProvider';
 import {
   CARD_CLASS,
   FOCUS_CLASS,
@@ -19,7 +19,7 @@ function parseKeepOpen(raw: unknown): string[] {
 }
 
 export function V2EcosystemSettingsCard() {
-  const { data } = useOS();
+  const { data } = useOSData();
   const { updateProfile } = useOSActions();
 
   const [alarmDraft, setAlarmDraft] = useState<string | null>(null);
@@ -33,15 +33,18 @@ export function V2EcosystemSettingsCard() {
     whitelistDraft ?? parseKeepOpen(data?.profile.sleep_keep_open_apps).join(', ');
 
   useEffect(() => {
-    let active = true;
-    void fetch('/api/integrations/malex-math', { cache: 'no-store' })
+    const controller = new AbortController();
+    void fetch('/api/integrations/malex-math', {
+      cache: 'no-store',
+      signal: controller.signal,
+    })
       .then((res) => (res.ok ? res.json() : null))
       .then((json: MalexMathSummary | null) => {
-        if (active && json) setMathStatus(json);
+        if (!controller.signal.aborted && json) setMathStatus(json);
       })
       .catch(() => undefined);
     return () => {
-      active = false;
+      controller.abort();
     };
   }, []);
 

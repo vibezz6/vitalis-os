@@ -76,6 +76,7 @@ export function DesktopCompanionCard() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const lastDevicesFetchAtRef = useRef(0);
+  const refreshControllerRef = useRef<AbortController | null>(null);
 
   async function fetchDevices(signal?: AbortSignal): Promise<DeviceRow[]> {
     const res = await fetch('/api/desktop/devices', { cache: 'no-store', signal });
@@ -115,12 +116,17 @@ export function DesktopCompanionCard() {
       if (document.visibilityState !== 'visible') return;
       if (Date.now() - lastDevicesFetchAtRef.current < 15_000) return;
       lastDevicesFetchAtRef.current = Date.now();
-      void fetchDevices()
+      refreshControllerRef.current?.abort();
+      const controller = new AbortController();
+      refreshControllerRef.current = controller;
+      void fetchDevices(controller.signal)
         .then((next) => {
+          if (controller.signal.aborted) return;
           setDevices(next);
           setError(null);
         })
         .catch((err: unknown) => {
+          if (controller.signal.aborted) return;
           setError(err instanceof Error && err.message ? err.message : 'Could not load paired Macs.');
         });
     };
@@ -134,6 +140,8 @@ export function DesktopCompanionCard() {
     return () => {
       window.removeEventListener('focus', refreshDevices);
       document.removeEventListener('visibilitychange', onVisible);
+      refreshControllerRef.current?.abort();
+      refreshControllerRef.current = null;
     };
   }, []);
 

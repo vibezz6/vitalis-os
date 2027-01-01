@@ -10,7 +10,7 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { ChevronDown, History, Star } from 'lucide-react';
-import { useOS } from '@/components/OSProvider';
+import { useOSActions } from '@/components/OSProvider';
 import { FOCUS_CLASS } from '@/components/ui/tokens';
 import { formatDateLong } from '@/lib/format';
 import { isImeComposing } from '@/lib/ui/ime';
@@ -81,7 +81,7 @@ export function JournalWritePage({
   onSelectTag?: (tag: string) => void;
 }) {
   const uid = useId();
-  const { applyEntryUpdate, appendQuickBullet, enqueueJournalDay, createTask } = useOS();
+  const { applyEntryUpdate, appendQuickBullet, enqueueJournalDay, createTask } = useOSActions();
   const todayDate = data.todayDate;
   const storageKey = backupKey(data.user.id, selectedDate);
   const editorRef = useRef<HTMLTextAreaElement>(null);

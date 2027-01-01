@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { useOS } from '@/components/OSProvider';
+import { useOSActions, useOSData } from '@/components/OSProvider';
 import {
   CARD_CLASS,
   FOCUS_CLASS,
@@ -77,7 +77,8 @@ function vaultPayloadFromText(text: string): { title: string; url: string | null
 }
 
 export function ScratchpadPanel() {
-  const { data, saveScratchpad, createTask, appendQuickBullet, createVaultItem } = useOS();
+  const { data } = useOSData();
+  const { saveScratchpad, createTask, appendQuickBullet, createVaultItem } = useOSActions();
   const serverBody = data?.scratchpad?.body ?? '';
   const [draft, setDraft] = useState<string | null>(null);
   const [status, setStatus] = useState<SaveStatus>('Saved');

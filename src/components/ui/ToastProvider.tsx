@@ -14,6 +14,7 @@ import {
 import { FOCUS_CLASS } from '@/components/ui/tokens';
 
 const DEFAULT_DURATION_MS = 5000;
+const MAX_TOAST_QUEUE = 5;
 
 export type ToastAction = {
   label: string;
@@ -35,8 +36,54 @@ type ToastContextValue = {
 
 const ToastContext = createContext<ToastContextValue | null>(null);
 
+function nodeContainsDialog(node: Node): boolean {
+  if (node instanceof HTMLDialogElement) return true;
+  if (node instanceof Element) {
+    return node.tagName === 'DIALOG' || node.querySelector('dialog') !== null;
+  }
+  return false;
+}
+
+function mutationTouchesDialog(record: MutationRecord): boolean {
+  if (record.type === 'attributes') {
+    return (
+      record.target instanceof HTMLDialogElement ||
+      (record.target instanceof Element && record.target.tagName === 'DIALOG')
+    );
+  }
+  if (record.type === 'childList') {
+    for (const node of record.addedNodes) {
+      if (nodeContainsDialog(node)) return true;
+    }
+    for (const node of record.removedNodes) {
+      if (nodeContainsDialog(node)) return true;
+    }
+  }
+  return false;
+}
+
+function getDialogOpenSnapshot(): boolean {
+  if (typeof document === 'undefined') return false;
+  return Boolean(document.querySelector('dialog[open]'));
+}
+
+function getDialogOpenServerSnapshot(): boolean {
+  return false;
+}
+
 function subscribeDialogOpen(onStoreChange: () => void): () => void {
-  const observer = new MutationObserver(onStoreChange);
+  if (typeof document === 'undefined' || !document.body || typeof MutationObserver === 'undefined') {
+    return () => undefined;
+  }
+  let lastOpen = getDialogOpenSnapshot();
+  const observer = new MutationObserver((records) => {
+    if (!records.some(mutationTouchesDialog)) return;
+    const nextOpen = getDialogOpenSnapshot();
+    if (nextOpen !== lastOpen) {
+      lastOpen = nextOpen;
+      onStoreChange();
+    }
+  });
   observer.observe(document.body, {
     subtree: true,
     attributes: true,
@@ -44,14 +91,6 @@ function subscribeDialogOpen(onStoreChange: () => void): () => void {
     childList: true,
   });
   return () => observer.disconnect();
-}
-
-function getDialogOpenSnapshot(): boolean {
-  return Boolean(document.querySelector('dialog[open]'));
-}
-
-function getDialogOpenServerSnapshot(): boolean {
-  return false;
 }
 
 function ToastViewport({
@@ -175,6 +214,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     const incoming: ActiveToast = { ...next, id: idRef.current };
     const current = toastRef.current;
     if (current?.action && !incoming.action) {
+      if (queueRef.current.length >= MAX_TOAST_QUEUE) {
+        queueRef.current.shift();
+      }
       queueRef.current.push(incoming);
       return;
     }

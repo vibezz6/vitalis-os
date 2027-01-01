@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState, type KeyboardEvent } from 'react';
-import { useOS } from '@/components/OSProvider';
+import { useOSActions, useOSData } from '@/components/OSProvider';
 import {
   CARD_CLASS,
   FOCUS_CLASS,
@@ -143,7 +143,8 @@ function weeklyDoneCount(
 }
 
 export function DailyProtocolPanel() {
-  const { data, createHabit, archiveHabit, toggleHabit, updateHabit, refresh } = useOS();
+  const { data } = useOSData();
+  const { createHabit, archiveHabit, toggleHabit, updateHabit, refresh } = useOSActions();
   const [addOpen, setAddOpen] = useState(false);
   const [name, setName] = useState('');
   const [cadence, setCadence] = useState<HabitCadence>('daily');

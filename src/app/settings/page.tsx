@@ -3,6 +3,7 @@
 import {
   Suspense,
   useEffect,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -33,7 +34,7 @@ import { AppShell } from '@/components/AppShell';
 import { SimplicityModeSettingsCard } from '@/features/settings/SimplicityModeSettingsCard';
 import { V2EcosystemSettingsCard } from '@/features/settings/V2EcosystemSettingsCard';
 import { useSimpleMode } from '@/lib/ui/simple-mode';
-import { useOS, type ProfileUpdateInput } from '@/components/OSProvider';
+import { useOSActions, useOSData, useOSMeta, type ProfileUpdateInput } from '@/components/OSProvider';
 import { DesktopCompanionCard } from '@/components/settings/DesktopCompanionCard';
 import {
   formatDateShort,
@@ -271,7 +272,9 @@ function SettingsSkeleton() {
 
 function SettingsView() {
   const searchParams = useSearchParams();
-  const { data, loading, error, refresh } = useOS();
+  const { data } = useOSData();
+  const { loading, error } = useOSMeta();
+  const { refresh } = useOSActions();
   const [active, setActive] = useState<SectionId>('simplicity');
   const { simpleMode } = useSimpleMode();
   const whoopParam = searchParams.get('whoop');
@@ -415,7 +418,8 @@ function syncErrorMessage(code: WhoopErrorCode | null | undefined, raw: string):
 
 function WhoopCard({ data, whoopParam }: { data: OSPayload; whoopParam: string | null }) {
   const router = useRouter();
-  const { syncing, syncMode, syncWhoop, disconnectWhoop } = useOS();
+  const { syncing, syncMode } = useOSMeta();
+  const { syncWhoop, disconnectWhoop } = useOSActions();
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [localSyncError, setLocalSyncError] = useState<string | null>(null);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
@@ -747,7 +751,7 @@ function Field({
 }
 
 function WeighInCard({ data }: { data: OSPayload }) {
-  const { logBodyMetric } = useOS();
+  const { logBodyMetric } = useOSActions();
   const [weight, setWeight] = useState('');
   const [bodyFat, setBodyFat] = useState('');
   const [note, setNote] = useState('');
@@ -886,7 +890,7 @@ function WeighInCard({ data }: { data: OSPayload }) {
 function ProfileCard({ data }: { data: OSPayload }) {
   const profile = data.profile;
   const fallbackTimezone = data.timezone;
-  const { updateProfile } = useOS();
+  const { updateProfile } = useOSActions();
   const [draft, setDraft] = useState<Partial<ProfileForm>>({});
   const [customMode, setCustomMode] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -1226,7 +1230,7 @@ function handleRenameImeEnter(
 }
 
 function LifeOSCard({ data }: { data: OSPayload }) {
-  const { updateHabit, updateGoal, refresh } = useOS();
+  const { updateHabit, updateGoal, refresh } = useOSActions();
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [renameId, setRenameId] = useState<string | null>(null);
@@ -1616,7 +1620,7 @@ function advanceDueDate(dayDate: string, cadence: string): string {
 }
 
 function CommitmentsCard({ data }: { data: OSPayload }) {
-  const { createCommitment, updateCommitment, deleteCommitment } = useOS();
+  const { createCommitment, updateCommitment, deleteCommitment } = useOSActions();
   const [formOpen, setFormOpen] = useState(false);
   const [inactiveOpen, setInactiveOpen] = useState(false);
   const [menuId, setMenuId] = useState<string | null>(null);
@@ -2136,7 +2140,7 @@ function DeleteButton({
 }
 
 function ExercisesDataCard({ data }: { data: OSPayload }) {
-  const { refresh } = useOS();
+  const { refresh } = useOSActions();
   const [open, setOpen] = useState(false);
   const [exercise, setExercise] = useState<ExerciseForm>(EMPTY_EXERCISE);
   const [adding, setAdding] = useState(false);
@@ -2159,6 +2163,14 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
   const [deletedLoading, setDeletedLoading] = useState(false);
   const [deletedError, setDeletedError] = useState<string | null>(null);
   const [restoringId, setRestoringId] = useState<string | null>(null);
+  const deletedFetchControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      deletedFetchControllerRef.current?.abort();
+      deletedFetchControllerRef.current = null;
+    };
+  }, []);
   const lastExportRaw = useSyncExternalStore(
     subscribeLastExport,
     getLastExportSnapshot,
@@ -2764,10 +2776,17 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
             onClick={() => {
               const next = !deletedOpen;
               setDeletedOpen(next);
-              if (!next) return;
+              deletedFetchControllerRef.current?.abort();
+              deletedFetchControllerRef.current = null;
+              if (!next) {
+                setDeletedLoading(false);
+                return;
+              }
+              const controller = new AbortController();
+              deletedFetchControllerRef.current = controller;
               setDeletedLoading(true);
               setDeletedError(null);
-              void fetch('/api/restore', { cache: 'no-store' })
+              void fetch('/api/restore', { cache: 'no-store', signal: controller.signal })
                 .then(async (res) => {
                   if (!res.ok) throw new Error(await readError(res, 'Could not load recently deleted items.'));
                   const json = (await res.json()) as {
@@ -2778,12 +2797,16 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
                       deletedAt: string;
                     }>;
                   };
+                  if (controller.signal.aborted) return;
                   setDeletedItems(json.items ?? []);
                 })
                 .catch((err: unknown) => {
+                  if (controller.signal.aborted) return;
                   setDeletedError(errorText(err, 'Could not load recently deleted items.'));
                 })
-                .finally(() => setDeletedLoading(false));
+                .finally(() => {
+                  if (!controller.signal.aborted) setDeletedLoading(false);
+                });
             }}
             aria-expanded={deletedOpen}
             aria-controls="recently-deleted-panel"
@@ -2998,7 +3021,7 @@ function VaultWebClipperBlock() {
 /* ------------------------------------------------------------------ */
 
 function AccountCard({ email }: { email: string }) {
-  const { signOut } = useOS();
+  const { signOut } = useOSActions();
   const [signingOut, setSigningOut] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
 

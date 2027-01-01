@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState, type KeyboardEvent } from 'react';
-import { useOS } from '@/components/OSProvider';
+import { useOSActions, useOSData } from '@/components/OSProvider';
 import {
   CARD_CLASS,
   FOCUS_CLASS,
@@ -220,8 +220,8 @@ function GoalForm({
 }
 
 export function HorizonsPanel() {
+  const { data } = useOSData();
   const {
-    data,
     createGoal,
     incrementGoal,
     updateGoal,
@@ -230,7 +230,7 @@ export function HorizonsPanel() {
     toggleGoalMilestone,
     updateGoalMilestone,
     deleteGoalMilestone,
-  } = useOS();
+  } = useOSActions();
 
   const [addOpen, setAddOpen] = useState(false);
   const [view, setView] = useState<HorizonsView>('list');

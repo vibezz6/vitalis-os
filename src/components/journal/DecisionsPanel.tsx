@@ -1,7 +1,7 @@
 'use client';
 
 import { useId, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { useOS } from '@/components/OSProvider';
+import { useOSActions, useOSData } from '@/components/OSProvider';
 import { shiftDayDate } from '@/lib/analytics/insights';
 import { formatDateShort } from '@/lib/format';
 import type { Decision, Goal } from '@/types/os';
@@ -105,8 +105,8 @@ function DecisionCard({
   decision: Decision;
   todayDate: string;
   goals: Goal[];
-  updateDecision: ReturnType<typeof useOS>['updateDecision'];
-  deleteDecision: ReturnType<typeof useOS>['deleteDecision'];
+  updateDecision: ReturnType<typeof useOSActions>['updateDecision'];
+  deleteDecision: ReturnType<typeof useOSActions>['deleteDecision'];
 }) {
   const uid = useId();
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -324,7 +324,8 @@ function DecisionCard({
 }
 
 export function DecisionsPanel() {
-  const { data, createDecision, updateDecision, deleteDecision } = useOS();
+  const { data } = useOSData();
+  const { createDecision, updateDecision, deleteDecision } = useOSActions();
   const uid = useId();
   const [filter, setFilter] = useState<Filter>('open');
   const [formOpen, setFormOpen] = useState(false);

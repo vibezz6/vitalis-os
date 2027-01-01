@@ -292,7 +292,10 @@ export interface OSContextValue {
   loading: boolean;
   error: string | null;
   queuedMutationCount: number;
+  failedMutationCount: number;
   focusSyncError: string | null;
+  retryFailedMutations: () => Promise<void>;
+  dismissFailedMutations: (id?: string) => void;
   range: OSRange;
   setRange: (nextRange: OSRange) => void;
   syncing: boolean;
@@ -465,9 +468,21 @@ export interface OSContextValue {
 }
 
 
+export type OSDataContextValue = Pick<
+  OSContextValue,
+  'data' | 'insights' | 'hotInsights'
+>;
+
 export type OSMetaContextValue = Pick<
   OSContextValue,
-  'loading' | 'error' | 'queuedMutationCount' | 'range' | 'setRange' | 'syncing' | 'syncMode'
+  | 'loading'
+  | 'error'
+  | 'queuedMutationCount'
+  | 'failedMutationCount'
+  | 'range'
+  | 'setRange'
+  | 'syncing'
+  | 'syncMode'
 >;
 
 export type OSFocusContextValue = Pick<
@@ -489,6 +504,7 @@ export type OSActionsContextValue = Omit<
   | 'loading'
   | 'error'
   | 'queuedMutationCount'
+  | 'failedMutationCount'
   | 'focusSyncError'
   | 'range'
   | 'syncing'

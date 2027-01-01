@@ -17,7 +17,7 @@ import {
 } from 'react';
 import { Mic, X } from 'lucide-react';
 import { computeElapsedMs, formatFocusClock, useLiveNowMs } from '@/components/AmbientTabController';
-import { useOS } from '@/components/OSProvider';
+import { useOSActions, useOSData, useOSFocus } from '@/components/OSProvider';
 import {
   FOCUS_CLASS,
   INPUT_CLASS,
@@ -258,21 +258,17 @@ export function QuickCapturePalette({
   initialTab?: CaptureTab;
 }) {
   const router = useRouter();
+  const { data } = useOSData();
+  const { activeFocus, startFocus, pauseFocus, resumeFocus, completeFocus, discardFocus } =
+    useOSFocus();
   const {
-    data,
-    activeFocus,
     appendQuickBullet,
     createTask,
     createVaultItem,
     logWater,
-    startFocus,
-    pauseFocus,
-    resumeFocus,
-    completeFocus,
-    discardFocus,
     syncWhoop,
     updateProfile,
-  } = useOS();
+  } = useOSActions();
   const { simpleMode, setSimpleMode } = useSimpleMode();
   const titleId = useId();
   const noteInputId = useId();

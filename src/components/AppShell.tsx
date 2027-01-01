@@ -19,7 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { AmbientTabController } from '@/components/AmbientTabController';
-import { useOS, useOSActions, useOSFocus } from '@/components/OSProvider';
+import { useOSActions, useOSData, useOSFocus, useOSMeta } from '@/components/OSProvider';
 import { QuickCapturePalette, type CaptureTab } from '@/components/QuickCapturePalette';
 import { ShortcutCheatSheet } from '@/components/ShortcutCheatSheet';
 import { ToastProvider, useToast } from '@/components/ui/ToastProvider';
@@ -97,9 +97,11 @@ function AppShellFrame({
 }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { data, loading, syncing, queuedMutationCount, focusSyncError } = useOS();
-  const { activeFocus } = useOSFocus();
-  const { syncWhoop, logWater, undoWater } = useOSActions();
+  const { data } = useOSData();
+  const { loading, syncing, queuedMutationCount, failedMutationCount } = useOSMeta();
+  const { activeFocus, focusSyncError } = useOSFocus();
+  const { syncWhoop, logWater, undoWater, retryFailedMutations, dismissFailedMutations } =
+    useOSActions();
   const { showToast, dismissToast } = useToast();
   const { simpleMode } = useSimpleMode();
   const visibleNavItems = simpleMode ? NAV_ITEMS.filter((item) => item.simple) : NAV_ITEMS;
@@ -108,6 +110,7 @@ function AppShellFrame({
   const [sleepOpen, setSleepOpen] = useState(false);
   const [errorOpen, setErrorOpen] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [retryingFailed, setRetryingFailed] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteInitialTab, setPaletteInitialTab] = useState<CaptureTab>('note');
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -421,6 +424,16 @@ function AppShellFrame({
         : `${queuedMutationCount} changes queued`
       : null;
 
+  async function handleRetryFailedMutations() {
+    if (retryingFailed) return;
+    setRetryingFailed(true);
+    try {
+      await retryFailedMutations();
+    } finally {
+      setRetryingFailed(false);
+    }
+  }
+
   async function handleQuickSync() {
     setLocalError(null);
     const result = await syncWhoop('incremental');
@@ -689,6 +702,37 @@ function AppShellFrame({
           ref={headerRef}
           className="sticky top-0 z-30 w-full border-b border-outline-subtle bg-background/92 backdrop-blur-md lg:border-b-0 lg:bg-transparent lg:backdrop-blur-none"
         >
+          {/* Mobile Failed Sync Recovery Strip */}
+          {failedMutationCount > 0 ? (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-2 border-b border-outline-subtle bg-surface px-4 py-2 font-mono text-[11px] text-on-surface lg:hidden"
+            >
+              <span className="truncate">
+                {failedMutationCount === 1
+                  ? '1 change failed to sync'
+                  : `${failedMutationCount} changes failed to sync`}
+              </span>
+              <span className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={retryingFailed}
+                  onClick={() => void handleRetryFailedMutations()}
+                  className={`rounded-full bg-primary px-2.5 py-1 text-[11px] font-medium text-on-primary disabled:opacity-50 ${FOCUS_CLASS}`}
+                >
+                  {retryingFailed ? 'Retrying…' : 'Retry'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => dismissFailedMutations()}
+                  className={`rounded-full border border-outline-subtle px-2.5 py-1 text-[11px] text-on-surface-muted hover:text-on-surface ${FOCUS_CLASS}`}
+                >
+                  Dismiss
+                </button>
+              </span>
+            </div>
+          ) : null}
+
           {/* Mobile Bar */}
           <div className="flex items-center justify-between gap-2 px-4 py-3 lg:hidden">
             <Link
@@ -729,6 +773,34 @@ function AppShellFrame({
           {/* Desktop Quiet Utility Row */}
           <div className={`mx-auto hidden w-full items-center justify-between gap-3 px-8 pt-4 pb-1 lg:flex ${maxWidthClass}`}>
             <div className="flex items-center gap-2">
+              {failedMutationCount > 0 ? (
+                <div
+                  role="alert"
+                  className="inline-flex min-h-8 items-center gap-2 rounded-full border border-outline bg-surface py-1 pr-1.5 pl-3 font-mono text-[11px] text-on-surface tabular-nums"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-recovery-amber" aria-hidden="true" />
+                  <span>
+                    {failedMutationCount === 1
+                      ? '1 change failed to sync'
+                      : `${failedMutationCount} changes failed to sync`}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={retryingFailed}
+                    onClick={() => void handleRetryFailedMutations()}
+                    className={`rounded-full bg-primary px-2.5 py-0.5 font-body text-[11px] font-medium text-on-primary hover:opacity-90 disabled:opacity-50 ${FOCUS_CLASS}`}
+                  >
+                    {retryingFailed ? 'Retrying…' : 'Retry'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => dismissFailedMutations()}
+                    className={`rounded-full px-2 py-0.5 font-body text-[11px] text-on-surface-muted hover:text-on-surface ${FOCUS_CLASS}`}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              ) : null}
               {osStatusLabel ? (
                 <p
                   role="status"

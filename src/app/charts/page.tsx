@@ -16,7 +16,7 @@ import { ConsistencyHeatmap } from '@/components/charts/ConsistencyHeatmap';
 import { DayTelemetryDrawer } from '@/components/charts/DayTelemetryDrawer';
 import { MacFocusPhysiologyCard } from '@/components/charts/MacFocusPhysiologyCard';
 import { LockInRecoveryCorrelationCard } from '@/features/charts/LockInRecoveryCorrelationCard';
-import { useOS } from '@/components/OSProvider';
+import { useOSActions, useOSData, useOSMeta } from '@/components/OSProvider';
 import {
   computeHorizonExecution,
   getWorkoutLocalDayDate,
@@ -625,7 +625,9 @@ function viewToggleClass(active: boolean): string {
 }
 
 function ChartsRoute() {
-  const { data, insights, loading, error, range, setRange, refresh } = useOS();
+  const { data, insights } = useOSData();
+  const { loading, error, range, setRange } = useOSMeta();
+  const { refresh } = useOSActions();
   const searchParams = useSearchParams();
   const router = useRouter();
   const view = searchParams.get('view') === 'lab' ? 'lab' : 'overview';
@@ -1940,7 +1942,8 @@ function recordValue(
 }
 
 function HydrationRecordsCard({ data, selection }: { data: OSPayload; selection: DaySelection }) {
-  const { syncing, syncWhoop } = useOS();
+  const { syncing } = useOSMeta();
+  const { syncWhoop } = useOSActions();
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const { hydration, whoop, todayDate } = data;
   const { bottleSizeMl, goalBottles, goalMl, byDay } = hydration;

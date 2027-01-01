@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Bell, BellOff, Minus, Moon, Plus, Sun } from 'lucide-react';
-import { useOS, useOSActions } from '@/components/OSProvider';
+import { useOSActions, useOSData } from '@/components/OSProvider';
 import { useToast } from '@/components/ui/ToastProvider';
 import { FOCUS_CLASS } from '@/components/ui/tokens';
 import { isMalexDesktopApp, postDesktopBridgeMessage } from '@/lib/desktop/bridge';
@@ -57,7 +57,7 @@ function extractKeepOpenApps(raw: unknown): string[] {
 export function NightSanctuaryModal({ open, onClose }: NightSanctuaryModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  const { data } = useOS();
+  const { data } = useOSData();
   const { syncWhoop, updateProfile, refresh } = useOSActions();
   const { showToast } = useToast();
 
@@ -73,6 +73,7 @@ export function NightSanctuaryModal({ open, onClose }: NightSanctuaryModalProps)
   const [busy, setBusy] = useState(false);
   const [nowDate, setNowDate] = useState<Date | null>(null);
   const startedForOpenRef = useRef(false);
+  const startAbortRef = useRef<AbortController | null>(null);
   const alarmTime = alarmTimeDraft ?? profileAlarm;
 
   useEffect(() => {
@@ -108,8 +109,17 @@ export function NightSanctuaryModal({ open, onClose }: NightSanctuaryModalProps)
   }, [open]);
 
   useEffect(() => {
+    return () => {
+      startAbortRef.current?.abort();
+      startAbortRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!open) {
       startedForOpenRef.current = false;
+      startAbortRef.current?.abort();
+      startAbortRef.current = null;
       return;
     }
     if (startedForOpenRef.current) return;
@@ -127,9 +137,14 @@ export function NightSanctuaryModal({ open, onClose }: NightSanctuaryModalProps)
     // with accurate closed-app telemetry and alarm state — avoid creating a duplicate ghost row.
     if (desktopOwned) return;
 
+    startAbortRef.current?.abort();
+    const controller = new AbortController();
+    startAbortRef.current = controller;
+
     void fetch('/api/sleep/sanctuary', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
       body: JSON.stringify({
         planned_wake_at: plannedWakeAt,
         alarm_enabled: alarmEnabled,
@@ -139,7 +154,9 @@ export function NightSanctuaryModal({ open, onClose }: NightSanctuaryModalProps)
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((json: { session?: SleepSanctuarySession } | null) => {
-        if (json?.session) setActiveSession(json.session);
+        if (!controller.signal.aborted && json?.session) {
+          setActiveSession(json.session);
+        }
       })
       .catch(() => undefined);
   }, [alarmEnabled, alarmTime, open, whitelist]);

@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { useOS } from '@/components/OSProvider';
+import { useOSData, useOSFocus } from '@/components/OSProvider';
 import {
   FOCUS_CLASS,
   INSET_CLASS,
@@ -181,7 +181,8 @@ function buildFaviconSvg(recoveryScore: number | null): string {
 
 export function AmbientTabController() {
   const pathname = usePathname();
-  const { data, activeFocus, pauseFocus, resumeFocus, completeFocus, discardFocus } = useOS();
+  const { data } = useOSData();
+  const { activeFocus, pauseFocus, resumeFocus, completeFocus, discardFocus } = useOSFocus();
   const liveFocus = Boolean(activeFocus && !activeFocus.pausedAt);
   const nowMs = useLiveNowMs(liveFocus && pathname !== '/today');
   const [finishOpen, setFinishOpen] = useState(false);

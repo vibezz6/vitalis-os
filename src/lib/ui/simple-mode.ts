@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useSyncExternalStore } from 'react';
-import { useOS, useOSActions } from '@/components/OSProvider';
+import { useOSActions, useOSData } from '@/components/OSProvider';
 import { postDesktopBridgeMessage } from '@/lib/desktop/bridge';
 
 const SIMPLE_MODE_STORAGE_KEY = 'malexos:simple-mode:v1';
@@ -56,7 +56,7 @@ export function useSimpleMode(): {
   setSimpleMode: (enabled: boolean) => Promise<{ ok: boolean; error?: string }>;
   toggleSimpleMode: () => Promise<{ ok: boolean; error?: string }>;
 } {
-  const { data } = useOS();
+  const { data } = useOSData();
   const { updateProfile } = useOSActions();
   const localSnap = useSyncExternalStore(
     subscribeSimpleMode,

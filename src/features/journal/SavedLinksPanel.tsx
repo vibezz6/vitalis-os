@@ -2,7 +2,7 @@
 
 import { useMemo, useState, type ClipboardEvent, type FormEvent } from 'react';
 import { Check, ExternalLink, Plus, Trash2 } from 'lucide-react';
-import { useOS } from '@/components/OSProvider';
+import { useOSActions, useOSData } from '@/components/OSProvider';
 import { FOCUS_CLASS, INPUT_CLASS, PRIMARY_PILL_CLASS } from '@/components/ui/tokens';
 import type { VaultItem, VaultKind, VaultStatus } from '@/types/os';
 
@@ -28,7 +28,8 @@ function domainLabel(url: string | null | undefined): string | null {
 }
 
 export function SavedLinksPanel() {
-  const { data, createVaultItem, setVaultItemStatus, deleteVaultItem } = useOS();
+  const { data } = useOSData();
+  const { createVaultItem, setVaultItemStatus, deleteVaultItem } = useOSActions();
   const [filter, setFilter] = useState<'open' | 'done'>('open');
   const [title, setTitle] = useState('');
   const [url, setUrl] = useState('');

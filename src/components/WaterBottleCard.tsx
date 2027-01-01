@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { Undo2 } from 'lucide-react';
-import { useOS } from '@/components/OSProvider';
+import { useOSActions, useOSData } from '@/components/OSProvider';
 import {
   CARD_CLASS,
   FOCUS_CLASS,
@@ -35,7 +35,8 @@ interface WaterBottleCardProps {
 }
 
 export function WaterBottleCard({ dayDate, variant = 'card' }: WaterBottleCardProps) {
-  const { data, logWater, undoWater } = useOS();
+  const { data } = useOSData();
+  const { logWater, undoWater } = useOSActions();
   const [notice, setNotice] = useState('');
   const [error, setError] = useState<string | null>(null);
 

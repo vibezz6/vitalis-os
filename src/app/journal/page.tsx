@@ -4,7 +4,7 @@ import { Suspense, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
-import { useOS } from '@/components/OSProvider';
+import { useOSActions, useOSData, useOSMeta } from '@/components/OSProvider';
 import { FOCUS_CLASS, SECONDARY_PILL_CLASS } from '@/components/ui/tokens';
 import { JournalHistoryDrawer } from '@/features/journal/JournalHistoryDrawer';
 import {
@@ -46,7 +46,9 @@ export default function JournalPage() {
 function JournalRoute() {
   const searchParams = useSearchParams();
   const router = useRouter();
-  const { data, loading, error, refresh, applyEntryUpdate } = useOS();
+  const { data } = useOSData();
+  const { loading, error } = useOSMeta();
+  const { refresh, applyEntryUpdate } = useOSActions();
   const { simpleMode } = useSimpleMode();
 
   const requestedDate = searchParams.get('date');

@@ -5,7 +5,7 @@ import { useId, useMemo, useState, type FormEvent, type KeyboardEvent } from 're
 import { ArrowRight, Check, ChevronDown, Plus, RefreshCw } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { HologramMount } from '@/components/HologramMount';
-import { useOS } from '@/components/OSProvider';
+import { useOSActions, useOSData, useOSMeta } from '@/components/OSProvider';
 import { WaterBottleCard } from '@/components/WaterBottleCard';
 import {
   CARD_CLASS,
@@ -107,7 +107,8 @@ function MorningReadinessCard({
   insights: PersonalInsights | null;
   simpleMode: boolean;
 }) {
-  const { syncing, syncWhoop } = useOS();
+  const { syncing } = useOSMeta();
+  const { syncWhoop } = useOSActions();
   const [syncError, setSyncError] = useState<string | null>(null);
 
   const { primary, pendingCycle } = data.currentVitals;
@@ -357,7 +358,7 @@ function MorningReadinessCard({
 }
 
 function MorningPrioritiesCard({ data }: { data: OSPayload }) {
-  const { createTask, toggleTaskComplete } = useOS();
+  const { createTask, toggleTaskComplete } = useOSActions();
   const inputId = useId();
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -563,7 +564,9 @@ function HomeDashboard({ data, insights }: { data: OSPayload; insights: Personal
 }
 
 export default function HomePage() {
-  const { data, loading, error, refresh, insights } = useOS();
+  const { data, insights } = useOSData();
+  const { loading, error } = useOSMeta();
+  const { refresh } = useOSActions();
   const [retrying, setRetrying] = useState(false);
 
   const retry = async () => {

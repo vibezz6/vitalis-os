@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react';
 import { Camera, Moon, Pause, Play, ShieldCheck, Square } from 'lucide-react';
 import { useLiveNowMs } from '@/components/AmbientTabController';
-import { useOS, useOSActions, useOSFocus } from '@/components/OSProvider';
+import { useOSActions, useOSData, useOSFocus } from '@/components/OSProvider';
 import { useToast } from '@/components/ui/ToastProvider';
 import {
   FOCUS_CLASS,
@@ -20,7 +20,7 @@ import { formatMinutes } from '@/lib/format';
 import { DEFAULT_LOCK_IN_PRESETS, sanitizeLockInPresets, type LockInPreset } from '@/lib/lockin/presets';
 
 export function LockInStudioHeader() {
-  const { data } = useOS();
+  const { data } = useOSData();
   const { activeFocus } = useOSFocus();
   const { startFocus, pauseFocus, resumeFocus, completeFocus } = useOSActions();
   const { showToast } = useToast();

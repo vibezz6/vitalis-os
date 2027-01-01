@@ -38,6 +38,9 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('@/components/OSProvider', () => ({
   useOS: () => osState,
+  useOSData: () => osState,
+  useOSFocus: () => osState,
+  useOSActions: () => osState,
 }));
 
 vi.mock('@/lib/focus-alerts', () => ({

@@ -14,7 +14,7 @@ import {
 } from 'react';
 import { ChevronDown, Search, X } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
-import { useOS } from '@/components/OSProvider';
+import { useOSActions, useOSData, useOSMeta } from '@/components/OSProvider';
 import { MuscleBalanceStrip } from '@/components/workout/MuscleBalanceStrip';
 import { PlateCalculatorPopover } from '@/components/workout/PlateCalculatorPopover';
 import {
@@ -844,7 +844,9 @@ function deriveFocus(draft: WorkoutDraft): string | null {
 }
 
 export default function WorkoutPage() {
-  const { data, loading, error, refresh } = useOS();
+  const { data } = useOSData();
+  const { loading, error } = useOSMeta();
+  const { refresh } = useOSActions();
 
   return (
     <AppShell>
@@ -869,7 +871,7 @@ export default function WorkoutPage() {
 }
 
 function WorkoutWorkspace({ data }: { data: OSPayload }) {
-  const { insights } = useOS();
+  const { insights } = useOSData();
   const { simpleMode } = useSimpleMode();
   const userId = data.user.id;
   const recovery = toNumber(data.currentVitals.primary?.recovery_score);
@@ -1128,7 +1130,8 @@ function WhoopFeed({
   whoopToSession: Map<string, SessionWithSets>;
   onLogStrength: (workout: WhoopWorkout) => void;
 }) {
-  const { syncWhoop, syncing } = useOS();
+  const { syncing } = useOSMeta();
+  const { syncWhoop } = useOSActions();
   const [filter, setFilter] = useState<FeedFilter>('all');
   const [visibleCount, setVisibleCount] = useState(FEED_PAGE_SIZE);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -1679,7 +1682,8 @@ function TrainingLog({
   onFinished: (summary: SessionSummary) => void;
   onDismissSummary: () => void;
 }) {
-  const { refresh, insights } = useOS();
+  const { insights } = useOSData();
+  const { refresh } = useOSActions();
   const uid = useId();
 
   const prBySlug = useMemo(
@@ -3161,7 +3165,7 @@ function RecentSessions({
   sessionToWhoop: Map<string, WhoopWorkout>;
   onRepeat: (session: SessionWithSets) => void;
 }) {
-  const { refresh, updateWorkoutSession } = useOS();
+  const { refresh, updateWorkoutSession } = useOSActions();
   const uid = useId();
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
@@ -3683,7 +3687,7 @@ function groupBenchmarks(rows: Benchmark[]): BenchmarkGroup[] {
 }
 
 function BenchmarksPanel({ data }: { data: OSPayload }) {
-  const { createBenchmark, deleteBenchmark } = useOS();
+  const { createBenchmark, deleteBenchmark } = useOSActions();
   const uid = useId();
   const [open, setOpen] = useState(false);
   const [formOpen, setFormOpen] = useState(false);

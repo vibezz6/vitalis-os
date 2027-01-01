@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useState } from 'react';
 import { AppShell } from '@/components/AppShell';
-import { useOS } from '@/components/OSProvider';
+import { useOSActions, useOSData, useOSFocus, useOSMeta } from '@/components/OSProvider';
 import { DailyProtocolPanel } from '@/components/today/DailyProtocolPanel';
 import { HorizonsPanel } from '@/components/today/HorizonsPanel';
 import { ScratchpadPanel } from '@/components/today/ScratchpadPanel';
@@ -106,7 +106,7 @@ function TodayWorkbench({
   legacyVaultView: boolean;
   insights: PersonalInsights | null;
 }) {
-  const { activeFocus, pauseFocus, resumeFocus } = useOS();
+  const { activeFocus, pauseFocus, resumeFocus } = useOSFocus();
   const { simpleMode } = useSimpleMode();
   const router = useRouter();
   const todayDate = data.todayDate;
@@ -209,7 +209,9 @@ function TodayWorkbench({
 }
 
 function TodayRoute() {
-  const { data, loading, error, refresh, insights } = useOS();
+  const { data, insights } = useOSData();
+  const { loading, error } = useOSMeta();
+  const { refresh } = useOSActions();
   const searchParams = useSearchParams();
   const [retrying, setRetrying] = useState(false);
   const legacyVaultView = searchParams.get('view') === 'vault';

@@ -1,7 +1,7 @@
 'use client';
 
 import { useId, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { useOS } from '@/components/OSProvider';
+import { useOSActions, useOSData } from '@/components/OSProvider';
 import { computeExperimentReport, shiftDayDate } from '@/lib/analytics/insights';
 import {
   formatDateShort,
@@ -353,7 +353,8 @@ function emptyForm(todayDate: string): FormState {
 }
 
 export function ExperimentsPanel() {
-  const { data, createExperiment, updateExperiment, logExperimentDay, deleteExperiment } = useOS();
+  const { data } = useOSData();
+  const { createExperiment, updateExperiment, logExperimentDay, deleteExperiment } = useOSActions();
   const uid = useId();
   const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState<FormState>(() => emptyForm(data?.todayDate ?? ''));

@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useId, useMemo, useState, type FormEvent } from 'react';
 import { AppShell } from '@/components/AppShell';
-import { useOS } from '@/components/OSProvider';
+import { useOSActions, useOSData } from '@/components/OSProvider';
 import type { VaultKind } from '@/types/os';
 
 const FOCUS_CLASS =
@@ -117,7 +117,8 @@ function CaptureForm({
   searchParams: { get: (name: string) => string | null; toString: () => string };
   onClipAnother: () => void;
 }) {
-  const { data, createVaultItem } = useOS();
+  const { data } = useOSData();
+  const { createVaultItem } = useOSActions();
   const seed = useMemo(() => seedFromParams(searchParams), [searchParams]);
   const titleId = useId();
   const urlId = useId();
