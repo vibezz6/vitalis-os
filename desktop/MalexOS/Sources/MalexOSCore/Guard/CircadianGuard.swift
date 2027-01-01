@@ -19,6 +19,7 @@ public final class CircadianGuard: CircadianGuarding {
     private var windDownTimer: Timer?
     private var scheduledWindDownAt: Date?
     private var presentation: PresentationSnapshot = .clear
+    private var isSleepModeSuppressed = false
     private var deepWorkStreakSec = 0
     private var lastSampleAt: Date?
     private var lastDeepWorkAppName = "this app"
@@ -57,11 +58,22 @@ public final class CircadianGuard: CircadianGuarding {
         rescheduleWindDownTimer()
     }
 
+    public func setSleepModeSuppressed(_ suppressed: Bool) {
+        isSleepModeSuppressed = suppressed
+        if suppressed {
+            frictionSheet.dismiss()
+            frictionEpisodeActive = false
+            cancelWindDownTimer()
+        } else {
+            rescheduleWindDownTimer()
+        }
+    }
+
     public func handleSample(_ sample: LiveSampleSnapshot, status: DesktopStatus?) {
         if let status {
             latestStatus = status
         }
-        guard enabledProvider() else {
+        guard enabledProvider(), !isSleepModeSuppressed else {
             cancelWindDownTimer()
             return
         }
@@ -89,6 +101,10 @@ public final class CircadianGuard: CircadianGuarding {
     }
 
     public func handleMorningWake(status: DesktopStatus) {
+        handleMorningWake(status: status, skipWhoopSync: false)
+    }
+
+    public func handleMorningWake(status: DesktopStatus, skipWhoopSync: Bool) {
         latestStatus = status
         guard enabledProvider() else { return }
 
@@ -103,7 +119,7 @@ public final class CircadianGuard: CircadianGuarding {
 
         Task { @MainActor in
             var briefingStatus = status
-            if status.wakeBriefing.firstMorningSyncNeeded, let api = self.api {
+            if !skipWhoopSync, status.wakeBriefing.firstMorningSyncNeeded, let api = self.api {
                 _ = try? await api.postWhoopSync()
                 if let refreshed = try? await api.fetchStatus() {
                     briefingStatus = refreshed
@@ -261,13 +277,7 @@ public final class CircadianGuard: CircadianGuarding {
     }
 
     nonisolated public static func parseISO8601(_ value: String?) -> Date? {
-        guard let value, !value.isEmpty else { return nil }
-        let withFraction = ISO8601DateFormatter()
-        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = withFraction.date(from: value) { return date }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        return plain.date(from: value)
+        MalexFormatters.parseISO8601(value)
     }
 
     // MARK: - Runtime
@@ -385,8 +395,10 @@ public final class CircadianGuard: CircadianGuarding {
     }
 
     private func rescheduleWindDownTimer() {
-        cancelWindDownTimer()
-        guard enabledProvider() else { return }
+        guard enabledProvider(), !isSleepModeSuppressed else {
+            cancelWindDownTimer()
+            return
+        }
 
         let now = Date()
         let suggested = latestStatus.flatMap { Self.parseISO8601($0.circadian.suggestedWindDownAt) }
@@ -395,6 +407,12 @@ public final class CircadianGuard: CircadianGuarding {
             suggestedWindDownAt: suggested,
             alreadyFiredDay: windDownFiredDay
         )
+        if windDownTimer != nil,
+           let existing = scheduledWindDownAt,
+           abs(existing.timeIntervalSince(fireDate)) < 1.0 {
+            return
+        }
+        cancelWindDownTimer()
         scheduledWindDownAt = fireDate
         let delay = max(0.5, fireDate.timeIntervalSince(now))
         let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in

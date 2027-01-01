@@ -15,7 +15,14 @@ import {
   readFocusAlertPrefs,
   sendFocusCompleteNotification,
 } from '@/lib/focus-alerts';
+import {
+  elapsedFocusMs as computeElapsedMs,
+  formatFocusClock,
+} from '@/lib/focus/clock';
+import { toNum } from '@/lib/math';
 import type { ActiveFocusSession } from '@/types/os';
+
+export { computeElapsedMs, formatFocusClock };
 
 const STRIP_BTN_CLASS = SECONDARY_PILL_CLASS;
 const QUIET_ACTION_CLASS = QUIET_PILL_CLASS;
@@ -23,50 +30,7 @@ const RATING_BTN_CLASS = `inline-flex min-h-11 min-w-11 items-center justify-cen
 const SAVE_BTN_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full border border-outline bg-surface-container-low px-3 font-body text-[12px] font-medium text-on-surface transition-colors duration-100 hover:border-outline ${FOCUS_CLASS}`;
 const FOCUS_RATINGS = [1, 2, 3, 4, 5] as const;
 
-function toNum(value: number | string | null | undefined): number | null {
-  if (value == null) return null;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
-}
 
-function pad2(value: number): string {
-  return String(value).padStart(2, '0');
-}
-
-function formatMmSs(totalSeconds: number): string {
-  const safe = Math.max(0, Math.floor(totalSeconds));
-  const minutes = Math.floor(safe / 60);
-  const seconds = safe % 60;
-  return `${pad2(minutes)}:${pad2(seconds)}`;
-}
-
-function formatElapsedClock(elapsedMs: number): string {
-  const totalSeconds = Math.max(0, Math.floor(elapsedMs / 1000));
-  if (totalSeconds >= 3600) {
-    const hours = Math.floor(totalSeconds / 3600);
-    const minutes = Math.floor((totalSeconds % 3600) / 60);
-    const seconds = totalSeconds % 60;
-    return `${hours}:${pad2(minutes)}:${pad2(seconds)}`;
-  }
-  return formatMmSs(totalSeconds);
-}
-
-export function computeElapsedMs(focus: ActiveFocusSession, nowMs: number): number {
-  if (focus.pausedAt) return focus.accumulatedMs;
-  return focus.accumulatedMs + Math.max(0, nowMs - Date.parse(focus.startedAt));
-}
-
-export function formatFocusClock(focus: ActiveFocusSession, nowMs: number): string {
-  const elapsedMs = computeElapsedMs(focus, nowMs);
-  if ((focus.mode === 'countdown' || focus.mode === 'pomodoro') && focus.plannedMin) {
-    const plannedMs = focus.plannedMin * 60_000;
-    if (elapsedMs > plannedMs) {
-      return `+${formatMmSs((elapsedMs - plannedMs) / 1000)}`;
-    }
-    return formatMmSs(Math.ceil((plannedMs - elapsedMs) / 1000));
-  }
-  return formatElapsedClock(elapsedMs);
-}
 
 function recoveryDotColor(score: number): string {
   if (score >= 67) return '#1FD66C';

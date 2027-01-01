@@ -280,6 +280,8 @@ describe('proxy desktop allowlist', () => {
       '/api/desktop/sync-whoop',
       '/api/desktop/day-markdown',
       '/api/desktop/search',
+      '/api/sleep/sanctuary',
+      '/api/integrations/malex-math',
     ]);
 
     expect(isDesktopAuthBypass('/api/desktop/status', 'GET', VALID_BEARER)).toBe(true);

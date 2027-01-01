@@ -26,7 +26,9 @@ let package = Package(
                 .linkedFramework("CoreAudio"),
                 .linkedFramework("ScreenCaptureKit"),
                 .linkedFramework("ApplicationServices"),
-                .linkedFramework("Security")
+                .linkedFramework("Security"),
+                .linkedFramework("IOKit"),
+                .linkedFramework("AVFoundation")
             ]
         ),
         .executableTarget(

@@ -167,12 +167,67 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
     }
 
     deinit {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        focusTickTimer?.invalidate()
+        focusCompletionTimer?.invalidate()
         if let popoverKeyMonitor {
             NSEvent.removeMonitor(popoverKeyMonitor)
         }
         for observer in popoverObservers {
             NotificationCenter.default.removeObserver(observer)
         }
+    }
+
+    /// v2 Command-bus convenience initializer — eliminates 38-closure plumbing at call sites.
+    public convenience init(
+        onCommand: @escaping (MalexCommand) -> Void,
+        onLoadSnapThumbnail: @escaping (String) -> NSImage? = { _ in nil },
+        recentSnapsProvider: @escaping @Sendable () -> [SnapIndexEntry] = { [] },
+        snapTodayCountProvider: @escaping @Sendable () -> Int = { 0 },
+        externalPIDProvider: @escaping () -> pid_t? = { nil }
+    ) {
+        self.init(
+            onHydrateBottle: { onCommand(.hydrateBottle) },
+            onToggleFocus: { onCommand(.toggleFocus) },
+            onOpenSpotlight: { onCommand(.openSpotlight) },
+            onScreenOCR: { pid in onCommand(.captureSnapWindow(targetAppPID: pid)) },
+            onRegionOCR: { pid in onCommand(.captureSnapRegion(targetAppPID: pid)) },
+            onLockMorningPlan: { promote in onCommand(.lockMorningPlan(promoteYesterdayDrafts: promote)) },
+            onKeepMit1: { onCommand(.keepMit1) },
+            onCloseDay: { onCommand(.closeDay) },
+            onSaveDayCheckin: { day, energy in onCommand(.saveDayCheckin(dayRating: day, energyLevel: energy)) },
+            onHarvestUnlogged: { onCommand(.harvestUnloggedDeepWork) },
+            onTogglePause: { onCommand(.toggleTrackingPause) },
+            onToggleHologram: { onCommand(.toggleHologram) },
+            onOpenMain: { onCommand(.openMainWindow(path: nil)) },
+            onOpenPreferences: { onCommand(.openPreferences) },
+            onQuit: { onCommand(.quitApp) },
+            onHydrateHalf: { onCommand(.hydrateHalf) },
+            onHydrateUndo: { onCommand(.hydrateUndo) },
+            onToggleHabit: { id, done in onCommand(.toggleHabit(habitId: id, completed: done)) },
+            onStartFocusPreset: { subject, mode, planned in
+                onCommand(.startFocusPreset(subject: subject, mode: mode, plannedMin: planned))
+            },
+            onPauseResumeFocus: { onCommand(.pauseResumeFocus) },
+            onStopFocusWithRating: { rating in onCommand(.stopFocus(rating: rating)) },
+            onCompleteTask: { taskId in onCommand(.completeTask(taskId: taskId)) },
+            onStartMitFocus: { title, taskId in onCommand(.startMitFocus(title: title, taskId: taskId)) },
+            onSyncWhoop: { onCommand(.syncWhoop) },
+            onToggleFocusPill: { onCommand(.toggleFocusPill) },
+            onInlineCaptureNote: { text in onCommand(.inlineCaptureNote(text)) },
+            onInlineCaptureTask: { title, isPriority in onCommand(.inlineCaptureTask(title: title, isPriority: isPriority)) },
+            onInlineAppendScratchpad: { text in onCommand(.inlineAppendScratchpad(text)) },
+            onExtendFocus: { onCommand(.extendFocus(minutes: 5)) },
+            onCopySnapImage: { id in onCommand(.copySnapImage(id: id)) },
+            onCopySnapText: { id in onCommand(.copySnapText(id: id)) },
+            onRevealSnap: { id in onCommand(.revealSnap(id: id)) },
+            onDeleteSnap: { id in onCommand(.deleteSnap(id: id)) },
+            onOpenSnapsFolder: { onCommand(.openSnapsFolder) },
+            onLoadSnapThumbnail: onLoadSnapThumbnail,
+            recentSnapsProvider: recentSnapsProvider,
+            snapTodayCountProvider: snapTodayCountProvider,
+            externalPIDProvider: externalPIDProvider
+        )
     }
 
     /// Stable popover size: width 384, height `min(620, visibleFrame.height - 16)`.
@@ -191,36 +246,7 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
 
     /// Rebuilds status after Pause Tracking without dropping Capture-tab fields.
     nonisolated public static func copyingTrackingPaused(_ paused: Bool, onto status: DesktopStatus) -> DesktopStatus {
-        DesktopStatus(
-            ok: status.ok,
-            serverTime: status.serverTime,
-            todayDate: status.todayDate,
-            timezone: status.timezone,
-            displayName: status.displayName,
-            desktop: DesktopStatus.DesktopInfo(
-                connected: status.desktop.connected,
-                deviceId: status.desktop.deviceId,
-                label: status.desktop.label,
-                lastSeenAt: status.desktop.lastSeenAt,
-                activeDeviceCount: status.desktop.activeDeviceCount,
-                trackingPaused: paused,
-                presence: status.desktop.presence
-            ),
-            whoop: status.whoop,
-            vitals: status.vitals,
-            hydration: status.hydration,
-            focus: status.focus,
-            tasks: status.tasks,
-            habits: status.habits,
-            todayMac: status.todayMac,
-            circadian: status.circadian,
-            wakeBriefing: status.wakeBriefing,
-            recentRecoveries: status.recentRecoveries,
-            rituals: status.rituals,
-            yesterdayMac: status.yesterdayMac,
-            recentNotes: status.recentNotes,
-            scratchpadPreview: status.scratchpadPreview
-        )
+        status.withTrackingPaused(paused)
     }
 
     public func apply(status: DesktopStatus) {

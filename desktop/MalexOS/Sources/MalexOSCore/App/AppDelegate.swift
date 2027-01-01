@@ -32,11 +32,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
     private var presentationGuard: PresentationGuard?
     private var focusLock: FocusLockController?
     private var focusIdle: FocusIdleController?
+    private var sleepSanctuary: SleepSanctuaryEngine?
+    private var lockInEngine: LockInSessionEngine?
     private var lastPolledAt: Date?
     private var lastStatusFingerprint: StatusSyncFingerprint?
     private var lastResumedEventAt: Date?
     private var webDataPollTask: Task<Void, Never>?
     private var telemetryPollTask: Task<Void, Never>?
+    private var hibernateObserver: NSObjectProtocol?
 
     public override init() {
         super.init()
@@ -118,9 +121,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             },
             onFocusStarted: { [weak self] in
                 self?.circadian?.notifyFocusStarted()
+                self?.activityMonitor?.setLockInActive(true)
             },
             onFocusStopped: { [weak self] in
                 self?.circadian?.notifyFocusStopped()
+                self?.activityMonitor?.setLockInActive(false)
+                if let config = self?.config {
+                    FocusModeHook.runLockInEnd(config: config)
+                }
             }
         )
         self.dispatcher = dispatcher
@@ -184,6 +192,62 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             }
         )
         self.focusIdle = focusIdle
+
+        let sleepSanctuary = SleepSanctuaryEngine()
+        sleepSanctuary.onEnteredSleep = { [weak self] live in
+            guard let self else { return }
+            self.activityMonitor?.setSleepModeSuspended(true)
+            self.circadian?.setSleepModeSuppressed(true)
+            self.poller?.setSleepModeActive(true)
+            self.hologram?.setVisible(false)
+            self.hibernateHiddenWindow()
+            if let config = self.config {
+                FocusModeHook.runSleepStart(config: config)
+            }
+            Task { @MainActor [weak self] in
+                guard let api = self?.api, api.hasCredentials() else { return }
+                let req = SleepSanctuaryStartRequest(
+                    id: live.sessionId,
+                    startedAt: MalexFormatters.formatISO8601UTC(live.startedAt),
+                    plannedWakeAt: live.plannedWakeAt.map { MalexFormatters.formatISO8601UTC($0) },
+                    appsClosedCount: live.closeReport.closedCount,
+                    appsKeptOpen: live.closeReport.keptOpenNames + live.closeReport.refusedToQuitNames,
+                    defaultWakeHhmm: live.alarm.hhmmString
+                )
+                _ = try? await api.startSleepSanctuary(req)
+            }
+        }
+        sleepSanctuary.onExitedSleep = { [weak self] completion in
+            guard let self else { return }
+            self.activityMonitor?.setSleepModeSuspended(false)
+            self.circadian?.setSleepModeSuppressed(false)
+            self.poller?.setSleepModeActive(false)
+            if let config = self.config {
+                FocusModeHook.runSleepEnd(config: config)
+                self.hologram?.setVisible(config.hologramVisible)
+            }
+            Task { @MainActor [weak self] in
+                guard let self, let api = self.api, api.hasCredentials() else { return }
+                let req = SleepSanctuaryCompleteRequest(
+                    id: completion.sessionId,
+                    actualWakeAt: MalexFormatters.formatISO8601UTC(completion.actualWakeAt),
+                    wakeSource: completion.wakeSource,
+                    alarmSnoozes: completion.alarmSnoozes
+                )
+                _ = try? await api.completeSleepSanctuary(req)
+                if completion.wakeSource == .whoopEarly || completion.wakeSource == .alarm {
+                    _ = try? await api.postWhoopSync()
+                    self.poller?.pollNow()
+                    self.mainWindow?.load(path: "/")
+                }
+            }
+        }
+        self.sleepSanctuary = sleepSanctuary
+
+        let lockInEngine = LockInSessionEngine(
+            idleThresholdProvider: { AppConfig.shared.idleThresholdSec }
+        )
+        self.lockInEngine = lockInEngine
 
         let activityMonitor = ActivityMonitorService(
             api: api,
@@ -272,164 +336,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         self.ocr = ocr
 
         let statusItem = StatusItemController(
-            onHydrateBottle: { [weak self] in
-                Task { @MainActor in
-                    _ = await self?.dispatcher?.hydrateBottle()
-                }
-            },
-            onToggleFocus: { [weak self] in
-                Task { @MainActor in
-                    _ = await self?.dispatcher?.toggleFocus(currentStatus: self?.poller?.latestStatus)
-                }
-            },
-            onOpenSpotlight: { [weak self] in
-                self?.spotlight?.toggleSpotlight()
-            },
-            onScreenOCR: { [weak self] pid in
-                self?.captureSnap(mode: .window, targetAppPID: pid)
-            },
-            onRegionOCR: { [weak self] pid in
-                self?.captureSnap(mode: .region, targetAppPID: pid)
-            },
-            onLockMorningPlan: { [weak self] promote in
-                Task { @MainActor in
-                    await self?.lockMorningPlan(promoteYesterdayDrafts: promote)
-                }
-            },
-            onKeepMit1: { [weak self] in
-                Task { @MainActor in
-                    await self?.keepMit1()
-                }
-            },
-            onCloseDay: { [weak self] in
-                self?.presentEveningShutdown()
-            },
-            onSaveDayCheckin: { [weak self] dayRating, energyLevel in
-                Task { @MainActor in
-                    await self?.saveInlineDayCheckin(dayRating: dayRating, energyLevel: energyLevel)
-                }
-            },
-            onHarvestUnlogged: { [weak self] in
-                Task { @MainActor in
-                    await self?.harvestUnloggedDeepWork()
-                }
-            },
-            onTogglePause: { [weak self] in
-                self?.toggleTrackingPause()
-            },
-            onToggleHologram: { [weak self] in
-                guard let self, let hologram = self.hologram else { return }
-                let next = !hologram.isVisible
-                hologram.setVisible(next)
-                self.config?.hologramVisible = next
-            },
-            onOpenMain: { [weak self] in
-                self?.mainWindow?.showMainWindow()
-            },
-            onOpenPreferences: { [weak self] in
-                self?.showPreferences()
-            },
-            onQuit: {
-                NSApp.terminate(nil)
-            },
-            onHydrateHalf: { [weak self] in
-                Task { @MainActor in
-                    _ = await self?.dispatcher?.hydrateHalf()
-                }
-            },
-            onHydrateUndo: { [weak self] in
-                Task { @MainActor in
-                    await self?.undoLastBottle()
-                }
-            },
-            onToggleHabit: { [weak self] habitId, completed in
-                Task { @MainActor in
-                    _ = await self?.dispatcher?.toggleHabit(habitId: habitId, completed: completed)
-                }
-            },
-            onStartFocusPreset: { [weak self] subject, mode, plannedMin in
-                Task { @MainActor in
-                    _ = await self?.dispatcher?.startFocus(
-                        subject: subject,
-                        kind: "deep_work",
-                        mode: mode,
-                        plannedMin: plannedMin
-                    )
-                }
-            },
-            onPauseResumeFocus: { [weak self] in
-                Task { @MainActor in
-                    _ = await self?.dispatcher?.pauseOrResumeFocus(currentStatus: self?.poller?.latestStatus)
-                }
-            },
-            onStopFocusWithRating: { [weak self] rating in
-                Task { @MainActor in
-                    _ = await self?.dispatcher?.stopFocus(rating: rating)
-                }
-            },
-            onCompleteTask: { [weak self] taskId in
-                Task { @MainActor in
-                    _ = await self?.dispatcher?.completeTask(taskId: taskId, done: true)
-                }
-            },
-            onStartMitFocus: { [weak self] title, taskId in
-                Task { @MainActor in
-                    _ = await self?.dispatcher?.startFocus(
-                        subject: title,
-                        kind: "deep_work",
-                        mode: "countdown",
-                        plannedMin: 50,
-                        taskId: taskId
-                    )
-                }
-            },
-            onSyncWhoop: { [weak self] in
-                Task { @MainActor in
-                    _ = await self?.dispatcher?.syncWhoop()
-                }
-            },
-            onToggleFocusPill: { [weak self] in
-                guard let self, let config = self.config else { return }
-                let next = !config.focusPillEnabled
-                config.focusPillEnabled = next
-                self.focusPill?.setEnabled(next)
-                self.statusItem?.applyFocusPillEnabled(next)
-            },
-            onInlineCaptureNote: { [weak self] text in
-                Task { @MainActor in
-                    await self?.performInlineCaptureNote(text)
-                }
-            },
-            onInlineCaptureTask: { [weak self] title, isPriority in
-                Task { @MainActor in
-                    await self?.performInlineCaptureTask(title, isPriority: isPriority)
-                }
-            },
-            onInlineAppendScratchpad: { [weak self] text in
-                Task { @MainActor in
-                    await self?.performInlineAppendScratchpad(text)
-                }
-            },
-            onExtendFocus: { [weak self] in
-                Task { @MainActor in
-                    await self?.performExtendFocus()
-                }
-            },
-            onCopySnapImage: { [weak self] id in
-                _ = self?.archiveStore?.copyImageToPasteboard(id: id)
-            },
-            onCopySnapText: { [weak self] id in
-                _ = self?.archiveStore?.copyTextToPasteboard(id: id)
-            },
-            onRevealSnap: { [weak self] id in
-                self?.archiveStore?.revealInFinder(id: id)
-            },
-            onDeleteSnap: { [weak self] id in
-                try? self?.archiveStore?.deleteSnap(id: id)
-                self?.statusItem?.refreshRecentSnaps()
-            },
-            onOpenSnapsFolder: { [weak self] in
-                self?.archiveStore?.openFolder()
+            onCommand: { [weak self] command in
+                self?.dispatchCommand(command)
             },
             onLoadSnapThumbnail: { id in
                 archiveStore.thumbnail(id: id)
@@ -508,7 +416,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             }
         }
 
-        NotificationCenter.default.addObserver(
+        hibernateObserver = NotificationCenter.default.addObserver(
             forName: .malexHibernateWindow,
             object: nil,
             queue: .main
@@ -627,11 +535,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
     public func applicationWillTerminate(_ notification: Notification) {
         // Duplicate launch never acquired the lock and never started services.
         guard singleInstanceLock != nil else { return }
+        sleepSanctuary?.cleanupOnTerminate()
         activityMonitor?.flushNow()
         hotKeyCenter?.unregisterAll()
         frontmostTracker?.stop()
         screenLockObserver?.stop()
         poller?.stop()
+        if let hibernateObserver {
+            NotificationCenter.default.removeObserver(hibernateObserver)
+            self.hibernateObserver = nil
+        }
         webDataPollTask?.cancel()
         telemetryPollTask?.cancel()
         webDataPollTask = nil
@@ -955,15 +868,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         }
     }
 
-    private func performExtendFocus() async {
+    private func performExtendFocus(minutes: Int = 5) async {
         guard isPaired() else {
             statusItem?.showFeedback(HUDToastCopy.pairFirst, isError: true)
             return
         }
-        let result = await dispatcher?.extendFocus(minutes: 5)
+        let result = await dispatcher?.extendFocus(minutes: minutes)
         switch result {
         case .success:
-            statusItem?.showFeedback("Extended focus +5m")
+            statusItem?.showFeedback("Extended focus +\(minutes)m")
         case .failure(let error):
             statusItem?.showFeedback(error.localizedDescription, isError: true)
         case .none:
@@ -1038,29 +951,130 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
     private func handleMorningWake() {
         Task { @MainActor [weak self] in
             guard let self, let api = self.api else { return }
-            guard let fresh = try? await api.fetchStatus() else { return }
+            guard var fresh = try? await api.fetchStatus() else { return }
             self.lastPolledAt = Date()
             self.applyStatus(fresh)
-            self.circadian?.handleMorningWake(status: fresh)
-            self.mirror?.syncToday(dayDate: fresh.todayDate, force: true)
             if fresh.wakeBriefing.firstMorningSyncNeeded {
-                await self.repollAfterMorningWhoopSync(previous: fresh)
+                _ = try? await api.postWhoopSync()
+                if let synced = try? await api.fetchStatus() {
+                    fresh = synced
+                    self.lastPolledAt = Date()
+                    self.applyStatus(synced)
+                }
             }
+            self.circadian?.handleMorningWake(status: fresh, skipWhoopSync: true)
+            self.mirror?.syncToday(dayDate: fresh.todayDate, force: true)
         }
     }
 
-    private func repollAfterMorningWhoopSync(previous: DesktopStatus) async {
-        guard let api else { return }
-        for _ in 0..<12 {
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
-            guard let updated = try? await api.fetchStatus() else { continue }
-            lastPolledAt = Date()
-            applyStatus(updated)
-            if updated.whoop.lastSyncedAt != previous.whoop.lastSyncedAt
-                || updated.vitals.recoveryScore != previous.vitals.recoveryScore
-                || updated.wakeBriefing.firstMorningSyncNeeded == false {
-                return
+    public func dispatchCommand(_ command: MalexCommand) {
+        switch command {
+        case .hydrateBottle:
+            Task { @MainActor in _ = await self.dispatcher?.hydrateBottle() }
+        case .hydrateHalf:
+            Task { @MainActor in _ = await self.dispatcher?.hydrateHalf() }
+        case .hydrateUndo:
+            Task { @MainActor in await self.undoLastBottle() }
+        case .toggleFocus:
+            Task { @MainActor in _ = await self.dispatcher?.toggleFocus(currentStatus: self.poller?.latestStatus) }
+        case .startFocusPreset(let subject, let mode, let plannedMin):
+            Task { @MainActor in
+                _ = await self.dispatcher?.startFocus(
+                    subject: subject,
+                    kind: "deep_work",
+                    mode: mode,
+                    plannedMin: plannedMin
+                )
             }
+        case .pauseResumeFocus:
+            Task { @MainActor in _ = await self.dispatcher?.pauseOrResumeFocus(currentStatus: self.poller?.latestStatus) }
+        case .stopFocus(let rating):
+            Task { @MainActor in _ = await self.dispatcher?.stopFocus(rating: rating) }
+        case .extendFocus(let minutes):
+            Task { @MainActor in await self.performExtendFocus(minutes: minutes) }
+        case .startMitFocus(let title, let taskId):
+            Task { @MainActor in
+                _ = await self.dispatcher?.startFocus(
+                    subject: title,
+                    kind: "deep_work",
+                    mode: "countdown",
+                    plannedMin: 50,
+                    taskId: taskId
+                )
+            }
+        case .toggleFocusPill:
+            guard let config else { return }
+            let next = !config.focusPillEnabled
+            config.focusPillEnabled = next
+            focusPill?.setEnabled(next)
+            statusItem?.applyFocusPillEnabled(next)
+        case .toggleHabit(let habitId, let completed):
+            Task { @MainActor in _ = await self.dispatcher?.toggleHabit(habitId: habitId, completed: completed) }
+        case .completeTask(let taskId):
+            Task { @MainActor in _ = await self.dispatcher?.completeTask(taskId: taskId, done: true) }
+        case .openSpotlight:
+            spotlight?.toggleSpotlight()
+        case .captureSnapWindow(let pid):
+            captureSnap(mode: .window, targetAppPID: pid)
+        case .captureSnapRegion(let pid):
+            captureSnap(mode: .region, targetAppPID: pid)
+        case .inlineCaptureNote(let text):
+            Task { @MainActor in await self.performInlineCaptureNote(text) }
+        case .inlineCaptureTask(let title, let isPriority):
+            Task { @MainActor in await self.performInlineCaptureTask(title, isPriority: isPriority) }
+        case .inlineAppendScratchpad(let text):
+            Task { @MainActor in await self.performInlineAppendScratchpad(text) }
+        case .copySnapImage(let id):
+            _ = archiveStore?.copyImageToPasteboard(id: id)
+        case .copySnapText(let id):
+            _ = archiveStore?.copyTextToPasteboard(id: id)
+        case .revealSnap(let id):
+            archiveStore?.revealInFinder(id: id)
+        case .deleteSnap(let id):
+            try? archiveStore?.deleteSnap(id: id)
+            statusItem?.refreshRecentSnaps()
+        case .openSnapsFolder:
+            archiveStore?.openFolder()
+        case .syncWhoop:
+            Task { @MainActor in _ = await self.dispatcher?.syncWhoop() }
+        case .lockMorningPlan(let promote):
+            Task { @MainActor in await self.lockMorningPlan(promoteYesterdayDrafts: promote) }
+        case .keepMit1:
+            Task { @MainActor in await self.keepMit1() }
+        case .closeDay:
+            presentEveningShutdown()
+        case .saveDayCheckin(let dayRating, let energyLevel):
+            Task { @MainActor in await self.saveInlineDayCheckin(dayRating: dayRating, energyLevel: energyLevel) }
+        case .harvestUnloggedDeepWork:
+            Task { @MainActor in await self.harvestUnloggedDeepWork() }
+        case .enterSleepMode:
+            Task { @MainActor in
+                guard let config = self.config else { return }
+                _ = await self.sleepSanctuary?.enterSleepMode(
+                    alarm: config.sleepAlarmSpec,
+                    whitelistBundleIDs: Set(config.sleepKeepOpenBundleIDs)
+                )
+            }
+        case .exitSleepMode(let source):
+            let wakeSource = SleepWakeSource(rawValue: source) ?? .manual
+            _ = sleepSanctuary?.dismiss(wakeSource: wakeSource)
+        case .toggleTrackingPause:
+            toggleTrackingPause()
+        case .toggleHologram:
+            guard let hologram else { return }
+            let next = !hologram.isVisible
+            hologram.setVisible(next)
+            config?.hologramVisible = next
+        case .openMainWindow(let path):
+            if let path {
+                mainWindow?.load(path: path)
+            } else {
+                mainWindow?.showMainWindow()
+            }
+        case .openPreferences:
+            showPreferences()
+        case .quitApp:
+            NSApp.terminate(nil)
         }
     }
 

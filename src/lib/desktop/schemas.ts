@@ -158,6 +158,8 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
       plannedMin: z.number().int().min(1).max(720).nullable().optional(),
       taskId: UuidString.nullable().optional(),
       goalId: UuidString.nullable().optional(),
+      isLockIn: z.boolean().optional(),
+      presetKey: z.string().trim().min(1).max(48).nullable().optional(),
     })
     .strict(),
   z.object({ action: z.literal('focus_pause') }).strict(),
@@ -167,6 +169,23 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
       action: z.literal('focus_stop'),
       notes: z.string().trim().max(1000).nullable().optional(),
       focusRating: z.number().int().min(1).max(5).nullable().optional(),
+      isLockIn: z.boolean().optional(),
+      verifiedSec: z.number().int().min(0).max(86_400).nullable().optional(),
+      trimmedIdleSec: z.number().int().min(0).max(86_400).optional(),
+      idlePauses: z.number().int().min(0).max(100).optional(),
+      presetKey: z.string().trim().min(1).max(48).nullable().optional(),
+      appBreakdown: z
+        .array(
+          z
+            .object({
+              app: z.string().trim().min(1).max(64),
+              domain: z.string().trim().min(1).max(253).nullable().optional(),
+              sec: z.number().int().min(1).max(86_400),
+            })
+            .strict(),
+        )
+        .max(24)
+        .optional(),
     })
     .strict(),
   z

@@ -21,6 +21,24 @@ const CreateStudySchema = z.object({
   goal_id: z.string().uuid().nullable().optional(),
   mode: FocusModeSchema.nullable().optional(),
   planned_min: z.number().int().min(1).max(720).nullable().optional(),
+  is_lock_in: z.boolean().optional().default(false),
+  verified_sec: z.number().int().min(0).max(86_400).nullable().optional(),
+  trimmed_idle_sec: z.number().int().min(0).max(86_400).optional().default(0),
+  idle_pauses: z.number().int().min(0).max(100).optional().default(0),
+  preset_key: z.string().trim().min(1).max(48).nullable().optional(),
+  app_breakdown: z
+    .array(
+      z
+        .object({
+          app: z.string().trim().min(1).max(64),
+          domain: z.string().trim().min(1).max(253).nullable().optional(),
+          sec: z.number().int().min(1).max(86_400),
+        })
+        .strict(),
+    )
+    .max(24)
+    .nullable()
+    .optional(),
 });
 
 const PatchStudySchema = CreateStudySchema.omit({ id: true }).partial().extend({
@@ -94,6 +112,12 @@ export async function POST(request: Request) {
       goal_id: parsed.data.goal_id ?? null,
       mode: parsed.data.mode ?? null,
       planned_min: parsed.data.planned_min ?? null,
+      is_lock_in: parsed.data.is_lock_in ?? false,
+      verified_sec: parsed.data.verified_sec ?? null,
+      trimmed_idle_sec: parsed.data.trimmed_idle_sec ?? 0,
+      idle_pauses: parsed.data.idle_pauses ?? 0,
+      preset_key: parsed.data.preset_key ?? null,
+      app_breakdown: parsed.data.app_breakdown ?? null,
     })
     .select('*')
     .single();

@@ -264,8 +264,11 @@ enum Wave19HUDTests {
 
             let fileURL = folder.appendingPathComponent("last-status.json")
             let store = StatusCacheStore(fileURL: fileURL)
-            let cachedAt = Date(timeIntervalSince1970: 1_767_200_000)
-            let status = makeStatus(recoveryScore: 78, todayBottles: 4, goalBottles: 7)
+            var fixedCalendar = Calendar(identifier: .gregorian)
+            fixedCalendar.timeZone = TimeZone(identifier: "America/New_York")!
+            let fixedNow = fixedCalendar.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 12))!
+            let cachedAt = fixedNow.addingTimeInterval(-120)
+            let status = makeStatus(recoveryScore: 78, todayBottles: 4, goalBottles: 7, todayDate: "2026-12-31")
             store.save(status, cachedAt: cachedAt)
             let loaded = store.load()
             try t.expect(loaded != nil)
@@ -275,7 +278,7 @@ enum Wave19HUDTests {
 
             try MainActor.assumeIsolated {
                 let api = OfflineStubAPI()
-                let poller = StatusPoller(api: api, cache: store)
+                let poller = StatusPoller(api: api, cache: store, nowProvider: { fixedNow })
                 poller.start()
                 try t.expect(poller.latestStatus != nil, "start() must load cached status immediately")
                 try t.expectEqual(poller.latestStatus?.vitals.recoveryScore, 78)

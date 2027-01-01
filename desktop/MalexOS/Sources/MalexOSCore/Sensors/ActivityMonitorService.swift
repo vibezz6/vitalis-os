@@ -31,8 +31,11 @@ public final class ActivityMonitorService: TrackingControlling {
     private var isRunning = false
     private var isSampling = false
     private var isScreenLocked = false
+    private var isLockInActive = false
+    private var isSleepModeSuspended = false
     private var lastSampleWasIdle = false
     private var lastSampleWasCall = false
+    private var lastActivationTickAt: Date?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var powerObserver: NSObjectProtocol?
 
@@ -94,11 +97,47 @@ public final class ActivityMonitorService: TrackingControlling {
         refreshCadenceLabels()
     }
 
+    /// True when either explicit 24/7 passive tracking is enabled OR a declared Lock-In session is running.
+    private var shouldSampleNow: Bool {
+        isRunning && !isScreenLocked && !isSleepModeSuspended && (!isPaused || isLockInActive)
+    }
+
     public func setPaused(_ paused: Bool) {
         isPaused = paused
-        if paused {
+        if shouldSampleNow {
+            if timer == nil { startTimer() }
+        } else {
             stopTimer()
-        } else if isRunning && !isScreenLocked {
+        }
+        refreshCadenceLabels()
+    }
+
+    /// Activates low-CPU sampling strictly while an intentional Lock-In session is active,
+    /// even when 24/7 passive tracking is off (v2 default).
+    public func setLockInActive(_ active: Bool) {
+        guard active != isLockInActive else { return }
+        isLockInActive = active
+        if shouldSampleNow {
+            if timer == nil { startTimer() }
+        } else {
+            let closed = aggregator.flush(at: Date())
+            queue.enqueue(closed)
+            flushUploader(force: true)
+            stopTimer()
+        }
+        refreshCadenceLabels()
+    }
+
+    /// Suspends all sampling and timers while Night Sanctuary / Sleep Mode is active.
+    public func setSleepModeSuspended(_ suspended: Bool) {
+        guard suspended != isSleepModeSuspended else { return }
+        isSleepModeSuspended = suspended
+        if suspended {
+            let closed = aggregator.flush(at: Date())
+            queue.enqueue(closed)
+            flushUploader(force: true)
+            stopTimer()
+        } else if shouldSampleNow {
             startTimer()
         }
         refreshCadenceLabels()
@@ -113,7 +152,7 @@ public final class ActivityMonitorService: TrackingControlling {
             queue.enqueue(closed)
             flushUploader(force: true)
             stopTimer()
-        } else if isRunning && !isPaused {
+        } else if shouldSampleNow {
             startTimer()
         }
         refreshCadenceLabels()
@@ -183,7 +222,7 @@ public final class ActivityMonitorService: TrackingControlling {
     }
 
     private func tick() {
-        guard isRunning, !isPaused, !isScreenLocked, !isSampling else { return }
+        guard shouldSampleNow, !isSampling else { return }
 
         if IdleMonitor.hadRecentInput(within: 1.0), currentSampleIntervalSec != 5,
            !ProcessInfo.processInfo.isLowPowerModeEnabled {
@@ -221,7 +260,7 @@ public final class ActivityMonitorService: TrackingControlling {
     }
 
     private func handleCollectedSample(_ collected: CollectedSensorSample) {
-        guard !isPaused, !isScreenLocked else { return }
+        guard shouldSampleNow else { return }
         lastFrontmostCoversScreen = collected.frontmostCoversScreen
         lastFrontmostBundleID = collected.frontmostBundleID
         lastSampleWasIdle = collected.isIdle
@@ -238,9 +277,10 @@ public final class ActivityMonitorService: TrackingControlling {
     }
 
     private func maybeRetuneTimer() {
-        guard isRunning, !isPaused, !isScreenLocked else { return }
+        guard shouldSampleNow else { return }
+        let effectivePaused = isPaused && !isLockInActive
         let next = Self.cadence(
-            isPaused: isPaused,
+            isPaused: effectivePaused,
             isScreenLocked: isScreenLocked,
             isIdle: lastSampleWasIdle,
             isCall: lastSampleWasCall,
@@ -339,9 +379,19 @@ public final class ActivityMonitorService: TrackingControlling {
         BrowserDomainReader.invalidateTelemetryCache()
         lastSampleWasIdle = false
         refreshCadenceLabels()
-        if isRunning && !isPaused && !isScreenLocked {
+        guard shouldSampleNow else { return }
+        let now = Date()
+        if timer == nil || currentSampleIntervalSec != 5 && !ProcessInfo.processInfo.isLowPowerModeEnabled {
+            lastActivationTickAt = now
             startTimer()
+            return
         }
+        // Coalesce rapid Cmd+Tab bursts instead of destroying/rebuilding the repeating Timer every switch.
+        if let last = lastActivationTickAt, now.timeIntervalSince(last) < 1.5 {
+            return
+        }
+        lastActivationTickAt = now
+        tick()
     }
 
     private func startPowerObserver() {

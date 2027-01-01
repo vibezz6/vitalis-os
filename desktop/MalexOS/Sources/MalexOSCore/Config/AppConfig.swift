@@ -37,6 +37,15 @@ public final class AppConfig: ObservableObject {
         nonisolated public static let focusChimeEnabled = "malexos.focusChimeEnabled"
         nonisolated public static let autoPauseFocusOnIdle = "malexos.autoPauseFocusOnIdle"
         nonisolated public static let menuBarShowExtras = "malexos.menuBarShowExtras"
+        nonisolated public static let sleepWakeHour = "malexos.v2.sleepWakeHour"
+        nonisolated public static let sleepWakeMinute = "malexos.v2.sleepWakeMinute"
+        nonisolated public static let sleepAlarmEnabled = "malexos.v2.sleepAlarmEnabled"
+        nonisolated public static let sleepAlarmSound = "malexos.v2.sleepAlarmSound"
+        nonisolated public static let sleepKeepOpenBundleIDs = "malexos.v2.sleepKeepOpenBundleIDs"
+        nonisolated public static let sleepStartShortcutName = "malexos.v2.sleepStartShortcutName"
+        nonisolated public static let sleepEndShortcutName = "malexos.v2.sleepEndShortcutName"
+        nonisolated public static let lockInEndShortcutName = "malexos.v2.lockInEndShortcutName"
+        nonisolated public static let obsidianMirrorSnapsEnabled = "malexos.v2.obsidianMirrorSnapsEnabled"
     }
 
     nonisolated public static let webHibernateDelayChoices = [0, 120, 300, 600]
@@ -185,6 +194,59 @@ public final class AppConfig: ObservableObject {
         didSet { defaults.set(menuBarShowExtras, forKey: Keys.menuBarShowExtras) }
     }
 
+    @Published public var sleepWakeHour: Int {
+        didSet {
+            let clamped = min(23, max(0, sleepWakeHour))
+            if clamped != sleepWakeHour { sleepWakeHour = clamped; return }
+            defaults.set(clamped, forKey: Keys.sleepWakeHour)
+        }
+    }
+
+    @Published public var sleepWakeMinute: Int {
+        didSet {
+            let clamped = min(59, max(0, sleepWakeMinute))
+            if clamped != sleepWakeMinute { sleepWakeMinute = clamped; return }
+            defaults.set(clamped, forKey: Keys.sleepWakeMinute)
+        }
+    }
+
+    @Published public var sleepAlarmEnabled: Bool {
+        didSet { defaults.set(sleepAlarmEnabled, forKey: Keys.sleepAlarmEnabled) }
+    }
+
+    @Published public var sleepAlarmSound: String {
+        didSet { defaults.set(sleepAlarmSound, forKey: Keys.sleepAlarmSound) }
+    }
+
+    @Published public var sleepKeepOpenBundleIDs: [String] {
+        didSet { defaults.set(sleepKeepOpenBundleIDs, forKey: Keys.sleepKeepOpenBundleIDs) }
+    }
+
+    @Published public var sleepStartShortcutName: String {
+        didSet { defaults.set(sleepStartShortcutName, forKey: Keys.sleepStartShortcutName) }
+    }
+
+    @Published public var sleepEndShortcutName: String {
+        didSet { defaults.set(sleepEndShortcutName, forKey: Keys.sleepEndShortcutName) }
+    }
+
+    @Published public var lockInEndShortcutName: String {
+        didSet { defaults.set(lockInEndShortcutName, forKey: Keys.lockInEndShortcutName) }
+    }
+
+    @Published public var obsidianMirrorSnapsEnabled: Bool {
+        didSet { defaults.set(obsidianMirrorSnapsEnabled, forKey: Keys.obsidianMirrorSnapsEnabled) }
+    }
+
+    public var sleepAlarmSpec: SleepAlarmSpec {
+        SleepAlarmSpec(
+            hour: sleepWakeHour,
+            minute: sleepWakeMinute,
+            enabled: sleepAlarmEnabled,
+            soundName: sleepAlarmSound
+        )
+    }
+
     public var hotKeyEnablement: HotKeyEnablement {
         HotKeyEnablement(
             masterEnabled: hotkeysEnabled,
@@ -229,7 +291,8 @@ public final class AppConfig: ObservableObject {
         if defaults.object(forKey: Keys.trackingEnabled) != nil {
             self.trackingEnabled = defaults.bool(forKey: Keys.trackingEnabled)
         } else {
-            self.trackingEnabled = true
+            // v2: Human Ground Truth > noisy 24/7 passive tracking. Opt-in only; Lock-In verifies active sessions.
+            self.trackingEnabled = false
         }
 
         if defaults.object(forKey: Keys.hologramVisible) != nil {
@@ -303,6 +366,23 @@ public final class AppConfig: ObservableObject {
             : true
         self.menuBarShowExtras = defaults.object(forKey: Keys.menuBarShowExtras) != nil
             ? defaults.bool(forKey: Keys.menuBarShowExtras)
+            : true
+        self.sleepWakeHour = defaults.object(forKey: Keys.sleepWakeHour) != nil
+            ? min(23, max(0, defaults.integer(forKey: Keys.sleepWakeHour)))
+            : 7
+        self.sleepWakeMinute = defaults.object(forKey: Keys.sleepWakeMinute) != nil
+            ? min(59, max(0, defaults.integer(forKey: Keys.sleepWakeMinute)))
+            : 0
+        self.sleepAlarmEnabled = defaults.object(forKey: Keys.sleepAlarmEnabled) != nil
+            ? defaults.bool(forKey: Keys.sleepAlarmEnabled)
+            : true
+        self.sleepAlarmSound = defaults.string(forKey: Keys.sleepAlarmSound) ?? "WarmBell"
+        self.sleepKeepOpenBundleIDs = defaults.stringArray(forKey: Keys.sleepKeepOpenBundleIDs) ?? []
+        self.sleepStartShortcutName = defaults.string(forKey: Keys.sleepStartShortcutName) ?? ""
+        self.sleepEndShortcutName = defaults.string(forKey: Keys.sleepEndShortcutName) ?? ""
+        self.lockInEndShortcutName = defaults.string(forKey: Keys.lockInEndShortcutName) ?? ""
+        self.obsidianMirrorSnapsEnabled = defaults.object(forKey: Keys.obsidianMirrorSnapsEnabled) != nil
+            ? defaults.bool(forKey: Keys.obsidianMirrorSnapsEnabled)
             : true
 
         let serviceEnabled = SMAppService.mainApp.status == .enabled

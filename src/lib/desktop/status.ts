@@ -14,7 +14,9 @@ import {
   computeTotalSleepNeedMin,
 } from '@/lib/analytics/physiology';
 import { rollupDesktopDays } from '@/lib/analytics/desktop-physiology';
+import { elapsedFocusMs, pad2 } from '@/lib/focus/clock';
 import { getRecoveryZone } from '@/lib/gym/catalog';
+import { toNum } from '@/lib/math';
 import {
   formatDateInTimeZone,
   getHourInTimeZone,
@@ -23,7 +25,6 @@ import {
 } from '@/lib/format';
 import type { Database } from '@/types/database';
 import type {
-  ActiveFocusSession,
   DesktopActivityBlock,
   DesktopDayRollup,
   DesktopStatusApiPayload,
@@ -127,15 +128,7 @@ async function loadYesterdayTodayDesktopBlocks(
   return { data: rows, error: null };
 }
 
-function toNum(value: number | string | null | undefined): number | null {
-  if (value == null) return null;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
-}
 
-function pad2(value: number): string {
-  return String(value).padStart(2, '0');
-}
 
 function resolvedTimeZone(timeZone: string): string {
   return isValidTimeZone(timeZone) ? timeZone : 'UTC';
@@ -228,12 +221,7 @@ export function suggestedWindDownAt(
   return null;
 }
 
-function elapsedFocusMs(session: ActiveFocusSession, nowMs: number): number {
-  if (session.pausedAt) return Math.max(0, session.accumulatedMs);
-  const started = Date.parse(session.startedAt);
-  const extra = Number.isFinite(started) ? Math.max(0, nowMs - started) : 0;
-  return Math.max(0, session.accumulatedMs + extra);
-}
+
 
 function formatElapsedClock(elapsedSec: number): string {
   const total = Math.max(0, Math.floor(elapsedSec));

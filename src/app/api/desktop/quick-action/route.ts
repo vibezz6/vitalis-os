@@ -1,5 +1,6 @@
-import { NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
+import { isUniqueViolation, noStoreJson as json } from '@/lib/api/http';
+import { elapsedFocusMs } from '@/lib/focus/clock';
 import { getDesktopOrSessionOwner } from '@/lib/supabase/desktop-auth';
 import { DesktopQuickActionSchema, SAVE_DAY_CHECKIN_COLUMNS } from '@/lib/desktop/schemas';
 import {
@@ -22,7 +23,7 @@ import type { ActiveFocusSession } from '@/types/os';
 
 export const maxDuration = 300;
 
-const NO_STORE = { 'Cache-Control': 'private, no-store' } as const;
+
 
 const WHOOP_STATUS_BY_CODE: Record<string, number> = {
   reconnect_required: 401,
@@ -37,13 +38,7 @@ type QuickActionSupabase = NonNullable<
   Extract<Awaited<ReturnType<typeof getDesktopOrSessionOwner>>, { user: { id: string } }>['supabase']
 >;
 
-function json(body: unknown, status = 200) {
-  return NextResponse.json(body, { status, headers: NO_STORE });
-}
 
-function isUniqueViolation(error: { code?: string } | null | undefined): boolean {
-  return error?.code === '23505';
-}
 
 function foldSourceAppIntoNotes(
   notes: string | null | undefined,
@@ -64,12 +59,7 @@ function journalTextWithSourceApp(text: string, sourceApp: string | undefined): 
   return `${text.slice(0, maxBase)}${suffix}`.slice(0, 600);
 }
 
-function elapsedFocusMs(session: ActiveFocusSession, now = Date.now()): number {
-  if (session.pausedAt) return Math.max(0, session.accumulatedMs);
-  const started = Date.parse(session.startedAt);
-  const extra = Number.isFinite(started) ? Math.max(0, now - started) : 0;
-  return Math.max(0, session.accumulatedMs + extra);
-}
+
 
 async function loadProfileContext(
   supabase: QuickActionSupabase,
@@ -271,6 +261,8 @@ export async function POST(request: Request) {
           subject: action.subject,
           taskId: action.taskId ?? null,
           goalId: action.goalId ?? null,
+          ...(action.isLockIn !== undefined ? { isLockIn: action.isLockIn } : {}),
+          ...(action.presetKey !== undefined ? { presetKey: action.presetKey } : {}),
         };
         await persistFocus(auth.supabase, auth.user.id, session);
         result = { activeFocus: session };
@@ -325,7 +317,8 @@ export async function POST(request: Request) {
       case 'focus_stop': {
         if (!ctx.activeFocus) return json({ error: 'No active focus session.' }, 400);
         const current = ctx.activeFocus;
-        const elapsedMs = elapsedFocusMs(current);
+        const elapsedMs =
+          action.verifiedSec != null ? action.verifiedSec * 1000 : elapsedFocusMs(current);
         const durationMin = Math.max(1, Math.min(720, Math.round(elapsedMs / 60_000)));
         const startedValid = Number.isFinite(Date.parse(current.startedAt));
         const sessionDayDate = startedValid
@@ -350,6 +343,13 @@ export async function POST(request: Request) {
             goal_id: current.goalId ?? null,
             mode: current.mode,
             planned_min: current.plannedMin,
+            is_lock_in: action.isLockIn ?? current.isLockIn ?? false,
+            verified_sec:
+              action.verifiedSec ?? (action.isLockIn || current.isLockIn ? Math.round(elapsedMs / 1000) : null),
+            trimmed_idle_sec: action.trimmedIdleSec ?? 0,
+            idle_pauses: action.idlePauses ?? 0,
+            preset_key: action.presetKey ?? current.presetKey ?? null,
+            app_breakdown: (action.appBreakdown ?? null) as unknown as Json,
           })
           .select('*')
           .single();

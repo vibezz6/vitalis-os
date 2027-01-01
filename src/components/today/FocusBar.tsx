@@ -21,7 +21,9 @@ import {
   SECONDARY_PILL_CLASS,
   SEGMENTED_WRAP_CLASS,
 } from '@/components/ui/tokens';
+import { elapsedFocusMs, formatElapsedClock as formatClock } from '@/lib/focus/clock';
 import { formatMinutes } from '@/lib/format';
+import { isImeComposing } from '@/lib/ui/ime';
 import { useWakeLock } from '@/lib/hooks/useWakeLock';
 import type { ActiveFocusSession, FocusKind, FocusMode, Goal, OSPayload, Task } from '@/types/os';
 
@@ -81,29 +83,7 @@ interface PipLiveState {
   requestFinish: () => void;
 }
 
-function isImeComposing(event: KeyboardEvent<HTMLInputElement>): boolean {
-  return event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
-}
 
-function pad2(n: number): string {
-  return String(n).padStart(2, '0');
-}
-
-function formatClock(ms: number): string {
-  const totalSec = Math.max(0, Math.floor(ms / 1000));
-  const hours = Math.floor(totalSec / 3600);
-  const minutes = Math.floor((totalSec % 3600) / 60);
-  const seconds = totalSec % 60;
-  if (hours > 0) return `${hours}:${pad2(minutes)}:${pad2(seconds)}`;
-  return `${pad2(minutes)}:${pad2(seconds)}`;
-}
-
-function elapsedFocusMs(session: ActiveFocusSession, now = Date.now()): number {
-  if (session.pausedAt) return Math.max(0, session.accumulatedMs);
-  const started = Date.parse(session.startedAt);
-  const extra = Number.isFinite(started) ? Math.max(0, now - started) : 0;
-  return Math.max(0, session.accumulatedMs + extra);
-}
 
 function clockLabel(session: ActiveFocusSession, now: number): string {
   const elapsed = elapsedFocusMs(session, now);

@@ -132,6 +132,7 @@ public final class ObsidianMirror: ObsidianMirroring {
         guard fileURL.path.hasPrefix(folderPath) else { return false }
         guard fileURL.deletingLastPathComponent().standardizedFileURL.path == folderURL.path else { return false }
 
+        guard !Self.isForbiddenVaultPath(folderURL) else { return false }
         try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
         try markdown.write(to: fileURL, atomically: true, encoding: .utf8)
         lastWrittenDayDate = dayDate
@@ -139,5 +140,93 @@ public final class ObsidianMirror: ObsidianMirroring {
         lastWrittenFingerprint = fingerprint
         diskWriteCount += 1
         return true
+    }
+
+    /// Blocks accidental mirroring into sensitive security vaults (e.g. `Security-Ops`).
+    nonisolated public static func isForbiddenVaultPath(_ url: URL) -> Bool {
+        let components = url.standardizedFileURL.pathComponents.map { $0.lowercased() }
+        return components.contains("security-ops") || components.contains(".ssh") || components.contains(".gnupg")
+    }
+
+    nonisolated public static func renderSnapMarkdown(
+        entry: SnapIndexEntry,
+        destinationLabel: String,
+        imageURL: URL?
+    ) -> String {
+        let day = MalexFormatters.formatDay(entry.createdAt)
+        let time = MalexFormatters.formatCompactTime(entry.createdAt)
+        let rawSource = entry.sourceApp.trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = rawSource.isEmpty ? "Mac" : rawSource
+        let safeSource = source.replacingOccurrences(of: "\"", with: "")
+        let domain = entry.domain?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var lines: [String] = [
+            "---",
+            "type: malexos-snap",
+            "date: \(day)",
+            "time: \"\(time)\"",
+            "source_app: \"\(safeSource)\"",
+        ]
+        if let domain, !domain.isEmpty {
+            let safeDomain = domain.replacingOccurrences(of: "\"", with: "")
+            lines.append("domain: \"\(safeDomain)\"")
+        }
+        lines.append("destination: \"\(destinationLabel)\"")
+        lines.append("---")
+        lines.append("")
+        lines.append("# Snap · \(day) \(time)")
+        lines.append("")
+        let note = entry.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !note.isEmpty {
+            lines.append("## Note")
+            lines.append(note)
+            lines.append("")
+        }
+        if let ocr = entry.ocrExcerpt?.trimmingCharacters(in: .whitespacesAndNewlines), !ocr.isEmpty {
+            lines.append("## Captured Text (On-Device OCR)")
+            lines.append("```text")
+            lines.append(ocr)
+            lines.append("```")
+            lines.append("")
+        }
+        if let imageURL {
+            lines.append("## Local Image")
+            lines.append("[Open PNG in Finder](\(imageURL.absoluteString))")
+            lines.append("")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// One-way local Markdown mirror for a Snap + Quick Note into `<Vault>/MalexOS Snaps/`.
+    @discardableResult
+    public func mirrorSnap(
+        _ entry: SnapIndexEntry,
+        destinationLabel: String,
+        imageURL: URL? = nil,
+        explicitFolder: URL? = nil
+    ) -> Bool {
+        guard let folder = explicitFolder ?? store.resolve() else { return false }
+        let accessed = explicitFolder == nil ? folder.startAccessingSecurityScopedResource() : false
+        defer {
+            if accessed { folder.stopAccessingSecurityScopedResource() }
+        }
+        let baseURL = folder.standardizedFileURL
+        guard !Self.isForbiddenVaultPath(baseURL) else { return false }
+
+        let snapsDir = baseURL.appendingPathComponent("MalexOS Snaps", isDirectory: true).standardizedFileURL
+        let safeID = entry.id.replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "", options: .regularExpression)
+        guard !safeID.isEmpty else { return false }
+        let day = MalexFormatters.formatDay(entry.createdAt)
+        let fileURL = snapsDir.appendingPathComponent("\(day)-\(safeID.prefix(12)).md", isDirectory: false).standardizedFileURL
+        guard fileURL.deletingLastPathComponent().standardizedFileURL.path == snapsDir.path else { return false }
+
+        let md = Self.renderSnapMarkdown(entry: entry, destinationLabel: destinationLabel, imageURL: imageURL)
+        do {
+            try FileManager.default.createDirectory(at: snapsDir, withIntermediateDirectories: true)
+            try md.write(to: fileURL, atomically: true, encoding: .utf8)
+            diskWriteCount += 1
+            return true
+        } catch {
+            return false
+        }
     }
 }

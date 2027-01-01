@@ -299,21 +299,11 @@ public final class SnapArchiveStore: @unchecked Sendable {
     }
 
     nonisolated public static func dayStamp(_ date: Date, calendar: Calendar = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
+        MalexFormatters.formatDay(date, timeZone: calendar.timeZone)
     }
 
     nonisolated public static func timeStamp(_ date: Date, calendar: Calendar = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.dateFormat = "HHmmss"
-        return formatter.string(from: date)
+        MalexFormatters.formatTimeStamp(date, timeZone: calendar.timeZone)
     }
 
     nonisolated public static func cappedExcerpt(_ raw: String?) -> String? {

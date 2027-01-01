@@ -819,9 +819,12 @@ export type Database = {
           display_name: string
           height_in: number | null
           id: string
+          lock_in_presets: Json | null
           manifesto: string
           max_hr: number
           rest_target_pct: number
+          sleep_default_wake_hhmm: string
+          sleep_keep_open_apps: NonNullable<Json>
           timezone: string | null
           travel_from: string | null
           travel_until: string | null
@@ -840,9 +843,12 @@ export type Database = {
           display_name?: string
           height_in?: number | null
           id: string
+          lock_in_presets?: Json | null
           manifesto?: string
           max_hr?: number
           rest_target_pct?: number
+          sleep_default_wake_hhmm?: string
+          sleep_keep_open_apps?: NonNullable<Json>
           timezone?: string | null
           travel_from?: string | null
           travel_until?: string | null
@@ -860,9 +866,12 @@ export type Database = {
           display_name?: string
           height_in?: number | null
           id?: string
+          lock_in_presets?: Json | null
           manifesto?: string
           max_hr?: number
           rest_target_pct?: number
+          sleep_default_wake_hhmm?: string
+          sleep_keep_open_apps?: NonNullable<Json>
           timezone?: string | null
           travel_from?: string | null
           travel_until?: string | null
@@ -892,61 +901,128 @@ export type Database = {
         }
         Relationships: []
       }
+      sleep_sanctuary_sessions: {
+        Row: {
+          actual_wake_at: string | null
+          alarm_snoozes: number
+          apps_closed_count: number
+          apps_kept_open: string[]
+          created_at: string
+          day_date: string
+          id: string
+          notes: string | null
+          planned_wake_at: string | null
+          started_at: string
+          updated_at: string
+          user_id: string
+          wake_source: string
+        }
+        ComputedFields: never
+        Insert: {
+          actual_wake_at?: string | null
+          alarm_snoozes?: number
+          apps_closed_count?: number
+          apps_kept_open?: string[]
+          created_at?: string
+          day_date: string
+          id?: string
+          notes?: string | null
+          planned_wake_at?: string | null
+          started_at?: string
+          updated_at?: string
+          user_id: string
+          wake_source?: string
+        }
+        Update: {
+          actual_wake_at?: string | null
+          alarm_snoozes?: number
+          apps_closed_count?: number
+          apps_kept_open?: string[]
+          created_at?: string
+          day_date?: string
+          id?: string
+          notes?: string | null
+          planned_wake_at?: string | null
+          started_at?: string
+          updated_at?: string
+          user_id?: string
+          wake_source?: string
+        }
+        Relationships: []
+      }
       study_sessions: {
         Row: {
+          app_breakdown: Json | null
           created_at: string
           day_date: string
           duration_min: number
           focus_rating: number | null
           goal_id: string | null
           id: string
+          idle_pauses: number
+          is_lock_in: boolean
           kind: string
           mode: string | null
           notes: string | null
           planned_min: number | null
+          preset_key: string | null
           started_at: string
           subject: string
           task_id: string | null
           time_of_day: string | null
           topic: string | null
+          trimmed_idle_sec: number
           user_id: string
+          verified_sec: number | null
         }
         ComputedFields: never
         Insert: {
+          app_breakdown?: Json | null
           created_at?: string
           day_date: string
           duration_min: number
           focus_rating?: number | null
           goal_id?: string | null
           id?: string
+          idle_pauses?: number
+          is_lock_in?: boolean
           kind?: string
           mode?: string | null
           notes?: string | null
           planned_min?: number | null
+          preset_key?: string | null
           started_at?: string
           subject: string
           task_id?: string | null
           time_of_day?: string | null
           topic?: string | null
+          trimmed_idle_sec?: number
           user_id: string
+          verified_sec?: number | null
         }
         Update: {
+          app_breakdown?: Json | null
           created_at?: string
           day_date?: string
           duration_min?: number
           focus_rating?: number | null
           goal_id?: string | null
           id?: string
+          idle_pauses?: number
+          is_lock_in?: boolean
           kind?: string
           mode?: string | null
           notes?: string | null
           planned_min?: number | null
+          preset_key?: string | null
           started_at?: string
           subject?: string
           task_id?: string | null
           time_of_day?: string | null
           topic?: string | null
+          trimmed_idle_sec?: number
           user_id?: string
+          verified_sec?: number | null
         }
         Relationships: [
           {
@@ -1688,6 +1764,36 @@ export type Database = {
         SetofOptions: {
           from: "*"
           to: "daily_entries"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      complete_sleep_sanctuary: {
+        Args: {
+          p_actual_wake_at: string
+          p_alarm_snoozes?: number
+          p_notes?: string
+          p_session_id: string
+          p_wake_source: string
+        }
+        Returns: {
+          actual_wake_at: string | null
+          alarm_snoozes: number
+          apps_closed_count: number
+          apps_kept_open: string[]
+          created_at: string
+          day_date: string
+          id: string
+          notes: string | null
+          planned_wake_at: string | null
+          started_at: string
+          updated_at: string
+          user_id: string
+          wake_source: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "sleep_sanctuary_sessions"
           isOneToOne: true
           isSetofReturn: false
         }

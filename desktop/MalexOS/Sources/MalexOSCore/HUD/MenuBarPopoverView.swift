@@ -839,10 +839,7 @@ struct MenuBarPopoverView: View {
     }
 
     private func snapTimeLabel(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "HH:mm"
-        return formatter.string(from: date)
+        MalexFormatters.formatCompactTime(date)
     }
 
     @ViewBuilder
@@ -1078,18 +1075,10 @@ struct MenuBarPopoverView: View {
     }
 
     private func sparklineDayLabel(_ dayDate: String) -> String {
-        let parser = DateFormatter()
-        parser.locale = Locale(identifier: "en_US_POSIX")
-        parser.timeZone = TimeZone(secondsFromGMT: 0)
-        parser.dateFormat = "yyyy-MM-dd"
-        guard let date = parser.date(from: dayDate) else {
-            return dayDate.isEmpty ? "No score" : dayDate
+        if let label = MalexFormatters.formatShortMonthDay(fromDayDate: dayDate) {
+            return label
         }
-        let display = DateFormatter()
-        display.locale = Locale(identifier: "en_US_POSIX")
-        display.timeZone = TimeZone(secondsFromGMT: 0)
-        display.dateFormat = "MMM d"
-        return display.string(from: date)
+        return dayDate.isEmpty ? "No score" : dayDate
     }
 
     @ViewBuilder

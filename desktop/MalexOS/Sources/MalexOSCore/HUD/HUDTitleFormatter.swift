@@ -367,19 +367,7 @@ public enum HUDTitleFormatter {
     }
 
     public static func parseTimestamp(_ raw: String) -> Date? {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: raw) { return date }
-
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        if let date = plain.date(from: raw) { return date }
-
-        let fallback = DateFormatter()
-        fallback.locale = Locale(identifier: "en_US_POSIX")
-        fallback.timeZone = TimeZone(secondsFromGMT: 0)
-        fallback.dateFormat = "yyyy-MM-dd'T'HH:mm:ssZ"
-        return fallback.date(from: raw)
+        MalexFormatters.parseISO8601(raw)
     }
 
     public static func color(hex: String) -> NSColor {
@@ -472,20 +460,12 @@ public enum HUDTitleFormatter {
     }
 
     public static func formatHourMinuteClock(_ date: Date, calendar: Calendar = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.dateFormat = "h:mma"
-        return formatter.string(from: date).lowercased()
+        MalexFormatters.formatHourMinuteMeridiem(date, calendar: calendar)
     }
 
     public static func cachedOfflineLabel(cachedAt: Date?) -> String {
         guard let cachedAt else { return "Offline" }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "HH:mm"
-        return "Offline · cached \(formatter.string(from: cachedAt))"
+        return "Offline · cached \(MalexFormatters.formatCompactTime(cachedAt))"
     }
 
     /// Compact WHOOP freshness copy for the menu-bar chrome. Does not change `plainTitle`.

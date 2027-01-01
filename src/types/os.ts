@@ -70,6 +70,8 @@ export type Decision = Tables<'decisions'>;
 export type BodyMetric = Tables<'body_metrics'>;
 export type BenchmarkUnit = 'reps' | 'sec' | 'min' | 'lb' | 'mi' | 'km' | 'm';
 export type Benchmark = Tables<'benchmarks'>;
+export type SleepSanctuarySession = Tables<'sleep_sanctuary_sessions'>;
+export type SleepWakeSource = 'active' | 'alarm' | 'whoop_early' | 'manual' | 'cancelled';
 export type VaultReviewAction = 'schedule' | 'keep' | 'later' | 'dismiss';
 
 export interface WeeklyReviewHorizonSnapshot {
@@ -128,6 +130,8 @@ export interface ActiveFocusSession {
   subject: string;
   taskId: string | null;
   goalId?: string | null;
+  isLockIn?: boolean;
+  presetKey?: string | null;
 }
 
 export interface QuickNoteItem {

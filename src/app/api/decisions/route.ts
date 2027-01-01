@@ -1,3 +1,4 @@
+import { statusForDbError } from '@/lib/api/http';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
@@ -33,12 +34,6 @@ const PatchDecisionSchema = z.object({
   goal_id: UuidString.nullable().optional(),
 });
 
-function statusForDbError(code: string | undefined): number {
-  if (code === 'P0002') return 404;
-  if (code === '22023') return 400;
-  if (code === '23505') return 409;
-  return 500;
-}
 
 export async function GET() {
   const { supabase, user } = await getAuthenticatedOwner();

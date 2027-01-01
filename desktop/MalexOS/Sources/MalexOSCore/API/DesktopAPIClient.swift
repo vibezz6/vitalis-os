@@ -139,6 +139,18 @@ public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
         )
     }
 
+    public func startSleepSanctuary(_ body: SleepSanctuaryStartRequest) async throws -> SleepSanctuaryResponseDTO {
+        try await send(method: "POST", path: "/api/sleep/sanctuary", body: body)
+    }
+
+    public func completeSleepSanctuary(_ body: SleepSanctuaryCompleteRequest) async throws -> SleepSanctuaryResponseDTO {
+        try await send(method: "PATCH", path: "/api/sleep/sanctuary", body: body)
+    }
+
+    public func fetchMalexMathSummary() async throws -> MalexMathSummaryDTO {
+        try await send(method: "GET", path: "/api/integrations/malex-math")
+    }
+
     private func send<Response: Decodable>(
         method: String,
         path: String,

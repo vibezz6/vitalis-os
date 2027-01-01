@@ -120,6 +120,9 @@ function stubProfile(userId: string, timezone: string): Profile {
     active_focus: null,
     travel_from: null,
     travel_until: null,
+    sleep_default_wake_hhmm: '07:00',
+    sleep_keep_open_apps: [],
+    lock_in_presets: null,
     created_at: new Date(0).toISOString(),
     updated_at: new Date(0).toISOString(),
   };

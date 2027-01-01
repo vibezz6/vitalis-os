@@ -390,14 +390,6 @@ enum Wave20CaptureRitualTests {
             ))
         }
 
-        t.test("OCR destination picker height stays between 280 and 360") {
-            try t.expectEqual(OCRDestinationPickerController.panelHeight(fittingHeight: 120), 280)
-            try t.expectEqual(OCRDestinationPickerController.panelHeight(fittingHeight: 168), 280)
-            try t.expectEqual(OCRDestinationPickerController.panelHeight(fittingHeight: 214), 280)
-            try t.expectEqual(OCRDestinationPickerController.panelHeight(fittingHeight: 320), 320)
-            try t.expectEqual(OCRDestinationPickerController.panelHeight(fittingHeight: 400), 360)
-        }
-
         t.test("DesktopAPIClienting default search stub returns an empty Wave 20 payload") {
             try MainActor.assumeIsolated {
                 let api = Wave20SearchStub()

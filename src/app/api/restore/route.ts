@@ -1,3 +1,4 @@
+import { statusForDbError } from '@/lib/api/http';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
@@ -25,12 +26,6 @@ interface RestoreItem {
   deletedAt: string;
 }
 
-function statusForDbError(code: string | undefined): number {
-  if (code === 'P0002') return 404;
-  if (code === '22023') return 400;
-  if (code === '42501') return 401;
-  return 500;
-}
 
 async function recomputePrsForSlugs(
   supabase: SupabaseClient<Database>,

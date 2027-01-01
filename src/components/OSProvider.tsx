@@ -60,31 +60,17 @@ import {
 import type {
   ActiveFocusSession,
   Benchmark,
-  BenchmarkUnit,
   BodyMetric,
   Commitment,
-  CommitmentCadence,
-  CommitmentCategory,
-  CommitmentStatus,
   DailyEntry,
   Decision,
-  DecisionStatus,
-  ExerciseUnit,
   Experiment,
   ExperimentDay,
-  ExperimentStatus,
-  FocusKind,
-  FocusMode,
   Goal,
-  GoalDomain,
   GoalMilestone,
   Habit,
-  HabitCadence,
   HabitLog,
-  HabitTimeOfDay,
   HydrationLog,
-  LoadType,
-  MuscleGroup,
   OSPayload,
   OSRange,
   PersonalInsights,
@@ -93,439 +79,97 @@ import type {
   Scratchpad,
   StudySession,
   Task,
-  TimeOfDay,
   VaultItem,
-  VaultKind,
   VaultReviewAction,
   VaultStatus,
-  WeeklyReview,
-  WeeklyReviewMetrics,
   WeeklyReviewRow,
   WhoopErrorCode,
   WorkoutSession,
   WorkoutSet,
 } from '@/types/os';
 
-export interface SyncResult {
-  ok: boolean;
-  code?: WhoopErrorCode;
-  syncedDays?: number;
-  syncedWorkouts?: number;
-  truncated?: boolean;
-  error?: string;
-}
-
-export interface StudySessionInput {
-  day_date: string;
-  subject: string;
-  topic?: string | null;
-  duration_min: number;
-  time_of_day?: TimeOfDay | null;
-  focus_rating?: number | null;
-  notes?: string | null;
-  kind?: FocusKind;
-  task_id?: string | null;
-  goal_id?: string | null;
-  mode?: FocusMode | null;
-  planned_min?: number | null;
-  started_at?: string;
-}
-
-export interface ProfileUpdateInput {
-  display_name?: string;
-  water_bottle_ml?: number;
-  daily_water_goal_bottles?: number;
-  timezone?: string;
-  weight_lb?: number | null;
-  height_in?: number | null;
-  max_hr?: number;
-  manifesto?: string;
-  travel_until?: string | null;
-}
-
-export interface CreateTaskInput {
-  title: string;
-  notes?: string | null;
-  scheduled_date?: string | null;
-  due_date?: string | null;
-  is_priority?: boolean;
-  priority_slot?: 1 | 2 | 3 | null;
-  goal_id?: string | null;
-  category?: string | null;
-  estimate_min?: number | null;
-}
-
-export interface UpdateTaskPatch {
-  title?: string;
-  notes?: string | null;
-  scheduled_date?: string | null;
-  due_date?: string | null;
-  goal_id?: string | null;
-  status?: 'todo' | 'archived';
-}
-
-export interface CreateHabitInput {
-  name: string;
-  cadence?: HabitCadence;
-  target_days_per_week?: number;
-  time_of_day?: HabitTimeOfDay | null;
-}
-
-export interface CreateGoalInput {
-  title: string;
-  domain?: GoalDomain;
-  target_date?: string | null;
-  metric_label?: string | null;
-  current_value?: number;
-  target_value?: number | null;
-  unit?: string | null;
-  notes?: string | null;
-}
-
-export interface UpdateGoalPatch {
-  title?: string;
-  domain?: GoalDomain;
-  target_date?: string | null;
-  metric_label?: string | null;
-  current_value?: number;
-  target_value?: number | null;
-  unit?: string | null;
-  status?: Goal['status'];
-  notes?: string | null;
-}
-
-export interface StartFocusInput {
-  subject: string;
-  mode: FocusMode;
-  plannedMin?: number | null;
-  kind?: FocusKind;
-  taskId?: string | null;
-  goalId?: string | null;
-}
-
-export interface CompleteFocusOptions {
-  focusRating?: number | null;
-  notes?: string | null;
-  subjectOverride?: string;
-  minDurationOverride?: number;
-  allowShort?: boolean;
-  goalId?: string | null;
-}
-
-export interface UpdateHabitPatch {
-  name?: string;
-  cadence?: HabitCadence;
-  target_days_per_week?: number;
-  time_of_day?: HabitTimeOfDay | null;
-  archived?: boolean;
-}
-
-export interface CreateVaultItemInput {
-  title: string;
-  url?: string | null;
-  kind?: VaultKind;
-  notes?: string | null;
-  goal_id?: string | null;
-}
-
-export interface UpdateVaultItemPatch {
-  title?: string;
-  url?: string | null;
-  kind?: VaultKind;
-  notes?: string | null;
-  goal_id?: string | null;
-}
-
-export interface SaveWeeklyReviewInput {
-  weekStart: string;
-  metrics: WeeklyReviewMetrics;
-  biggestWin: string | null;
-  friction: string | null;
-  nextFocus: string | null;
-}
-
-export interface CreateExperimentInput {
-  title: string;
-  hypothesis?: string | null;
-  protocol?: string | null;
-  start_date: string;
-  duration_days?: number;
-  baseline_days?: number;
-  washout_days?: number;
-}
-
-export interface UpdateExperimentPatch {
-  title?: string;
-  hypothesis?: string | null;
-  protocol?: string | null;
-  status?: ExperimentStatus;
-  conclusion?: string | null;
-}
-
-export interface CreateCommitmentInput {
-  name: string;
-  amount_cents: number;
-  cadence?: CommitmentCadence;
-  category?: CommitmentCategory;
-  next_due_date: string;
-  status?: CommitmentStatus;
-  notes?: string | null;
-}
-
-export interface UpdateCommitmentPatch {
-  name?: string;
-  amount_cents?: number;
-  cadence?: CommitmentCadence;
-  category?: CommitmentCategory;
-  next_due_date?: string;
-  status?: CommitmentStatus;
-  notes?: string | null;
-}
-
-export interface CreateDecisionInput {
-  decided_date: string;
-  title: string;
-  context?: string | null;
-  choice: string;
-  expected_outcome?: string | null;
-  confidence?: number;
-  review_date?: string | null;
-  goal_id?: string | null;
-}
-
-export interface UpdateDecisionPatch {
-  title?: string;
-  context?: string | null;
-  choice?: string;
-  expected_outcome?: string | null;
-  confidence?: number;
-  review_date?: string | null;
-  status?: DecisionStatus;
-  actual_outcome?: string | null;
-  outcome_score?: number | null;
-  goal_id?: string | null;
-}
-
-export interface LogBodyMetricInput {
-  day_date: string;
-  weight_lb?: number | null;
-  body_fat_pct?: number | null;
-  notes?: string | null;
-}
-
-export interface CreateBenchmarkInput {
-  name: string;
-  metric_value: number;
-  unit?: BenchmarkUnit;
-  higher_is_better?: boolean;
-  day_date: string;
-  notes?: string | null;
-}
-
-export interface UpdateWorkoutSessionInput {
-  id: string;
-  title: string;
-  notes?: string | null;
-  sets: Array<{
-    exercise_slug: string;
-    exercise_name: string;
-    equipment: string;
-    muscle_group: MuscleGroup;
-    load_type: LoadType;
-    unit: ExerciseUnit;
-    set_number: number;
-    reps: number;
-    weight_lb: number;
-    rpe?: number | null;
-    is_warmup?: boolean;
-  }>;
-}
-
-interface OSContextValue {
-  data: OSPayload | null;
-  insights: PersonalInsights | null;
-  hotInsights: HotHomeInsights | null;
-  loading: boolean;
-  error: string | null;
-  queuedMutationCount: number;
-  focusSyncError: string | null;
-  range: OSRange;
-  setRange: (nextRange: OSRange) => void;
-  syncing: boolean;
-  syncMode: 'incremental' | 'backfill' | null;
-  refresh: (force?: boolean) => Promise<void>;
-  syncWhoop: (mode?: 'incremental' | 'backfill') => Promise<SyncResult>;
-  disconnectWhoop: () => Promise<{ ok: boolean; error?: string }>;
-  logWater: (
-    amountMl: number,
-    dayDate?: string,
-    drinkType?: 'water' | 'electrolytes' | 'protein' | 'tea',
-  ) => Promise<{ ok: boolean; log?: HydrationLog; error?: string }>;
-  undoWater: (dayDate?: string) => Promise<{ ok: boolean; removed?: HydrationLog; error?: string }>;
-  hydrateInitialData: (payload: OSPayload | null) => void;
-  appendQuickBullet: (
-    dayDate: string,
-    text: string,
-  ) => Promise<{ ok: boolean; entry?: DailyEntry; bullet?: QuickNoteItem; error?: string }>;
-  deleteQuickBullet: (
-    dayDate: string,
-    bulletId: string,
-  ) => Promise<{ ok: boolean; entry?: DailyEntry; removed?: QuickNoteItem; error?: string }>;
-  restoreQuickBullet: (
-    dayDate: string,
-    bullet: QuickNoteItem,
-  ) => Promise<{ ok: boolean; entry?: DailyEntry; error?: string }>;
-  applyEntryUpdate: (entry: DailyEntry) => void;
-  enqueueJournalDay: <T>(dayDate: string, task: () => Promise<T>) => Promise<T>;
-  logStudySession: (
-    input: StudySessionInput,
-  ) => Promise<{ ok: boolean; session?: StudySession; error?: string }>;
-  deleteStudySession: (id: string) => Promise<{ ok: boolean; error?: string }>;
-  updateProfile: (
-    patch: ProfileUpdateInput,
-  ) => Promise<{ ok: boolean; profile?: Profile; error?: string }>;
-  createTask: (input: CreateTaskInput) => Promise<{ ok: boolean; task?: Task; error?: string }>;
-  toggleTaskComplete: (
-    taskId: string,
-    done: boolean,
-    completedDayDate?: string,
-  ) => Promise<{ ok: boolean; task?: Task; error?: string }>;
-  setTaskPriority: (
-    taskId: string,
-    slot: 1 | 2 | 3 | null,
-    scheduledDate: string | null,
-  ) => Promise<{ ok: boolean; task?: Task; error?: string }>;
-  updateTask: (
-    taskId: string,
-    patch: UpdateTaskPatch,
-  ) => Promise<{ ok: boolean; task?: Task; error?: string }>;
-  deleteTask: (taskId: string) => Promise<{ ok: boolean; error?: string }>;
-  rolloverOpenTasks: (
-    todayDate?: string,
-  ) => Promise<{ ok: boolean; tasks?: Task[]; error?: string }>;
-  createHabit: (input: CreateHabitInput) => Promise<{ ok: boolean; habit?: Habit; error?: string }>;
-  archiveHabit: (
-    habitId: string,
-    archived?: boolean,
-  ) => Promise<{ ok: boolean; habit?: Habit; error?: string }>;
-  updateHabit: (
-    habitId: string,
-    patch: UpdateHabitPatch,
-  ) => Promise<{ ok: boolean; habit?: Habit; conflict?: boolean; error?: string }>;
-  toggleHabit: (
-    habitId: string,
-    dayDate?: string,
-    nextCompleted?: boolean,
-  ) => Promise<{ ok: boolean; log?: HabitLog; error?: string }>;
-  createGoal: (input: CreateGoalInput) => Promise<{ ok: boolean; goal?: Goal; error?: string }>;
-  incrementGoal: (
-    goalId: string,
-    delta: number,
-  ) => Promise<{ ok: boolean; goal?: Goal; error?: string }>;
-  updateGoal: (
-    goalId: string,
-    patch: UpdateGoalPatch,
-  ) => Promise<{ ok: boolean; goal?: Goal; error?: string }>;
-  deleteGoal: (goalId: string) => Promise<{ ok: boolean; error?: string }>;
-  createGoalMilestone: (
-    goalId: string,
-    title: string,
-    targetDate?: string | null,
-  ) => Promise<{ ok: boolean; milestone?: GoalMilestone; error?: string }>;
-  toggleGoalMilestone: (
-    milestoneId: string,
-    done: boolean,
-    doneDayDate?: string,
-  ) => Promise<{ ok: boolean; milestone?: GoalMilestone; error?: string }>;
-  updateGoalMilestone: (
-    milestoneId: string,
-    goalId: string,
-    patch: { title?: string; target_date?: string | null },
-  ) => Promise<{ ok: boolean; milestone?: GoalMilestone; error?: string }>;
-  deleteGoalMilestone: (milestoneId: string) => Promise<{ ok: boolean; error?: string }>;
-  saveScratchpad: (
-    body: string,
-  ) => Promise<{ ok: boolean; scratchpad?: Scratchpad; error?: string }>;
-  createVaultItem: (
-    input: CreateVaultItemInput,
-  ) => Promise<{ ok: boolean; item?: VaultItem; error?: string }>;
-  updateVaultItem: (
-    id: string,
-    patch: UpdateVaultItemPatch,
-  ) => Promise<{ ok: boolean; item?: VaultItem; error?: string }>;
-  setVaultItemStatus: (
-    id: string,
-    status: VaultStatus,
-    dayDate?: string,
-  ) => Promise<{ ok: boolean; item?: VaultItem; error?: string }>;
-  deleteVaultItem: (id: string) => Promise<{ ok: boolean; error?: string }>;
-  saveWeeklyReview: (
-    input: SaveWeeklyReviewInput,
-  ) => Promise<{ ok: boolean; review?: WeeklyReview; error?: string }>;
-  createExperiment: (
-    input: CreateExperimentInput,
-  ) => Promise<{ ok: boolean; experiment?: Experiment; error?: string }>;
-  updateExperiment: (
-    id: string,
-    patch: UpdateExperimentPatch,
-  ) => Promise<{ ok: boolean; experiment?: Experiment; error?: string }>;
-  logExperimentDay: (
-    experimentId: string,
-    dayDate: string,
-    adhered: boolean,
-    notes?: string | null,
-  ) => Promise<{ ok: boolean; day?: ExperimentDay; error?: string }>;
-  deleteExperiment: (id: string) => Promise<{ ok: boolean; error?: string }>;
-  createCommitment: (
-    input: CreateCommitmentInput,
-  ) => Promise<{ ok: boolean; commitment?: Commitment; error?: string }>;
-  updateCommitment: (
-    id: string,
-    patch: UpdateCommitmentPatch,
-  ) => Promise<{ ok: boolean; commitment?: Commitment; error?: string }>;
-  deleteCommitment: (id: string) => Promise<{ ok: boolean; error?: string }>;
-  createDecision: (
-    input: CreateDecisionInput,
-  ) => Promise<{ ok: boolean; decision?: Decision; error?: string }>;
-  updateDecision: (
-    id: string,
-    patch: UpdateDecisionPatch,
-  ) => Promise<{ ok: boolean; decision?: Decision; error?: string }>;
-  deleteDecision: (id: string) => Promise<{ ok: boolean; error?: string }>;
-  logBodyMetric: (
-    input: LogBodyMetricInput,
-  ) => Promise<{ ok: boolean; bodyMetric?: BodyMetric; error?: string }>;
-  deleteBodyMetric: (id: string) => Promise<{ ok: boolean; error?: string }>;
-  createBenchmark: (
-    input: CreateBenchmarkInput,
-  ) => Promise<{ ok: boolean; benchmark?: Benchmark; error?: string }>;
-  deleteBenchmark: (id: string) => Promise<{ ok: boolean; error?: string }>;
-  advanceVaultReview: (
-    id: string,
-    reviewAction: VaultReviewAction,
-    dayDate?: string,
-    takeaway?: string | null,
-  ) => Promise<{ ok: boolean; item?: VaultItem; error?: string }>;
-  updateWorkoutSession: (
-    input: UpdateWorkoutSessionInput,
-  ) => Promise<{ ok: boolean; session?: WorkoutSession & { sets: WorkoutSet[] }; error?: string }>;
-  activeFocus: ActiveFocusSession | null;
-  startFocus: (input: StartFocusInput) => void;
-  pauseFocus: () => void;
-  resumeFocus: () => void;
-  discardFocus: () => void;
-  completeFocus: (
-    options?: CompleteFocusOptions,
-  ) => Promise<{ ok: boolean; session?: StudySession; error?: string }>;
-  signOut: () => Promise<void>;
-}
+export type {
+  CompleteFocusOptions,
+  CreateBenchmarkInput,
+  CreateCommitmentInput,
+  CreateDecisionInput,
+  CreateExperimentInput,
+  CreateGoalInput,
+  CreateHabitInput,
+  CreateTaskInput,
+  CreateVaultItemInput,
+  LogBodyMetricInput,
+  OSActionsContextValue,
+  OSContextValue,
+  OSFocusContextValue,
+  OSMetaContextValue,
+  ProfileUpdateInput,
+  SaveWeeklyReviewInput,
+  StartFocusInput,
+  StudySessionInput,
+  SyncResult,
+  UpdateCommitmentPatch,
+  UpdateDecisionPatch,
+  UpdateExperimentPatch,
+  UpdateGoalPatch,
+  UpdateHabitPatch,
+  UpdateTaskPatch,
+  UpdateVaultItemPatch,
+  UpdateWorkoutSessionInput,
+} from '@/lib/os/store/types';
+import type {
+  CompleteFocusOptions,
+  CreateBenchmarkInput,
+  CreateCommitmentInput,
+  CreateDecisionInput,
+  CreateExperimentInput,
+  CreateGoalInput,
+  CreateHabitInput,
+  CreateTaskInput,
+  CreateVaultItemInput,
+  LogBodyMetricInput,
+  OSActionsContextValue,
+  OSContextValue,
+  OSFocusContextValue,
+  OSMetaContextValue,
+  ProfileUpdateInput,
+  SaveWeeklyReviewInput,
+  StartFocusInput,
+  StudySessionInput,
+  SyncResult,
+  UpdateCommitmentPatch,
+  UpdateDecisionPatch,
+  UpdateExperimentPatch,
+  UpdateGoalPatch,
+  UpdateHabitPatch,
+  UpdateTaskPatch,
+  UpdateVaultItemPatch,
+  UpdateWorkoutSessionInput,
+} from '@/lib/os/store/types';
+import {
+  getActiveFocusServerSnapshot,
+  getActiveFocusSnapshot,
+  getDismissedFocusServerSnapshot,
+  getDismissedFocusSnapshot,
+  readStoredActiveFocus,
+  readUnconfirmedFocusId,
+  sameFocusSession,
+  sanitizeFocusSession,
+  sanitizePlannedMin,
+  subscribeActiveFocus,
+  writeDismissedFocusId,
+  writeLocalActiveFocus,
+  writeUnconfirmedFocusId,
+} from '@/lib/os/store/focus-storage';
+import { isUuid } from '@/lib/api/http';
+import { elapsedFocusMs } from '@/lib/focus/clock';
 
 const OSContext = createContext<OSContextValue | null>(null);
+const OSMetaContext = createContext<OSMetaContextValue | null>(null);
+const OSFocusContext = createContext<OSFocusContextValue | null>(null);
+const OSActionsContext = createContext<OSActionsContextValue | null>(null);
+
 const PUBLIC_ROUTES = ['/login', '/privacy'];
-const ACTIVE_FOCUS_KEY = 'malexos:active-focus:v1';
-const ACTIVE_FOCUS_DISMISSED_KEY = 'malexos:active-focus-dismissed:v1';
-const ACTIVE_FOCUS_UNCONFIRMED_KEY = 'malexos:active-focus-unconfirmed:v1';
-const ACTIVE_FOCUS_EVENT = 'malexos:active-focus';
 const DATA_FRESHNESS_MS = 4_000;
 const STATUS_FETCH_COALESCE_MS = 1_500;
 const WHOOP_COOLDOWN_RESET_MS = 10 * 60_000;
@@ -540,26 +184,6 @@ function isDesktopBackgrounded(): boolean {
   return (
     Boolean((window as Window & { malexDesktop?: { isDesktop?: boolean } }).malexDesktop?.isDesktop) &&
     document.documentElement.dataset.malexBg === '1'
-  );
-}
-
-function sameFocusSession(
-  a: ActiveFocusSession | null,
-  b: ActiveFocusSession | null,
-): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return (
-    a.id === b.id &&
-    a.startedAt === b.startedAt &&
-    a.pausedAt === b.pausedAt &&
-    a.accumulatedMs === b.accumulatedMs &&
-    a.mode === b.mode &&
-    a.plannedMin === b.plannedMin &&
-    a.kind === b.kind &&
-    a.subject === b.subject &&
-    a.taskId === b.taskId &&
-    (a.goalId ?? null) === (b.goalId ?? null)
   );
 }
 
@@ -588,145 +212,9 @@ function enqueueKeyed<T>(
   return next;
 }
 
-function writeLocalActiveFocus(session: ActiveFocusSession | null) {
-  if (typeof window === 'undefined') return;
-  try {
-    if (!session) window.localStorage.removeItem(ACTIVE_FOCUS_KEY);
-    else window.localStorage.setItem(ACTIVE_FOCUS_KEY, JSON.stringify(session));
-  } catch {
-    // Storage can be unavailable in private browsing; in-memory state still works.
-  }
-  try {
-    window.dispatchEvent(new Event(ACTIVE_FOCUS_EVENT));
-  } catch {
-    // Ignore environments where Event dispatch is unavailable.
-  }
-}
-
-function writeDismissedFocusId(id: string | null) {
-  if (typeof window === 'undefined') return;
-  try {
-    if (!id) window.localStorage.removeItem(ACTIVE_FOCUS_DISMISSED_KEY);
-    else window.localStorage.setItem(ACTIVE_FOCUS_DISMISSED_KEY, id);
-  } catch {
-    // Storage can be unavailable in private browsing; in-memory state still works.
-  }
-  try {
-    window.dispatchEvent(new Event(ACTIVE_FOCUS_EVENT));
-  } catch {
-    // Ignore environments where Event dispatch is unavailable.
-  }
-}
-
-function readUnconfirmedFocusId(): string | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = window.localStorage.getItem(ACTIVE_FOCUS_UNCONFIRMED_KEY);
-    const trimmed = raw?.trim() ?? '';
-    return trimmed || null;
-  } catch {
-    return null;
-  }
-}
-
-function writeUnconfirmedFocusId(id: string | null) {
-  if (typeof window === 'undefined') return;
-  try {
-    if (!id) window.localStorage.removeItem(ACTIVE_FOCUS_UNCONFIRMED_KEY);
-    else window.localStorage.setItem(ACTIVE_FOCUS_UNCONFIRMED_KEY, id);
-  } catch {
-    // Storage can be unavailable in private browsing; in-memory state still works.
-  }
-}
-
-function readStoredActiveFocus(): ActiveFocusSession | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = window.localStorage.getItem(ACTIVE_FOCUS_KEY);
-    return raw ? parseActiveFocus(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
-function subscribeActiveFocus(onStoreChange: () => void) {
-  const onStorage = (event: StorageEvent) => {
-    if (
-      event.key === ACTIVE_FOCUS_KEY ||
-      event.key === ACTIVE_FOCUS_DISMISSED_KEY ||
-      event.key === null
-    ) {
-      onStoreChange();
-    }
-  };
-  window.addEventListener('storage', onStorage);
-  window.addEventListener(ACTIVE_FOCUS_EVENT, onStoreChange);
-  return () => {
-    window.removeEventListener('storage', onStorage);
-    window.removeEventListener(ACTIVE_FOCUS_EVENT, onStoreChange);
-  };
-}
-
-function getActiveFocusSnapshot(): string {
-  try {
-    return window.localStorage.getItem(ACTIVE_FOCUS_KEY) ?? '';
-  } catch {
-    return '';
-  }
-}
-
-function getActiveFocusServerSnapshot(): string {
-  return '';
-}
-
-function getDismissedFocusSnapshot(): string {
-  try {
-    return window.localStorage.getItem(ACTIVE_FOCUS_DISMISSED_KEY) ?? '';
-  } catch {
-    return '';
-  }
-}
-
-function getDismissedFocusServerSnapshot(): string {
-  return '';
-}
-
-function elapsedFocusMs(session: ActiveFocusSession, now = Date.now()): number {
-  if (session.pausedAt) return Math.max(0, session.accumulatedMs);
-  const started = Date.parse(session.startedAt);
-  const extra = Number.isFinite(started) ? Math.max(0, now - started) : 0;
-  return Math.max(0, session.accumulatedMs + extra);
-}
-
 function sameScheduledDate(a: string | null, b: string | null): boolean {
   return (a ?? null) === (b ?? null);
 }
-
-function isUuid(value: string | null | undefined): value is string {
-  return Boolean(
-    value &&
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value),
-  );
-}
-
-function sanitizePlannedMin(value: number | null | undefined): number | null {
-  if (value == null || !Number.isFinite(value)) return null;
-  const rounded = Math.round(value);
-  if (rounded < 1 || rounded > 720) return null;
-  return rounded;
-}
-
-function sanitizeFocusSession(session: ActiveFocusSession): ActiveFocusSession {
-  return {
-    ...session,
-    accumulatedMs: Math.min(86_400_000, Math.max(0, session.accumulatedMs)),
-    plannedMin: sanitizePlannedMin(session.plannedMin),
-    subject: session.subject.trim().slice(0, 80),
-    taskId: isUuid(session.taskId) ? session.taskId : null,
-    goalId: isUuid(session.goalId) ? session.goalId : null,
-  };
-}
-
 function refreshQueuedMutationCount(setter: (count: number) => void) {
   setter(readDurableMutations().length);
 }
@@ -2052,6 +1540,12 @@ export function OSProvider({ children }: { children: ReactNode }) {
         mode: input.mode ?? null,
         planned_min: input.planned_min ?? null,
         goal_id: input.goal_id ?? null,
+        is_lock_in: false,
+        verified_sec: null,
+        trimmed_idle_sec: 0,
+        idle_pauses: 0,
+        app_breakdown: null,
+        preset_key: null,
       };
 
       setPendingStudyAdds((prev) => [optimisticSession, ...prev]);
@@ -4980,13 +4474,104 @@ export function OSProvider({ children }: { children: ReactNode }) {
     ],
   );
 
-  return <OSContext.Provider value={value}>{children}</OSContext.Provider>;
+  const metaValue = useMemo<OSMetaContextValue>(
+    () => ({
+      loading: effectiveLoading,
+      error,
+      queuedMutationCount,
+      range,
+      setRange,
+      syncing,
+      syncMode,
+    }),
+    [effectiveLoading, error, queuedMutationCount, range, setRange, syncing, syncMode],
+  );
+
+  const focusValue = useMemo<OSFocusContextValue>(
+    () => ({
+      activeFocus,
+      focusSyncError,
+      startFocus,
+      pauseFocus,
+      resumeFocus,
+      discardFocus,
+      completeFocus,
+    }),
+    [activeFocus, focusSyncError, startFocus, pauseFocus, resumeFocus, discardFocus, completeFocus],
+  );
+
+  const actionsValue = useMemo<OSActionsContextValue>(
+    () => ({
+      setRange, refresh: fetchOS, syncWhoop, disconnectWhoop, logWater, undoWater,
+      hydrateInitialData, appendQuickBullet, deleteQuickBullet, restoreQuickBullet,
+      applyEntryUpdate, enqueueJournalDay, logStudySession, deleteStudySession,
+      updateProfile, createTask, toggleTaskComplete, setTaskPriority, updateTask,
+      deleteTask, rolloverOpenTasks, createHabit, archiveHabit, updateHabit, toggleHabit,
+      createGoal, incrementGoal, updateGoal, deleteGoal, createGoalMilestone,
+      toggleGoalMilestone, updateGoalMilestone, deleteGoalMilestone, saveScratchpad,
+      createVaultItem, updateVaultItem, setVaultItemStatus, deleteVaultItem,
+      saveWeeklyReview, createExperiment, updateExperiment, logExperimentDay,
+      deleteExperiment, createCommitment, updateCommitment, deleteCommitment,
+      createDecision, updateDecision, deleteDecision, logBodyMetric, deleteBodyMetric,
+      createBenchmark, deleteBenchmark, advanceVaultReview, updateWorkoutSession,
+      startFocus, pauseFocus, resumeFocus, discardFocus, completeFocus, signOut,
+    }),
+    [
+      setRange, fetchOS, syncWhoop, disconnectWhoop, logWater, undoWater,
+      hydrateInitialData, appendQuickBullet, deleteQuickBullet, restoreQuickBullet,
+      applyEntryUpdate, enqueueJournalDay, logStudySession, deleteStudySession,
+      updateProfile, createTask, toggleTaskComplete, setTaskPriority, updateTask,
+      deleteTask, rolloverOpenTasks, createHabit, archiveHabit, updateHabit, toggleHabit,
+      createGoal, incrementGoal, updateGoal, deleteGoal, createGoalMilestone,
+      toggleGoalMilestone, updateGoalMilestone, deleteGoalMilestone, saveScratchpad,
+      createVaultItem, updateVaultItem, setVaultItemStatus, deleteVaultItem,
+      saveWeeklyReview, createExperiment, updateExperiment, logExperimentDay,
+      deleteExperiment, createCommitment, updateCommitment, deleteCommitment,
+      createDecision, updateDecision, deleteDecision, logBodyMetric, deleteBodyMetric,
+      createBenchmark, deleteBenchmark, advanceVaultReview, updateWorkoutSession,
+      startFocus, pauseFocus, resumeFocus, discardFocus, completeFocus, signOut,
+    ],
+  );
+
+  return (
+    <OSActionsContext.Provider value={actionsValue}>
+      <OSMetaContext.Provider value={metaValue}>
+        <OSFocusContext.Provider value={focusValue}>
+          <OSContext.Provider value={value}>{children}</OSContext.Provider>
+        </OSFocusContext.Provider>
+      </OSMetaContext.Provider>
+    </OSActionsContext.Provider>
+  );
 }
 
 export function useOS(): OSContextValue {
   const ctx = useContext(OSContext);
   if (!ctx) {
     throw new Error('useOS must be used within OSProvider');
+  }
+  return ctx;
+}
+
+export function useOSActions(): OSActionsContextValue {
+  const ctx = useContext(OSActionsContext);
+  if (!ctx) {
+    throw new Error('useOSActions must be used within OSProvider');
+  }
+  return ctx;
+}
+
+export function useOSFocus(): OSFocusContextValue {
+  const ctx = useContext(OSFocusContext);
+  if (!ctx) {
+    throw new Error('useOSFocus must be used within OSProvider');
+  }
+  return ctx;
+}
+
+export function useOSMeta(): OSMetaContextValue {
+  const ctx = useContext(OSMetaContext);
+  if (!ctx) {
+    throw new Error('useOSMeta must be used within OSProvider');
   }
   return ctx;
 }

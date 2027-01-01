@@ -18,6 +18,7 @@ WaveUI3CraftTests.run(runner)
 Wave22SyncDebugTests.run(runner)
 SnapNoteStudioTests.run(runner)
 Wave23MenuBarOSTests.run(runner)
+V2EnginesTests.run(runner)
 
 print("\nSummary: \(runner.passed) passed, \(runner.failed) failed")
 if runner.failed > 0 {

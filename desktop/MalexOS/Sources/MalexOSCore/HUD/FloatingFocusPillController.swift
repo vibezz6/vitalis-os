@@ -130,6 +130,11 @@ public final class FloatingFocusPillController: NSObject, NSWindowDelegate {
         )
     }
 
+    deinit {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        tickTimer?.invalidate()
+    }
+
     public func setEnabled(_ enabled: Bool) {
         isEnabled = enabled
         refreshVisibility()

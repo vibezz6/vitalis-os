@@ -65,12 +65,7 @@ public final class StatusCacheStore: @unchecked Sendable {
 
     public static func isFreshForCurrentDay(status: DesktopStatus, now: Date = Date()) -> Bool {
         let zone = TimeZone(identifier: status.timezone) ?? TimeZone.current
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = zone
-        formatter.dateFormat = "yyyy-MM-dd"
-        return status.todayDate == formatter.string(from: now)
+        return status.todayDate == MalexFormatters.formatDay(now, timeZone: zone)
     }
 
     public func clear() {

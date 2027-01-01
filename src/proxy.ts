@@ -12,6 +12,8 @@ export const DESKTOP_BEARER_PATHS = [
   '/api/desktop/sync-whoop',
   '/api/desktop/day-markdown',
   '/api/desktop/search',
+  '/api/sleep/sanctuary',
+  '/api/integrations/malex-math',
 ] as const;
 
 export function isDesktopAuthBypass(
@@ -60,6 +62,26 @@ export async function proxy(request: NextRequest) {
 
   if (METADATA_PATHS.has(pathname)) {
     return NextResponse.next();
+  }
+
+  const scheduleReconcile = isScheduleReconcile(request, pathname);
+  const desktopBypass = isDesktopAuthBypass(
+    pathname,
+    request.method,
+    request.headers.get('authorization'),
+  );
+  const bypassesCookieAuth =
+    scheduleReconcile ||
+    desktopBypass ||
+    pathname === '/privacy' ||
+    pathname.startsWith('/privacy/') ||
+    pathname === '/api/whoop/webhook' ||
+    pathname.startsWith('/api/whoop/webhook/') ||
+    pathname === '/api/auth/setup' ||
+    pathname.startsWith('/api/auth/setup/');
+
+  if (bypassesCookieAuth) {
+    return nextWithPathname(request, pathname);
   }
 
   let supabaseResponse = nextWithPathname(request, pathname);
@@ -111,14 +133,7 @@ export async function proxy(request: NextRequest) {
     return NextResponse.redirect(loginUrl);
   }
 
-  const scheduleReconcile = isScheduleReconcile(request, pathname);
-  const desktopBypass = isDesktopAuthBypass(
-    pathname,
-    request.method,
-    request.headers.get('authorization'),
-  );
-
-  if (!user && !isPublicPath(pathname) && !scheduleReconcile && !desktopBypass) {
+  if (!user && !isPublicPath(pathname)) {
     if (pathname.startsWith('/api/')) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }

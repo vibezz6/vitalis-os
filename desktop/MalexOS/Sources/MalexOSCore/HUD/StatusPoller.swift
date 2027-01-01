@@ -10,6 +10,7 @@ public final class StatusPoller {
 
     private let api: DesktopAPIClienting
     private let cache: StatusCacheStore
+    private let nowProvider: @Sendable () -> Date
     private let onStatus: (DesktopStatus) -> Void
     private let onOffline: (String?) -> Void
     private let onCachedStatus: (DesktopStatus, Date) -> Void
@@ -22,17 +23,20 @@ public final class StatusPoller {
     private var generation: UInt64 = 0
     private var isWindowVisible = true
     private var isScreenLocked = false
+    private var isSleepModeActive = false
     private var powerObserver: NSObjectProtocol?
 
     public init(
         api: DesktopAPIClienting,
         cache: StatusCacheStore = StatusCacheStore(),
+        nowProvider: @escaping @Sendable () -> Date = { Date() },
         onStatus: @escaping (DesktopStatus) -> Void = { _ in },
         onOffline: @escaping (String?) -> Void = { _ in },
         onCachedStatus: @escaping (DesktopStatus, Date) -> Void = { _, _ in }
     ) {
         self.api = api
         self.cache = cache
+        self.nowProvider = nowProvider
         self.onStatus = onStatus
         self.onOffline = onOffline
         self.onCachedStatus = onCachedStatus
@@ -81,6 +85,23 @@ public final class StatusPoller {
         recomputeCadence()
         if isRunning {
             scheduleTimer()
+        }
+    }
+
+    public func setSleepModeActive(_ active: Bool) {
+        guard active != isSleepModeActive else { return }
+        isSleepModeActive = active
+        if active {
+            timer?.invalidate()
+            timer = nil
+            pollTask?.cancel()
+            pollTask = nil
+            isPolling = false
+            pollQueued = false
+        } else if isRunning {
+            recomputeCadence()
+            scheduleTimer()
+            pollNow()
         }
     }
 
@@ -180,7 +201,7 @@ public final class StatusPoller {
 
     private func loadCachedStatusIfPaired() {
         guard api.hasCredentials() else { return }
-        guard let cached = cache.loadIfCurrentDay() else {
+        guard let cached = cache.loadIfCurrentDay(now: nowProvider()) else {
             latestStatus = nil
             cachedAt = nil
             return
@@ -192,11 +213,12 @@ public final class StatusPoller {
     }
 
     private func handleOffline(_ lastError: String?) {
-        if let latest = latestStatus, !StatusCacheStore.isFreshForCurrentDay(status: latest) {
+        let now = nowProvider()
+        if let latest = latestStatus, !StatusCacheStore.isFreshForCurrentDay(status: latest, now: now) {
             latestStatus = nil
             cachedAt = nil
             isStale = false
-        } else if latestStatus == nil, let cached = cache.loadIfCurrentDay() {
+        } else if latestStatus == nil, let cached = cache.loadIfCurrentDay(now: now) {
             latestStatus = cached.status
             cachedAt = cached.cachedAt
             isStale = true

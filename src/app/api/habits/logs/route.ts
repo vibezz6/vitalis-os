@@ -1,3 +1,4 @@
+import { statusForDbError } from '@/lib/api/http';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
@@ -20,12 +21,6 @@ const SetHabitExemptSchema = z.object({
   exempt_reason: z.enum(['planned_rest', 'travel']).nullable(),
 });
 
-function statusForDbError(code: string | undefined): number {
-  if (code === 'P0002') return 404;
-  if (code === '22023') return 400;
-  if (code === '23505') return 409;
-  return 500;
-}
 
 export async function GET(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();

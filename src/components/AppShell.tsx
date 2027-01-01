@@ -55,33 +55,7 @@ function isDialogOpen(): boolean {
   return Boolean(document.querySelector('dialog[open]'));
 }
 
-function readQueuedMutationCount(os: object): number {
-  const record = os as {
-    queuedMutationCount?: unknown;
-    pendingMutationCount?: unknown;
-    mutationQueueCount?: unknown;
-    queuedMutations?: unknown;
-  };
-  const candidates = [
-    record.queuedMutationCount,
-    record.pendingMutationCount,
-    record.mutationQueueCount,
-    record.queuedMutations,
-  ];
-  for (const value of candidates) {
-    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-      return Math.floor(value);
-    }
-  }
-  return 0;
-}
 
-function readFocusSyncError(os: object): string | null {
-  const record = os as { focusSyncError?: unknown };
-  return typeof record.focusSyncError === 'string' && record.focusSyncError.trim()
-    ? record.focusSyncError.trim()
-    : null;
-}
 
 function AppShellFrame({
   children,
@@ -129,10 +103,43 @@ function AppShellFrame({
     setShortcutsOpen(true);
   }
 
-  // Keep relative "12m ago" label fresh every minute
+  // Keep relative "12m ago" label fresh every minute only while visible
   useEffect(() => {
-    const id = window.setInterval(() => setTick((t) => t + 1), 60_000);
-    return () => window.clearInterval(id);
+    const isHidden = () =>
+      document.visibilityState === 'hidden' || document.documentElement.dataset.malexBg === '1';
+    let id: number | null = null;
+    const stop = () => {
+      if (id != null) {
+        window.clearInterval(id);
+        id = null;
+      }
+    };
+    const start = () => {
+      if (id != null || isHidden()) return;
+      id = window.setInterval(() => {
+        if (isHidden()) {
+          stop();
+          return;
+        }
+        setTick((t) => t + 1);
+      }, 60_000);
+    };
+    const onVisibility = () => {
+      if (isHidden()) {
+        stop();
+      } else {
+        setTick((t) => t + 1);
+        start();
+      }
+    };
+    start();
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('malex-desktop', onVisibility);
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('malex-desktop', onVisibility);
+    };
   }, []);
 
   useEffect(() => {
@@ -314,8 +321,8 @@ function AppShellFrame({
     ? formatLastSyncedCompact(data.whoop.lastSyncedAt)
     : 'Not synced';
   const isSettings = pathname === '/settings';
-  const queuedMutationCount = readQueuedMutationCount(os);
-  const focusSyncError = readFocusSyncError(os);
+  const queuedMutationCount = os.queuedMutationCount;
+  const focusSyncError = os.focusSyncError?.trim() || null;
   const osStatusLabel = focusSyncError
     ? focusSyncError
     : queuedMutationCount > 0
