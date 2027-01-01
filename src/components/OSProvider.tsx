@@ -24,6 +24,8 @@ import {
 } from '@/lib/analytics/insights';
 import {
   broadcastSyncNotice,
+  notifyDataSynced,
+  reconcileActiveFocus,
   subscribeSyncNotices,
   tryClaimWhoopAutoSyncLease,
 } from '@/lib/os/broadcast';
@@ -522,7 +524,44 @@ const OSContext = createContext<OSContextValue | null>(null);
 const PUBLIC_ROUTES = ['/login', '/privacy'];
 const ACTIVE_FOCUS_KEY = 'malexos:active-focus:v1';
 const ACTIVE_FOCUS_DISMISSED_KEY = 'malexos:active-focus-dismissed:v1';
+const ACTIVE_FOCUS_UNCONFIRMED_KEY = 'malexos:active-focus-unconfirmed:v1';
 const ACTIVE_FOCUS_EVENT = 'malexos:active-focus';
+const DATA_FRESHNESS_MS = 4_000;
+const STATUS_FETCH_COALESCE_MS = 1_500;
+const WHOOP_COOLDOWN_RESET_MS = 10 * 60_000;
+const STALE_FETCH_RETRY_MS = 300;
+
+type PersistFocusOptions = {
+  omitExpectedId?: boolean;
+};
+
+function isDesktopBackgrounded(): boolean {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return false;
+  return (
+    Boolean((window as Window & { malexDesktop?: { isDesktop?: boolean } }).malexDesktop?.isDesktop) &&
+    document.documentElement.dataset.malexBg === '1'
+  );
+}
+
+function sameFocusSession(
+  a: ActiveFocusSession | null,
+  b: ActiveFocusSession | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.id === b.id &&
+    a.startedAt === b.startedAt &&
+    a.pausedAt === b.pausedAt &&
+    a.accumulatedMs === b.accumulatedMs &&
+    a.mode === b.mode &&
+    a.plannedMin === b.plannedMin &&
+    a.kind === b.kind &&
+    a.subject === b.subject &&
+    a.taskId === b.taskId &&
+    (a.goalId ?? null) === (b.goalId ?? null)
+  );
+}
 
 function createClientId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -576,6 +615,37 @@ function writeDismissedFocusId(id: string | null) {
     window.dispatchEvent(new Event(ACTIVE_FOCUS_EVENT));
   } catch {
     // Ignore environments where Event dispatch is unavailable.
+  }
+}
+
+function readUnconfirmedFocusId(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_FOCUS_UNCONFIRMED_KEY);
+    const trimmed = raw?.trim() ?? '';
+    return trimmed || null;
+  } catch {
+    return null;
+  }
+}
+
+function writeUnconfirmedFocusId(id: string | null) {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!id) window.localStorage.removeItem(ACTIVE_FOCUS_UNCONFIRMED_KEY);
+    else window.localStorage.setItem(ACTIVE_FOCUS_UNCONFIRMED_KEY, id);
+  } catch {
+    // Storage can be unavailable in private browsing; in-memory state still works.
+  }
+}
+
+function readStoredActiveFocus(): ActiveFocusSession | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_FOCUS_KEY);
+    return raw ? parseActiveFocus(raw) : null;
+  } catch {
+    return null;
   }
 }
 
@@ -686,6 +756,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
   const [syncing, setSyncing] = useState(false);
   const [syncMode, setSyncMode] = useState<'incremental' | 'backfill' | null>(null);
   const [liveDayTick, setLiveDayTick] = useState(0);
+  const [surfaceResumeTick, setSurfaceResumeTick] = useState(0);
   const [queuedMutationCount, setQueuedMutationCount] = useState(0);
   const [focusSyncError, setFocusSyncError] = useState<string | null>(null);
   const storedFocusRaw = useSyncExternalStore(
@@ -738,6 +809,8 @@ export function OSProvider({ children }: { children: ReactNode }) {
   const serverBootstrapSettledRef = useRef(false);
   const lastAutoSyncAttemptMsRef = useRef<number>(0);
   const lastFetchedAtRef = useRef(0);
+  const lastFetchStartedAtRef = useRef(0);
+  const fetchInFlightRef = useRef(false);
   const hiddenAtMsRef = useRef(0);
   const syncingRef = useRef(false);
   const serverDataRef = useRef<OSPayload | null>(null);
@@ -746,7 +819,15 @@ export function OSProvider({ children }: { children: ReactNode }) {
     (todayDate?: string) => Promise<{ ok: boolean; tasks?: Task[]; error?: string }>
   >(async () => ({ ok: false }));
   const lastMutationAtRef = useRef(0);
-  const staleFetchRetryRef = useRef(false);
+  const staleFetchRetryTimerRef = useRef<number | null>(null);
+  const focusWriteInFlightRef = useRef(false);
+  const focusWriteCountRef = useRef(0);
+  const focusLocalDirtyRef = useRef(false);
+  const lastServerFocusIdRef = useRef<string | null>(null);
+  const unconfirmedPutConflictRef = useRef(false);
+  const unconfirmedResyncIdRef = useRef<string | null>(null);
+  const storedFocusRef = useRef<ActiveFocusSession | null>(null);
+  const storedDismissedIdRef = useRef('');
   const rangeTouchedRef = useRef(false);
   const waterQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const journalQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
@@ -790,29 +871,98 @@ export function OSProvider({ children }: { children: ReactNode }) {
     setPendingTaskUpserts((prev) => prev.filter((row) => !idSet.has(row.id)));
   }, []);
 
-  const persistFocusRef = useRef<(session: ActiveFocusSession | null) => void>(() => undefined);
+  const persistFocusRef = useRef<
+    (session: ActiveFocusSession | null, options?: PersistFocusOptions) => void
+  >(() => undefined);
   const activeFocusRef = useRef<ActiveFocusSession | null>(null);
 
-  const persistFocus = useCallback((session: ActiveFocusSession | null) => {
+  const persistFocus = useCallback((
+    session: ActiveFocusSession | null,
+    options?: PersistFocusOptions,
+  ) => {
     const safeSession = session ? sanitizeFocusSession(session) : null;
+    const previousId = activeFocusRef.current?.id ?? storedFocusRef.current?.id ?? null;
     writeLocalActiveFocus(safeSession);
+    lastMutationAtRef.current = Date.now();
+    focusLocalDirtyRef.current = true;
+    focusWriteCountRef.current += 1;
+    focusWriteInFlightRef.current = true;
     const run = async () => {
       try {
+        const putBody: { activeFocus: ActiveFocusSession; expectedId?: string | null } = {
+          activeFocus: safeSession as ActiveFocusSession,
+        };
+        if (safeSession && !options?.omitExpectedId) {
+          if (lastServerFocusIdRef.current === safeSession.id) {
+            putBody.expectedId = safeSession.id;
+          } else {
+            putBody.expectedId = null;
+          }
+        }
+        const confirmedClearId =
+          previousId && lastServerFocusIdRef.current === previousId ? previousId : null;
         const res = safeSession
           ? await fetch('/api/focus', {
               method: 'PUT',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ activeFocus: safeSession }),
+              body: JSON.stringify(putBody),
             })
-          : await fetch('/api/focus', { method: 'DELETE' });
+          : await fetch(
+              confirmedClearId
+                ? `/api/focus?expectedId=${encodeURIComponent(confirmedClearId)}`
+                : '/api/focus',
+              { method: 'DELETE' },
+            );
+        if (res.status === 409) {
+          const json = (await res.json().catch(() => ({}))) as { error?: string };
+          setFocusSyncError(json.error || 'Focus session changed on another surface.');
+          if (!safeSession) {
+            writeDismissedFocusId(null);
+            writeUnconfirmedFocusId(null);
+            focusLocalDirtyRef.current = false;
+            void fetchOSRef.current(true);
+            return;
+          }
+          const ownsUnconfirmedStart = readUnconfirmedFocusId() === safeSession.id;
+          if (ownsUnconfirmedStart) {
+            unconfirmedPutConflictRef.current = true;
+            void fetchOSRef.current(true);
+            return;
+          }
+          focusLocalDirtyRef.current = false;
+          void fetchOSRef.current(true);
+          return;
+        }
         if (!res.ok) {
           const json = (await res.json().catch(() => ({}))) as { error?: string };
           setFocusSyncError(json.error || 'Could not sync the active focus session.');
+          if (!safeSession) {
+            writeDismissedFocusId(null);
+            focusLocalDirtyRef.current = false;
+            void fetchOSRef.current(true);
+          }
           return;
         }
+        lastMutationAtRef.current = Date.now();
         setFocusSyncError(null);
+        focusLocalDirtyRef.current = false;
+        lastServerFocusIdRef.current = safeSession ? safeSession.id : null;
+        writeUnconfirmedFocusId(null);
+        unconfirmedResyncIdRef.current = null;
+        if (!safeSession) {
+          writeDismissedFocusId(previousId);
+        }
+        notifyDataSynced(safeSession ? 'focus-updated' : 'focus-cleared', 'focus');
       } catch {
         setFocusSyncError('Network error syncing the active focus session.');
+        if (!safeSession) {
+          writeDismissedFocusId(null);
+          focusLocalDirtyRef.current = false;
+          void fetchOSRef.current(true);
+        }
+      } finally {
+        focusWriteCountRef.current = Math.max(0, focusWriteCountRef.current - 1);
+        focusWriteInFlightRef.current = focusWriteCountRef.current > 0;
       }
     };
     const next = focusQueueRef.current.then(run, run);
@@ -993,6 +1143,8 @@ export function OSProvider({ children }: { children: ReactNode }) {
     // supersede an in-flight load. `force` is accepted for existing callers.
     void force;
     if (isPublicRoute) return;
+    lastFetchStartedAtRef.current = Date.now();
+    fetchInFlightRef.current = true;
     const seq = ++fetchSeqRef.current;
     const tz = getClientTimeZone();
     const startedAt = Date.now();
@@ -1015,17 +1167,43 @@ export function OSProvider({ children }: { children: ReactNode }) {
       if (seq !== fetchSeqRef.current) return;
 
       if (lastMutationAtRef.current > startedAt) {
-        if (!staleFetchRetryRef.current) {
-          staleFetchRetryRef.current = true;
-          void fetchOSRef.current(true);
-        } else {
-          staleFetchRetryRef.current = false;
+        if (staleFetchRetryTimerRef.current != null) {
+          window.clearTimeout(staleFetchRetryTimerRef.current);
         }
+        staleFetchRetryTimerRef.current = window.setTimeout(() => {
+          staleFetchRetryTimerRef.current = null;
+          void fetchOSRef.current(true);
+        }, STALE_FETCH_RETRY_MS);
         return;
       }
-      staleFetchRetryRef.current = false;
+      if (staleFetchRetryTimerRef.current != null) {
+        window.clearTimeout(staleFetchRetryTimerRef.current);
+        staleFetchRetryTimerRef.current = null;
+      }
 
       lastFetchedAtRef.current = Date.now();
+      const confirmedFocus = parseActiveFocus(payload.activeFocus ?? null);
+      lastServerFocusIdRef.current = confirmedFocus?.id ?? payload.activeFocus?.id ?? null;
+      if (unconfirmedPutConflictRef.current) {
+        unconfirmedPutConflictRef.current = false;
+        if (confirmedFocus) {
+          focusLocalDirtyRef.current = false;
+          writeUnconfirmedFocusId(null);
+          unconfirmedResyncIdRef.current = null;
+        } else {
+          const local = storedFocusRef.current ?? readStoredActiveFocus();
+          const unconfirmedId = readUnconfirmedFocusId();
+          if (local && unconfirmedId && local.id === unconfirmedId) {
+            unconfirmedResyncIdRef.current = local.id;
+            persistFocusRef.current(local, { omitExpectedId: true });
+          } else {
+            focusLocalDirtyRef.current = false;
+          }
+        }
+      } else if (confirmedFocus) {
+        writeUnconfirmedFocusId(null);
+        unconfirmedResyncIdRef.current = null;
+      }
       if (!rangeTouchedRef.current) {
         const substantiveCount = payload.allHistoryMetrics.filter(isSubstantiveWhoopDay).length;
         setRangeState(substantiveCount >= 15 ? 30 : 14);
@@ -1037,6 +1215,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       setError(err instanceof Error ? err.message : 'Unable to load MalexOS data');
     } finally {
       if (seq === fetchSeqRef.current) {
+        fetchInFlightRef.current = false;
         setLoading(false);
       }
     }
@@ -1058,6 +1237,9 @@ export function OSProvider({ children }: { children: ReactNode }) {
       if (hydratedFromServerRef.current) return;
       hydratedFromServerRef.current = true;
       lastFetchedAtRef.current = Date.now();
+      const hydratedFocus = parseActiveFocus(payload.activeFocus ?? null);
+      lastServerFocusIdRef.current = hydratedFocus?.id ?? null;
+      if (hydratedFocus) writeUnconfirmedFocusId(null);
       if (!rangeTouchedRef.current) {
         const substantiveCount = payload.allHistoryMetrics.filter(isSubstantiveWhoopDay).length;
         setRangeState(substantiveCount >= 15 ? 30 : 14);
@@ -1102,6 +1284,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           };
         }
         await fetchOS(true);
+        lastMutationAtRef.current = Date.now();
         return {
           ok: true,
           syncedDays: json.syncedDays ?? 0,
@@ -1117,7 +1300,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       } finally {
         setSyncing(false);
         setSyncMode(null);
-        broadcastSyncNotice('whoop_sync_done');
+        notifyDataSynced('whoop-sync', 'whoop');
       }
     },
     [fetchOS],
@@ -1156,7 +1339,8 @@ export function OSProvider({ children }: { children: ReactNode }) {
       !serverData.whoop.isStale ||
       syncing ||
       typeof document === 'undefined' ||
-      document.visibilityState !== 'visible'
+      document.visibilityState !== 'visible' ||
+      document.documentElement.dataset.malexBg === '1'
     ) {
       return;
     }
@@ -1166,22 +1350,29 @@ export function OSProvider({ children }: { children: ReactNode }) {
       const retry = window.setTimeout(() => {
         if (
           document.visibilityState !== 'visible' ||
+          document.documentElement.dataset.malexBg === '1' ||
           syncingRef.current ||
           Date.now() - lastAutoSyncAttemptMsRef.current < cooldownMs
         ) {
           return;
         }
-        lastAutoSyncAttemptMsRef.current = Date.now();
         if (!tryClaimWhoopAutoSyncLease()) return;
+        lastAutoSyncAttemptMsRef.current = Date.now();
         void syncWhoop('incremental');
       }, cooldownMs - elapsed);
       return () => window.clearTimeout(retry);
     }
     const timer = window.setTimeout(() => {
-      if (document.visibilityState !== 'visible' || syncingRef.current) return;
+      if (
+        document.visibilityState !== 'visible' ||
+        document.documentElement.dataset.malexBg === '1' ||
+        syncingRef.current
+      ) {
+        return;
+      }
       if (Date.now() - lastAutoSyncAttemptMsRef.current < cooldownMs) return;
-      lastAutoSyncAttemptMsRef.current = Date.now();
       if (!tryClaimWhoopAutoSyncLease()) return;
+      lastAutoSyncAttemptMsRef.current = Date.now();
       void syncWhoop('incremental');
     }, 900);
     return () => window.clearTimeout(timer);
@@ -1190,6 +1381,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
     liveDayTick,
     serverData?.whoop.connected,
     serverData?.whoop.isStale,
+    surfaceResumeTick,
     syncing,
     syncWhoop,
   ]);
@@ -1234,7 +1426,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
     return () => window.clearInterval(intervalId);
   }, [fetchOS, isPublicRoute]);
 
-  // Refresh quietly when returning to tab after >10m or after midnight date rollover
+  // Refresh when returning to attention if the last fetch is older than 4s
   useEffect(() => {
     if (isPublicRoute) return;
 
@@ -1242,18 +1434,23 @@ export function OSProvider({ children }: { children: ReactNode }) {
       const hiddenForMs =
         hiddenAtMsRef.current > 0 ? Date.now() - hiddenAtMsRef.current : 0;
       hiddenAtMsRef.current = 0;
-      if (hiddenForMs > 10 * 60_000) {
+      if (hiddenForMs > WHOOP_COOLDOWN_RESET_MS) {
         lastAutoSyncAttemptMsRef.current = 0;
       }
       const nowToday = getClientTodayDate(serverData?.timezone);
       const dayChanged = Boolean(serverData && serverData.todayDate !== nowToday);
       if (dayChanged) {
         setLiveDayTick((tick) => tick + 1);
-      }
-      const staleView = Date.now() - lastFetchedAtRef.current > 10 * 60_000;
-      if (dayChanged || staleView) {
         lastAutoSyncAttemptMsRef.current = 0;
+      }
+      const recentlyFetchedOrInFlight =
+        Date.now() - Math.max(lastFetchedAtRef.current, lastFetchStartedAtRef.current) <
+        DATA_FRESHNESS_MS;
+      if (dayChanged || !recentlyFetchedOrInFlight) {
         void fetchOS(true);
+      }
+      if (serverDataRef.current?.whoop?.isStale) {
+        setSurfaceResumeTick((tick) => tick + 1);
       }
     };
 
@@ -1263,7 +1460,19 @@ export function OSProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (document.visibilityState !== 'visible') return;
-      if (document.documentElement.dataset.malexBg === '1') return;
+      if (isDesktopBackgrounded()) return;
+      resumeVisibleSurface();
+    };
+
+    const onWindowFocus = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (isDesktopBackgrounded()) return;
+      resumeVisibleSurface();
+    };
+
+    const onPageShow = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (isDesktopBackgrounded()) return;
       resumeVisibleSurface();
     };
 
@@ -1285,9 +1494,13 @@ export function OSProvider({ children }: { children: ReactNode }) {
     };
 
     document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onWindowFocus);
+    window.addEventListener('pageshow', onPageShow);
     window.addEventListener('malex-desktop', onDesktopVisibility);
     return () => {
       document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onWindowFocus);
+      window.removeEventListener('pageshow', onPageShow);
       window.removeEventListener('malex-desktop', onDesktopVisibility);
     };
   }, [fetchOS, isPublicRoute, serverData]);
@@ -1319,7 +1532,18 @@ export function OSProvider({ children }: { children: ReactNode }) {
       if (debounceTimer != null) window.clearTimeout(debounceTimer);
       debounceTimer = window.setTimeout(() => {
         debounceTimer = undefined;
-        if (document.visibilityState === 'visible') {
+        if (
+          document.visibilityState === 'visible' &&
+          document.documentElement.dataset.malexBg !== '1'
+        ) {
+          const fetchStartedAgo = Date.now() - lastFetchStartedAtRef.current;
+          const fetchedAgo = Date.now() - lastFetchedAtRef.current;
+          if (
+            fetchStartedAgo < STATUS_FETCH_COALESCE_MS &&
+            (fetchInFlightRef.current || fetchedAgo < STATUS_FETCH_COALESCE_MS)
+          ) {
+            return;
+          }
           refreshLive();
         }
       }, 300);
@@ -1332,12 +1556,35 @@ export function OSProvider({ children }: { children: ReactNode }) {
     };
   }, [isPublicRoute]);
 
-  // Adopt a cross-device server session only when it is not dismissed and no local session is live
+  // Server-authoritative focus reconciliation after every successful payload
   useEffect(() => {
-    if (isPublicRoute || storedFocus || !serverFocus) return;
-    if (serverFocus.id === storedDismissedId) return;
-    writeLocalActiveFocus(sanitizeFocusSession(serverFocus));
-  }, [isPublicRoute, serverFocus, storedDismissedId, storedFocus]);
+    if (isPublicRoute || !serverData) return;
+    const unconfirmedLocalId = readUnconfirmedFocusId();
+    const reconciled = reconcileActiveFocus({
+      local: storedFocus,
+      server: serverFocus,
+      lastServerId: lastServerFocusIdRef.current,
+      dismissedId: storedDismissedId || null,
+      hasLocalWriteInFlight: focusWriteInFlightRef.current,
+      hasLocalUnsavedChanges: focusLocalDirtyRef.current,
+      unconfirmedLocalId,
+    });
+    const nextLocal = reconciled ? sanitizeFocusSession(reconciled) : null;
+    if (!sameFocusSession(nextLocal, storedFocus)) {
+      writeLocalActiveFocus(nextLocal);
+    }
+    if (
+      serverFocus === null &&
+      nextLocal &&
+      unconfirmedLocalId &&
+      nextLocal.id === unconfirmedLocalId &&
+      !focusWriteInFlightRef.current &&
+      unconfirmedResyncIdRef.current !== nextLocal.id
+    ) {
+      unconfirmedResyncIdRef.current = nextLocal.id;
+      persistFocus(nextLocal);
+    }
+  }, [isPublicRoute, persistFocus, serverData, serverFocus, storedDismissedId, storedFocus]);
 
   useEffect(() => {
     persistFocusRef.current = persistFocus;
@@ -1348,6 +1595,11 @@ export function OSProvider({ children }: { children: ReactNode }) {
   }, [activeFocus]);
 
   useEffect(() => {
+    storedFocusRef.current = storedFocus;
+    storedDismissedIdRef.current = storedDismissedId;
+  }, [storedDismissedId, storedFocus]);
+
+  useEffect(() => {
     if (isPublicRoute) return;
     refreshQueuedMutationCount(setQueuedMutationCount);
 
@@ -1355,7 +1607,8 @@ export function OSProvider({ children }: { children: ReactNode }) {
       void flushDurableMutations(() => {
         refreshQueuedMutationCount(setQueuedMutationCount);
         void fetchOSRef.current(true);
-        broadcastSyncNotice('data_updated');
+        lastMutationAtRef.current = Date.now();
+        notifyDataSynced('durable-replay');
       }).then(() => {
         refreshQueuedMutationCount(setQueuedMutationCount);
       });
@@ -1368,14 +1621,19 @@ export function OSProvider({ children }: { children: ReactNode }) {
     window.addEventListener('online', onOnline);
 
     const unsubscribeSync = subscribeSyncNotices((type) => {
+      if (type === 'whoop_sync_started') {
+        lastAutoSyncAttemptMsRef.current = Date.now();
+        return;
+      }
       if (type === 'data_updated' || type === 'whoop_sync_done') {
         void fetchOSRef.current(true);
       }
     });
 
     const cleanupLifecycle = installLifecycleFlush(() => {
-      const liveFocus = activeFocusRef.current;
-      if (liveFocus) persistFocusRef.current(liveFocus);
+      if (focusLocalDirtyRef.current) {
+        persistFocusRef.current(activeFocusRef.current);
+      }
       void flushDurableMutations();
     });
 
@@ -1383,6 +1641,10 @@ export function OSProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('online', onOnline);
       unsubscribeSync();
       cleanupLifecycle();
+      if (staleFetchRetryTimerRef.current != null) {
+        window.clearTimeout(staleFetchRetryTimerRef.current);
+        staleFetchRetryTimerRef.current = null;
+      }
     };
   }, [isPublicRoute]);
 
@@ -1428,6 +1690,8 @@ export function OSProvider({ children }: { children: ReactNode }) {
             }
           : prev,
       );
+      lastMutationAtRef.current = Date.now();
+      notifyDataSynced('whoop-disconnect');
       return { ok: true };
     } catch {
       return { ok: false, error: 'Could not disconnect WHOOP.' };
@@ -1509,7 +1773,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           setPendingWaterAdds((prev) => prev.filter((l) => l.id !== clientId));
           settleDurableMutation(clientId, res.status, setQueuedMutationCount);
           lastMutationAtRef.current = Date.now();
-          broadcastSyncNotice('data_updated');
+          notifyDataSynced('water-add');
           return { ok: true, log: savedLog };
         } catch {
           settleDurableMutation(clientId, null, setQueuedMutationCount);
@@ -1571,6 +1835,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
             return next;
           });
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('water-undo');
           return { ok: true, removed: targetLog };
         } catch {
           setPendingWaterDeletes((prev) => {
@@ -1600,6 +1865,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       );
       return { ...prev, dailyEntries: nextEntries };
     });
+    notifyDataSynced('entry-update');
   }, []);
 
   // 0ms-optimistic quick bullet capture with client UUID
@@ -1652,7 +1918,6 @@ export function OSProvider({ children }: { children: ReactNode }) {
           applyEntryUpdate(json.entry);
           setPendingBullets((prev) => prev.filter((p) => p.bullet.id !== bulletId));
           settleDurableMutation(bulletId, res.status, setQueuedMutationCount);
-          broadcastSyncNotice('data_updated');
           return { ok: true, entry: json.entry, bullet: { id: bulletId, text: cleaned, created_at: optimisticBullet.created_at } };
         } catch {
           settleDurableMutation(bulletId, null, setQueuedMutationCount);
@@ -1852,7 +2117,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           setPendingStudyAdds((prev) => prev.filter((s) => s.id !== clientId));
           settleDurableMutation(clientId, res.status, setQueuedMutationCount);
           lastMutationAtRef.current = Date.now();
-          broadcastSyncNotice('data_updated');
+          notifyDataSynced('study-log');
           return { ok: true, session: saved };
         } catch {
           settleDurableMutation(clientId, null, setQueuedMutationCount);
@@ -1900,6 +2165,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           return next;
         });
         lastMutationAtRef.current = Date.now();
+        notifyDataSynced('study-delete');
         return { ok: true };
       } catch {
         setPendingStudyDeletes((prev) => {
@@ -1945,6 +2211,8 @@ export function OSProvider({ children }: { children: ReactNode }) {
             profile: savedProfile,
           };
         });
+        lastMutationAtRef.current = Date.now();
+        notifyDataSynced('profile-update');
         return { ok: true, profile: savedProfile };
       } catch {
         return { ok: false, error: 'Network error saving profile settings.' };
@@ -2029,7 +2297,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           clearPendingTasks([clientId, ...savedRows.map((row) => row.id)]);
           settleDurableMutation(clientId, res.status, setQueuedMutationCount);
           lastMutationAtRef.current = Date.now();
-          broadcastSyncNotice('data_updated');
+          notifyDataSynced('task-create');
           return { ok: true, task: saved };
         } catch {
           settleDurableMutation(clientId, null, setQueuedMutationCount);
@@ -2104,6 +2372,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           });
           clearPendingTasks(json.removedSpawnId ? [taskId, json.removedSpawnId] : [taskId]);
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('task');
           return { ok: true, task: saved };
         } catch {
           clearPendingTasks([taskId]);
@@ -2183,6 +2452,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           );
           clearPendingTasks([...touchedIds, ...savedRows.map((row) => row.id)]);
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('task');
           return { ok: true, task: json.task ?? savedRows[0] };
         } catch {
           clearPendingTasks(touchedIds);
@@ -2232,6 +2502,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           );
           clearPendingTasks([taskId]);
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('task');
           return { ok: true, task: saved };
         } catch {
           clearPendingTasks([taskId]);
@@ -2282,6 +2553,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
             return next;
           });
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('mutation');
           return { ok: true };
         } catch {
           setPendingTaskDeletes((prev) => {
@@ -2323,6 +2595,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           );
           clearPendingTasks(saved.map((task) => task.id));
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('task');
           return { ok: true, tasks: saved };
         } catch {
           return { ok: false, error: 'Network error rolling over tasks.' };
@@ -2383,6 +2656,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           );
           setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== clientId));
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('habit');
           return { ok: true, habit: saved };
         } catch {
           setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== clientId));
@@ -2432,6 +2706,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           );
           setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== habitId));
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('habit');
           return { ok: true, habit: saved };
         } catch {
           setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== habitId));
@@ -2494,6 +2769,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           );
           setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== habitId));
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('habit');
           return { ok: true, habit: saved };
         } catch {
           setPendingHabitUpserts((prev) => prev.filter((habit) => habit.id !== habitId));
@@ -2585,7 +2861,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           setPendingHabitLogUpserts((prev) => prev.filter((log) => habitLogKey(log) !== key));
           settleDurableMutation(mutationId, res.status, setQueuedMutationCount);
           lastMutationAtRef.current = Date.now();
-          broadcastSyncNotice('data_updated');
+          notifyDataSynced('habit-toggle');
           return { ok: true, log: saved };
         } catch {
           settleDurableMutation(mutationId, null, setQueuedMutationCount);
@@ -2646,6 +2922,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           );
           setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== clientId));
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('goal');
           return { ok: true, goal: saved };
         } catch {
           setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== clientId));
@@ -2696,6 +2973,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           );
           setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== goalId));
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('goal');
           return { ok: true, goal: saved };
         } catch {
           setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== goalId));
@@ -2750,6 +3028,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           );
           setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== goalId));
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('goal');
           return { ok: true, goal: saved };
         } catch {
           setPendingGoalUpserts((prev) => prev.filter((goal) => goal.id !== goalId));
@@ -2808,6 +3087,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
             return next;
           });
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('mutation');
           return { ok: true };
         } catch {
           setPendingGoalDeletes((prev) => {
@@ -2892,6 +3172,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
             prev.filter((milestone) => milestone.id !== clientId),
           );
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('milestone');
           return { ok: true, milestone: saved };
         } catch {
           setPendingMilestoneUpserts((prev) =>
@@ -2966,6 +3247,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
             prev.filter((milestone) => milestone.id !== milestoneId),
           );
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('milestone');
           return { ok: true, milestone: saved };
         } catch {
           setPendingMilestoneUpserts((prev) =>
@@ -3040,6 +3322,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
             prev.filter((milestone) => milestone.id !== milestoneId),
           );
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('milestone');
           return { ok: true, milestone: saved };
         } catch {
           setPendingMilestoneUpserts((prev) =>
@@ -3104,6 +3387,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
             return next;
           });
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('mutation');
           return { ok: true };
         } catch {
           setPendingMilestoneDeletes((prev) => {
@@ -3152,6 +3436,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           setServerData((prev) => (prev ? { ...prev, scratchpad: saved } : prev));
           if (scratchpadSeqRef.current === seq) setPendingScratchpad(null);
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('scratchpad');
           return { ok: true, scratchpad: saved };
         } catch {
           if (scratchpadSeqRef.current === seq) setPendingScratchpad(null);
@@ -3225,6 +3510,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           );
           setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== clientId));
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('vault');
           return { ok: true, item: saved };
         } catch {
           setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== clientId));
@@ -3279,6 +3565,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           );
           setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== id));
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('vault');
           return { ok: true, item: saved };
         } catch {
           setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== id));
@@ -3335,6 +3622,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           );
           setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== id));
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('vault');
           return { ok: true, item: saved };
         } catch {
           setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== id));
@@ -3385,6 +3673,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
             return next;
           });
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('mutation');
           return { ok: true };
         } catch {
           setPendingVaultDeletes((prev) => {
@@ -3434,6 +3723,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
             return { ...prev, weeklyReviews: [saved, ...rest] };
           });
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('weekly-review');
           return { ok: true, review: saved };
         } catch {
           return { ok: false, error: 'Network error saving weekly review.' };
@@ -3483,6 +3773,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
               : prev,
           );
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('experiment');
           return { ok: true, experiment: saved };
         } catch {
           return { ok: false, error: 'Network error creating experiment.' };
@@ -3524,6 +3815,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
               : prev,
           );
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('experiment');
           return { ok: true, experiment: saved };
         } catch {
           return { ok: false, error: 'Network error updating experiment.' };
@@ -3578,6 +3870,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
               : prev,
           );
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('experiment-day');
           return { ok: true, day: saved };
         } catch {
           return { ok: false, error: 'Network error logging experiment day.' };
@@ -3614,6 +3907,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
               : prev,
           );
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('mutation');
           return { ok: true };
         } catch {
           return { ok: false, error: 'Network error deleting experiment.' };
@@ -3681,6 +3975,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           );
           setPendingCommitmentUpserts((prev) => prev.filter((row) => row.id !== clientId));
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('commitment');
           return { ok: true, commitment: saved };
         } catch {
           setPendingCommitmentUpserts((prev) => prev.filter((row) => row.id !== clientId));
@@ -3737,6 +4032,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           );
           setPendingCommitmentUpserts((prev) => prev.filter((row) => row.id !== id));
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('commitment');
           return { ok: true, commitment: saved };
         } catch {
           setPendingCommitmentUpserts((prev) => prev.filter((row) => row.id !== id));
@@ -3793,6 +4089,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
             return next;
           });
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('mutation');
           return { ok: true };
         } catch {
           setPendingCommitmentDeletes((prev) => {
@@ -3869,6 +4166,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           );
           setPendingDecisionUpserts((prev) => prev.filter((row) => row.id !== clientId));
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('decision');
           return { ok: true, decision: saved };
         } catch {
           setPendingDecisionUpserts((prev) => prev.filter((row) => row.id !== clientId));
@@ -3937,6 +4235,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           );
           setPendingDecisionUpserts((prev) => prev.filter((row) => row.id !== id));
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('decision');
           return { ok: true, decision: saved };
         } catch {
           setPendingDecisionUpserts((prev) => prev.filter((row) => row.id !== id));
@@ -3993,6 +4292,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
             return next;
           });
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('mutation');
           return { ok: true };
         } catch {
           setPendingDecisionDeletes((prev) => {
@@ -4085,6 +4385,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
             prev.filter((row) => row.id !== clientId && row.day_date !== saved.day_date),
           );
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('body-metric');
           return { ok: true, bodyMetric: saved };
         } catch {
           setPendingBodyMetricUpserts((prev) =>
@@ -4145,6 +4446,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
             return next;
           });
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('mutation');
           return { ok: true };
         } catch {
           setPendingBodyMetricDeletes((prev) => {
@@ -4212,6 +4514,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           );
           setPendingBenchmarkUpserts((prev) => prev.filter((row) => row.id !== clientId));
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('benchmark');
           return { ok: true, benchmark: saved };
         } catch {
           setPendingBenchmarkUpserts((prev) => prev.filter((row) => row.id !== clientId));
@@ -4268,6 +4571,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
             return next;
           });
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('mutation');
           return { ok: true };
         } catch {
           setPendingBenchmarkDeletes((prev) => {
@@ -4331,6 +4635,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
           );
           setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== id));
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('vault');
           return { ok: true, item: saved };
         } catch {
           setPendingVaultUpserts((prev) => prev.filter((item) => item.id !== id));
@@ -4384,6 +4689,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
               : prev,
           );
           lastMutationAtRef.current = Date.now();
+          notifyDataSynced('workout');
           await fetchOSRef.current(true);
           return { ok: true, session: saved };
         } catch {
@@ -4418,6 +4724,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
         goalId: linkedGoalId,
       });
       writeDismissedFocusId(null);
+      writeUnconfirmedFocusId(session.id);
       applyActiveFocus(session, true);
     },
     [applyActiveFocus, data?.tasks],
@@ -4444,9 +4751,11 @@ export function OSProvider({ children }: { children: ReactNode }) {
   }, [activeFocus, applyActiveFocus]);
 
   const discardFocus = useCallback(() => {
-    if (activeFocus?.id) writeDismissedFocusId(activeFocus.id);
+    const outgoingId = activeFocus?.id ?? storedFocus?.id ?? null;
+    if (outgoingId) writeDismissedFocusId(outgoingId);
+    writeUnconfirmedFocusId(null);
     applyActiveFocus(null, true);
-  }, [activeFocus, applyActiveFocus]);
+  }, [activeFocus, applyActiveFocus, storedFocus]);
 
   const completeFocus = useCallback(
     async (options?: CompleteFocusOptions) => {
@@ -4497,6 +4806,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       });
       if (!result.ok) return result;
       writeDismissedFocusId(current.id);
+      writeUnconfirmedFocusId(null);
       applyActiveFocus(null, true);
       return result;
     },
@@ -4511,6 +4821,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
     hydratedFromServerRef.current = false;
     writeLocalActiveFocus(null);
     writeDismissedFocusId(null);
+    writeUnconfirmedFocusId(null);
     setServerData(null);
     router.push('/login');
     router.refresh();

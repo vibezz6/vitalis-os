@@ -21,6 +21,8 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
     public var onPaired: (() -> Void)?
     public var onPairingStateChanged: (() -> Void)?
     public var onVisibilityChanged: ((Bool) -> Void)?
+    public var onWebDataChanged: ((String) -> Void)?
+    public var onWindowBecameActive: (() -> Void)?
 
     public private(set) var lifecycleState: WebShellLifecycleState = .liveVisible
     public private(set) var lastTrustedPath: String?
@@ -29,6 +31,8 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
     public private(set) var lastTokenRenewAt: Date?
     public private(set) var lastTokenRenewSource: String?
     public private(set) var isWindowVisible = true
+    public private(set) var pendingWebRefresh = false
+    public private(set) var lastResumedEventAt: Date?
     public var isWebViewLoading: Bool { webView?.isLoading == true }
 
     private let config: AppConfig
@@ -54,6 +58,8 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
     private var lastNavigationFinished = false
     private var authWakeInFlight = false
     private var tokenRenewalInFlight = false
+    private var hiddenAt: Date?
+    private var pendingWakePath: String?
 
     public init(config: AppConfig, keychain: DesktopCredentialStoring) {
         self.config = config
@@ -109,18 +115,75 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
     }
 
     public func load(path: String) {
+        load(path: path, cachePolicy: .useProtocolCachePolicy)
+    }
+
+    public func load(path: String, cachePolicy: URLRequest.CachePolicy) {
         hideOfflineOverlay()
+        if lifecycleState == .hibernated || lifecycleState == .tearingDown {
+            pendingWakePath = path
+            if isWindowVisible {
+                showShell()
+            }
+            return
+        }
+        performLoad(path: path, cachePolicy: cachePolicy)
+    }
+
+    private func performLoad(path: String, cachePolicy: URLRequest.CachePolicy) {
         ensureWebViewMounted(hidden: !isWindowVisible)
         guard let webView else { return }
+
+        if cachePolicy != .reloadIgnoringLocalCacheData,
+           lifecycleState == .liveVisible || lifecycleState == .liveHidden,
+           isTrustedHost(webView.url),
+           currentPathMatches(path) {
+            evaluateDesktopEvent("status", payloadJSON: "{\"changed\":true}")
+            return
+        }
+
         let base = config.baseURL
         let normalized = path.hasPrefix("/") ? path : "/\(path)"
         guard let url = URL(string: normalized, relativeTo: base)?.absoluteURL else {
             lastNavigationFinished = false
-            webView.load(URLRequest(url: base, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 30))
+            webView.load(URLRequest(url: base, cachePolicy: cachePolicy, timeoutInterval: 30))
             return
         }
         lastNavigationFinished = false
-        webView.load(URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 30))
+        webView.load(URLRequest(url: url, cachePolicy: cachePolicy, timeoutInterval: 30))
+    }
+
+    public func prepareWakePath(_ path: String) {
+        pendingWakePath = path
+    }
+
+    public func markPendingWebRefresh() {
+        pendingWebRefresh = true
+    }
+
+    public func clearPendingWebRefresh() {
+        pendingWebRefresh = false
+    }
+
+    public func handleWindowBecameActive() {
+        guard isWindowVisible || lifecycleState == .liveVisible else { return }
+        injectVisibility(hidden: false, hibernating: false)
+        if shouldCoalesceResumedEvent() {
+            return
+        }
+        onWindowBecameActive?()
+    }
+
+    /// Dock click / Cmd+Tab can fire `showShell()` and `didBecomeActive` /
+    /// `didBecomeKey` together. Stamp the shared resume clock so native emits
+    /// at most one `status` event and one `pollIfStale` within 1.5s.
+    public func markResumedEvent() {
+        lastResumedEventAt = Date()
+    }
+
+    public func shouldCoalesceResumedEvent(within interval: TimeInterval = 1.5) -> Bool {
+        guard let lastResumedEventAt else { return false }
+        return Date().timeIntervalSince(lastResumedEventAt) < interval
     }
 
     public func reload() {
@@ -260,7 +323,9 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
         rememberTrustedPath(from: webView.url)
         resumeNavigationWaiters()
         attemptAutoPairIfNeeded()
-        if lifecycleState == .liveHidden {
+        if lifecycleState == .liveVisible {
+            injectVisibility(hidden: false, hibernating: false)
+        } else if lifecycleState == .liveHidden {
             injectVisibility(hidden: true, hibernating: false)
         } else if lifecycleState == .authWake {
             injectVisibility(hidden: true, hibernating: false)
@@ -390,6 +455,8 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
         case "pairFailed":
             lastPairFailureStatus = Self.intValue(parsed.payload["status"]) ?? 0
             finishPairAttempt(outcome: outcomeForPairFailure(status: lastPairFailureStatus))
+        case "dataChanged", "whoopSynced", "focusChanged":
+            onWebDataChanged?(parsed.type)
         default:
             break
         }
@@ -406,6 +473,7 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
         }
 
         lifecycleState = .liveHidden
+        hiddenAt = Date()
         injectVisibility(hidden: true, hibernating: false)
 
         hideGraceTask?.cancel()
@@ -433,9 +501,12 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
             return
         }
 
-        if webView == nil || lifecycleState == .hibernated {
+        let wakingFromHibernation = webView == nil || lifecycleState == .hibernated
+        if wakingFromHibernation {
             mountWebView(hidden: false)
-            load(path: lastTrustedPath ?? "/")
+            let path = pendingWakePath ?? lastTrustedPath ?? "/"
+            pendingWakePath = nil
+            performLoad(path: path, cachePolicy: .reloadIgnoringLocalCacheData)
         } else if lifecycleState == .authWake {
             promoteAuthWakeView()
         }
@@ -445,6 +516,16 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
         injectVisibility(hidden: false, hibernating: false)
         lifecycleState = .liveVisible
         onVisibilityChanged?(true)
+
+        let hiddenLongEnough = hiddenAt.map { Date().timeIntervalSince($0) > 4 } ?? false
+        if pendingWebRefresh || hiddenLongEnough {
+            if !shouldCoalesceResumedEvent() {
+                evaluateDesktopEvent("status", payloadJSON: "{\"resumed\":true}")
+                markResumedEvent()
+            }
+            pendingWebRefresh = false
+        }
+        hiddenAt = nil
     }
 
     private func suspendHiddenWebView() {
@@ -712,7 +793,7 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
 
         let controller = configuration.userContentController
         controller.add(scriptMessageHandler, name: DesktopJSBridge.handlerName)
-        controller.addUserScript(DesktopJSBridge.userScript(appHost: config.baseURL.host ?? ""))
+        controller.addUserScript(DesktopJSBridge.userScript(trustedHosts: trustedBridgeHosts()))
         scriptControllerForTeardown = controller
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
@@ -748,7 +829,21 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
         guard let webView else { return }
         let controller = webView.configuration.userContentController
         controller.removeAllUserScripts()
-        controller.addUserScript(DesktopJSBridge.userScript(appHost: config.baseURL.host ?? ""))
+        controller.addUserScript(DesktopJSBridge.userScript(trustedHosts: trustedBridgeHosts()))
+    }
+
+    private func trustedBridgeHosts() -> [String] {
+        Array(WebNavigationPolicy(baseURL: config.baseURL).trustedAppHosts()).sorted()
+    }
+
+    private func currentPathMatches(_ path: String) -> Bool {
+        guard let url = webView?.url else { return false }
+        var current = url.path.isEmpty ? "/" : url.path
+        if let query = url.query, !query.isEmpty {
+            current += "?\(query)"
+        }
+        let target = path.hasPrefix("/") ? path : "/\(path)"
+        return current == target
     }
 
     private func observeURL() {
@@ -772,12 +867,13 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
         webView?.setAllMediaPlaybackSuspended(suspended, completionHandler: nil)
     }
 
-    private func rememberTrustedPath(from url: URL?) {
+    public func rememberTrustedPath(from url: URL?) {
         guard isTrustedHost(url), let url else { return }
         var path = url.path.isEmpty ? "/" : url.path
         if let query = url.query, !query.isEmpty {
             path += "?\(query)"
         }
+        guard DesktopJSBridge.isEligiblePairingPath(url.path.isEmpty ? "/" : url.path) else { return }
         lastTrustedPath = path
     }
 
@@ -892,7 +988,7 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
     }
 
     private func isTrustedHost(_ url: URL?) -> Bool {
-        WebNavigationPolicy(baseURL: config.baseURL).isConfiguredAppURL(url)
+        WebNavigationPolicy(baseURL: config.baseURL).isTrustedAppURL(url)
     }
 
     private func showOfflineOverlay() {

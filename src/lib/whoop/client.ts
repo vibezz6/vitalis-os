@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { metric } from '@vercel/functions';
 import type { Database } from '@/types/database';
+import { shiftDayDate } from '@/lib/analytics/insights';
 import {
   formatDateInTimeZone,
   getHourInTimeZone,
@@ -21,7 +22,70 @@ const WHOOP_TOKEN_URL = 'https://api.prod.whoop.com/oauth/oauth2/token';
 const WHOOP_API_BASE = 'https://api.prod.whoop.com/developer/v2';
 const INCREMENTAL_LEASE_MS = 90_000;
 const BACKFILL_LEASE_MS = 480_000;
-const BACKFILL_HEARTBEAT_MIN_MS = 30_000;
+const SYNC_HEARTBEAT_MIN_MS = 30_000;
+
+export type WhoopSyncFailedEndpoint = 'cycle' | 'recovery' | 'sleep' | 'workout';
+
+export function existingWhoopRowsCutoffDate(
+  now: Date,
+  timeZone: string,
+  daysBack: number,
+): string {
+  const todayDate = formatDateInTimeZone(
+    now,
+    isValidTimeZone(timeZone) ? timeZone : 'America/New_York',
+  );
+  return shiftDayDate(todayDate, -(daysBack + 3));
+}
+
+export function resolvePreservedRefreshToken(
+  incomingRefreshToken: string | null | undefined,
+  existingEncryptedRefreshToken: string | null | undefined,
+): string | null {
+  const incoming = incomingRefreshToken?.trim() ?? '';
+  if (incoming) return incoming;
+  return existingEncryptedRefreshToken ?? null;
+}
+
+export function resolveWhoopSyncPersistence(input: {
+  previousLastSyncedAt: string | null;
+  nowIso: string;
+  failedEndpoints: WhoopSyncFailedEndpoint[];
+  truncated: boolean;
+  truncatedMessage: string;
+  partialSyncSummary: string | null;
+}): {
+  last_synced_at: string | null;
+  last_sync_error: string | null;
+  last_sync_error_code: string | null;
+} {
+  const recoveryOrSleepFailed =
+    input.failedEndpoints.includes('recovery') || input.failedEndpoints.includes('sleep');
+  const lastSyncedAt = recoveryOrSleepFailed ? input.previousLastSyncedAt : input.nowIso;
+
+  if (input.truncated) {
+    return {
+      last_synced_at: lastSyncedAt,
+      last_sync_error: input.truncatedMessage,
+      last_sync_error_code: 'truncated',
+    };
+  }
+
+  if (input.failedEndpoints.length > 0) {
+    return {
+      last_synced_at: lastSyncedAt,
+      last_sync_error: input.partialSyncSummary,
+      last_sync_error_code: 'partial_sync',
+    };
+  }
+
+  return {
+    last_synced_at: lastSyncedAt,
+    last_sync_error: null,
+    last_sync_error_code: null,
+  };
+}
+
 const REQUEST_TIMEOUT_MS = 15_000;
 const WEBHOOK_MAX_AGE_MS = 5 * 60_000;
 const WEBHOOK_MAX_FUTURE_MS = 60_000;
@@ -882,28 +946,25 @@ export async function syncWhoopDataForUser(
     let pagesFetched = 0;
     let lastLeaseHeartbeatAt = Date.now();
     let heartbeatChain = Promise.resolve();
-    const onPage =
-      mode === 'backfill'
-        ? () => {
-            heartbeatChain = heartbeatChain
-              .then(async () => {
-                pagesFetched += 1;
-                if (pagesFetched % 2 !== 0) return;
-                const now = Date.now();
-                if (now - lastLeaseHeartbeatAt < BACKFILL_HEARTBEAT_MIN_MS) return;
-                lastLeaseHeartbeatAt = now;
-                await supabase
-                  .from('whoop_connections')
-                  .update({
-                    sync_locked_until: new Date(Date.now() + BACKFILL_LEASE_MS).toISOString(),
-                    updated_at: new Date().toISOString(),
-                  })
-                  .eq('user_id', userId);
-              })
-              .catch(() => undefined);
-            return heartbeatChain;
-          }
-        : undefined;
+    const onPage = () => {
+      heartbeatChain = heartbeatChain
+        .then(async () => {
+          pagesFetched += 1;
+          if (pagesFetched % 2 !== 0) return;
+          const now = Date.now();
+          if (now - lastLeaseHeartbeatAt < SYNC_HEARTBEAT_MIN_MS) return;
+          lastLeaseHeartbeatAt = now;
+          await supabase
+            .from('whoop_connections')
+            .update({
+              sync_locked_until: new Date(Date.now() + leaseMs).toISOString(),
+              updated_at: new Date().toISOString(),
+            })
+            .eq('user_id', userId);
+        })
+        .catch(() => undefined);
+      return heartbeatChain;
+    };
 
     const fetchBatch = async (token: string) => {
       const [settled, profileRes, bodyRes] = await Promise.all([
@@ -1112,7 +1173,7 @@ export async function syncWhoopDataForUser(
       .from('whoop_daily_metrics')
       .select('*')
       .eq('user_id', userId)
-      .gte('day_date', new Date(Date.now() - (daysBack + 3) * 86_400_000).toISOString().slice(0, 10));
+      .gte('day_date', existingWhoopRowsCutoffDate(new Date(), fallbackTimeZone, daysBack));
 
     if (existingErr) {
       throw new WhoopSyncError(
@@ -1493,13 +1554,20 @@ export async function syncWhoopDataForUser(
     await supabase.from('profiles').upsert({ id: userId, ...profilePatch }, { onConflict: 'id' });
 
     const doneIso = new Date().toISOString();
+    const persistence = resolveWhoopSyncPersistence({
+      previousLastSyncedAt: conn.last_synced_at,
+      nowIso: doneIso,
+      failedEndpoints,
+      truncated: anyTruncated,
+      truncatedMessage:
+        'WHOOP returned more records than one sync window. Run Backfill 90 Days in Settings.',
+      partialSyncSummary,
+    });
     const successPatch: Database['public']['Tables']['whoop_connections']['Update'] = {
       whoop_user_id: profileRes?.user_id ? String(profileRes.user_id) : conn.whoop_user_id,
-      last_synced_at: doneIso,
-      last_sync_error: anyTruncated
-        ? 'WHOOP returned more records than one sync window. Run Backfill 90 Days in Settings.'
-        : partialSyncSummary,
-      last_sync_error_code: anyTruncated ? 'truncated' : null,
+      last_synced_at: persistence.last_synced_at,
+      last_sync_error: persistence.last_sync_error,
+      last_sync_error_code: persistence.last_sync_error_code,
       sync_locked_until: null,
       updated_at: doneIso,
     };
@@ -1511,7 +1579,27 @@ export async function syncWhoopDataForUser(
       }
     }
 
-    await supabase.from('whoop_connections').update(successPatch).eq('user_id', userId);
+    const { error: successErr } = await supabase
+      .from('whoop_connections')
+      .update(successPatch)
+      .eq('user_id', userId);
+    if (successErr) {
+      console.error('WHOOP sync success patch failed:', successErr.message);
+      await supabase
+        .from('whoop_connections')
+        .update({
+          sync_locked_until: null,
+          last_sync_error: 'Could not save WHOOP sync status.',
+          last_sync_error_code: 'save_failed',
+          updated_at: new Date().toISOString(),
+        })
+        .eq('user_id', userId);
+      throw new WhoopSyncError(
+        'save_failed',
+        'Could not save WHOOP sync status.',
+        successErr.message,
+      );
+    }
 
     return {
       syncedDays: dailyRows.length,

@@ -3,7 +3,12 @@ import { after, NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
-import { exchangeWhoopCode, syncWhoopDataForUser, WhoopSyncError } from '@/lib/whoop/client';
+import {
+  exchangeWhoopCode,
+  resolvePreservedRefreshToken,
+  syncWhoopDataForUser,
+  WhoopSyncError,
+} from '@/lib/whoop/client';
 import { encryptWhoopToken, verifySignedOAuthState } from '@/lib/whoop/crypto';
 
 export const maxDuration = 300;
@@ -45,11 +50,29 @@ export async function GET(request: Request) {
     const tokenData = await exchangeWhoopCode(code, url.origin);
     const expiresAt = new Date(Date.now() + tokenData.expires_in * 1000).toISOString();
 
+    const { data: existingConn, error: existingConnErr } = await supabase
+      .from('whoop_connections')
+      .select('refresh_token')
+      .eq('user_id', user.id)
+      .maybeSingle();
+    if (existingConnErr) {
+      throw new Error(existingConnErr.message);
+    }
+
+    const incomingRefresh = tokenData.refresh_token?.trim() || null;
+    const preservedRefresh = resolvePreservedRefreshToken(
+      incomingRefresh,
+      existingConn?.refresh_token,
+    );
+    const refreshTokenToStore = incomingRefresh
+      ? encryptWhoopToken(incomingRefresh)
+      : preservedRefresh;
+
     const { error: upsertErr } = await supabase.from('whoop_connections').upsert(
       {
         user_id: user.id,
         access_token: encryptWhoopToken(tokenData.access_token),
-        refresh_token: tokenData.refresh_token ? encryptWhoopToken(tokenData.refresh_token) : null,
+        refresh_token: refreshTokenToStore,
         expires_at: expiresAt,
         scope: tokenData.scope ?? null,
         updated_at: new Date().toISOString(),
@@ -61,16 +84,18 @@ export async function GET(request: Request) {
       throw new Error(upsertErr.message);
     }
 
-    after(async () => {
-      const admin = createAdminClient() ?? supabase;
-      try {
-        await syncWhoopDataForUser(admin, user.id, 'backfill');
-        metric('whoop.oauth.backfill', 1, { outcome: 'success' });
-      } catch (err) {
-        const outcome = err instanceof WhoopSyncError ? err.code : 'error';
-        metric('whoop.oauth.backfill', 1, { outcome });
-      }
-    });
+    const admin = createAdminClient();
+    if (admin) {
+      after(async () => {
+        try {
+          await syncWhoopDataForUser(admin, user.id, 'backfill');
+          metric('whoop.oauth.backfill', 1, { outcome: 'success' });
+        } catch (err) {
+          const outcome = err instanceof WhoopSyncError ? err.code : 'error';
+          metric('whoop.oauth.backfill', 1, { outcome });
+        }
+      });
+    }
 
     await syncWhoopDataForUser(supabase, user.id, 'incremental');
 

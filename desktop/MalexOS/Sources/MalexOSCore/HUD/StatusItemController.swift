@@ -29,6 +29,7 @@ public final class StatusItemController: NSObject, StatusPresenting {
     private let onStartMitFocus: (String, String) -> Void
     private let onSyncWhoop: () -> Void
     private let onToggleFocusPill: () -> Void
+    public var onPopoverWillOpen: (() -> Void)?
 
     private let statusItem: NSStatusItem
     private let popover: NSPopover
@@ -367,6 +368,7 @@ public final class StatusItemController: NSObject, StatusPresenting {
             return
         }
         guard let button = statusItem.button else { return }
+        onPopoverWillOpen?()
         model.now = Date()
         resizePopoverIfNeeded()
         priorFrontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier

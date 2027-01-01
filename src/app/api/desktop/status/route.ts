@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
 import { getDesktopOrSessionOwner } from '@/lib/supabase/desktop-auth';
-import { buildDesktopStatusPayload } from '@/lib/desktop/status';
+import { buildDesktopStatusPayload, readDesktopFallbackTimeZone } from '@/lib/desktop/status';
 
 const NO_STORE = { 'Cache-Control': 'private, no-store' } as const;
 
@@ -13,7 +13,12 @@ export async function GET(request: Request) {
   }
 
   try {
-    const payload = await buildDesktopStatusPayload(auth.supabase, auth.user.id, auth.deviceId);
+    const payload = await buildDesktopStatusPayload(
+      auth.supabase,
+      auth.user.id,
+      auth.deviceId,
+      readDesktopFallbackTimeZone(request),
+    );
     metric('desktop.status', 1, { outcome: 'success', mode: auth.mode });
     return NextResponse.json(payload, { headers: NO_STORE });
   } catch (err) {

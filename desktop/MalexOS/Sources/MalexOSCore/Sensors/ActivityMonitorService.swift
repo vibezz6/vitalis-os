@@ -17,6 +17,10 @@ public final class ActivityMonitorService: TrackingControlling {
     private let customRulesProvider: () -> [CustomCategoryRule]
     private let onSample: (LiveSampleSnapshot) -> Void
     private let onMorningWake: () -> Void
+    public var onUploaded: ((Int) -> Void)? {
+        get { uploader.onUploaded }
+        set { uploader.onUploaded = newValue }
+    }
 
     private let aggregator = ActivityBlockAggregator()
     private let queue = TelemetryQueueStore()

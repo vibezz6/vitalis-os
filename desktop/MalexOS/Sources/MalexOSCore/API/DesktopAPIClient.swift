@@ -11,7 +11,7 @@ extension KeychainStore: DesktopCredentialStoring {}
 
 public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
     public static let defaultTimeout: TimeInterval = 15
-    public static let whoopSyncTimeout: TimeInterval = 60
+    public static let whoopSyncTimeout: TimeInterval = 120
     public static let desktopVersion = "1.0.0"
     public static let expiryLeeway: TimeInterval = 60
     public static let transientRenewalAttempts = 3

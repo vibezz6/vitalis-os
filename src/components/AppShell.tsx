@@ -106,6 +106,7 @@ function AppShellFrame({
   const syncTriggerRef = useRef<HTMLButtonElement>(null);
   const syncPopoverRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLElement>(null);
+  const lastSyncedAtRef = useRef<string | null | undefined>(data?.whoop?.lastSyncedAt);
 
   function clearGChord() {
     gPendingRef.current = false;
@@ -133,6 +134,14 @@ function AppShellFrame({
     const id = window.setInterval(() => setTick((t) => t + 1), 60_000);
     return () => window.clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    const nextSyncedAt = data?.whoop?.lastSyncedAt;
+    if (data?.whoop?.lastSyncError == null && nextSyncedAt !== lastSyncedAtRef.current) {
+      setLocalError(null);
+    }
+    lastSyncedAtRef.current = nextSyncedAt;
+  }, [data?.whoop?.lastSyncError, data?.whoop?.lastSyncedAt]);
 
   useEffect(() => {
     const header = headerRef.current;

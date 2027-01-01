@@ -66,6 +66,26 @@ public struct WebNavigationPolicy: Equatable, Sendable {
         return isConfiguredAppHost(host)
     }
 
+    /// Configured host plus production sibling aliases when the base host is a production sibling.
+    public func trustedAppHosts() -> Set<String> {
+        var hosts: Set<String> = []
+        if !appHost.isEmpty {
+            hosts.insert(appHost)
+        }
+        if Self.productionSiblingHosts.contains(appHost) {
+            hosts.formUnion(Self.productionSiblingHosts)
+        }
+        return hosts
+    }
+
+    public func isTrustedAppURL(_ url: URL?) -> Bool {
+        guard let host = url?.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !host.isEmpty else {
+            return false
+        }
+        return trustedAppHosts().contains(host)
+    }
+
     public static func isWhoopHost(_ host: String) -> Bool {
         let candidate = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return candidate == "whoop.com" || candidate.hasSuffix(".whoop.com")

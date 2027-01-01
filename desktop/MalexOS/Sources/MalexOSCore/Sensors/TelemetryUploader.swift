@@ -8,10 +8,12 @@ public final class TelemetryUploader: @unchecked Sendable {
     private let deviceIdProvider: @Sendable () -> String
     private let stateQueue = DispatchQueue(label: "com.malexos.telemetry-uploader")
     private var isFlushing = false
+    private var flushQueued = false
     private var consecutiveFailures = 0
     private var nextAttemptAt: Date = .distantPast
     private var storedLastUploadedAt: Date?
     private var storedLastUploadError: String?
+    public var onUploaded: ((Int) -> Void)?
 
     public var pendingCount: Int {
         queue.count()
@@ -37,7 +39,10 @@ public final class TelemetryUploader: @unchecked Sendable {
 
     public func flush(force: Bool = false) async {
         let shouldStart: Bool = stateQueue.sync {
-            if isFlushing { return false }
+            if isFlushing {
+                if force { flushQueued = true }
+                return false
+            }
             if !force && Date() < nextAttemptAt { return false }
             isFlushing = true
             return true
@@ -45,14 +50,24 @@ public final class TelemetryUploader: @unchecked Sendable {
         guard shouldStart else { return }
 
         defer {
-            stateQueue.sync { isFlushing = false }
+            let shouldTrail: Bool = stateQueue.sync {
+                isFlushing = false
+                let queued = flushQueued
+                flushQueued = false
+                return queued
+            }
+            if shouldTrail {
+                Task { await self.flush(force: true) }
+            }
         }
 
         while true {
             let batch = queue.peek(limit: Self.batchLimit)
             if batch.isEmpty { return }
 
-            let deviceId = sanitizedDeviceId(deviceIdProvider())
+            guard let deviceId = sanitizedDeviceId(deviceIdProvider()) else {
+                return
+            }
             let request = TelemetryRequest(
                 deviceId: deviceId,
                 sentAt: ActivityBlockAggregator.isoString(Date()),
@@ -67,6 +82,9 @@ public final class TelemetryUploader: @unchecked Sendable {
                 }
                 queue.removeUploaded(batch)
                 registerSuccess()
+                if response.upserted > 0 {
+                    onUploaded?(response.upserted)
+                }
             } catch {
                 registerFailure(message: error.localizedDescription)
                 return

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { formatLastSyncedCompact } from '@/lib/format';
 
 const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
@@ -75,6 +75,7 @@ export function DesktopCompanionCard() {
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  const lastDevicesFetchAtRef = useRef(0);
 
   async function fetchDevices(signal?: AbortSignal): Promise<DeviceRow[]> {
     const res = await fetch('/api/desktop/devices', { cache: 'no-store', signal });
@@ -95,6 +96,7 @@ export function DesktopCompanionCard() {
         const json: unknown = await res.json().catch(() => ({}));
         if (controller.signal.aborted) return;
         setDevices(readDevices(json));
+        lastDevicesFetchAtRef.current = Date.now();
         setError(null);
       })
       .catch((err: unknown) => {
@@ -106,6 +108,33 @@ export function DesktopCompanionCard() {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    const refreshDevices = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastDevicesFetchAtRef.current < 15_000) return;
+      lastDevicesFetchAtRef.current = Date.now();
+      void fetchDevices()
+        .then((next) => {
+          setDevices(next);
+          setError(null);
+        })
+        .catch((err: unknown) => {
+          setError(err instanceof Error && err.message ? err.message : 'Could not load paired Macs.');
+        });
+    };
+
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refreshDevices();
+    };
+
+    window.addEventListener('focus', refreshDevices);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('focus', refreshDevices);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, []);
 
   async function reloadDevices() {

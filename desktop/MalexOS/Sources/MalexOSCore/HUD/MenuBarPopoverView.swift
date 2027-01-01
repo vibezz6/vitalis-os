@@ -102,10 +102,18 @@ struct MenuBarPopoverView: View {
                 }
             }
             Spacer(minLength: 0)
-            Text(whoopStatusLabel)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(ObsidianTokens.mutedText)
-                .lineLimit(1)
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(whoopStatusLabel)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(ObsidianTokens.mutedText)
+                    .lineLimit(1)
+                if model.status?.whoop.lastSyncErrorCode == "partial_sync" {
+                    Text("Partial sync")
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(ObsidianTokens.mutedText.opacity(0.72))
+                        .lineLimit(1)
+                }
+            }
             Button("Sync", action: onSyncWhoop)
                 .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
         }
@@ -505,7 +513,7 @@ struct MenuBarPopoverView: View {
         let hour = model.status?.circadian.localHour ?? Calendar.current.component(.hour, from: model.now)
         let window = HUDTitleFormatter.habitWindow(forHour: hour)
         let currentItems = items.filter { HUDTitleFormatter.resolvedHabitWindow($0.timeOfDay) == window }
-        let remaining = currentItems.filter { !$0.completed }.count
+        let remaining = currentItems.filter { !$0.isSettled }.count
         let visibleCurrent = showAllHabits ? currentItems : Array(currentItems.prefix(4))
         let otherGroups = HUDTitleFormatter.groupedHabits(items, localHour: hour).filter { $0.window != window }
 
@@ -544,21 +552,22 @@ struct MenuBarPopoverView: View {
     }
 
     private func habitRow(_ habit: DesktopStatus.HabitItem) -> some View {
-        Button {
+        let settled = habit.isSettled
+        return Button {
             onToggleHabit(habit.id, !habit.completed)
         } label: {
             HStack(spacing: 8) {
                 RoundedRectangle(cornerRadius: 3)
-                    .stroke(habit.completed ? ObsidianTokens.mutedText : ObsidianTokens.hairline, lineWidth: 1)
+                    .stroke(settled ? ObsidianTokens.mutedText : ObsidianTokens.hairline, lineWidth: 1)
                     .background(
                         RoundedRectangle(cornerRadius: 3)
-                            .fill(habit.completed ? ObsidianTokens.mutedText.opacity(0.35) : Color.clear)
+                            .fill(settled ? ObsidianTokens.mutedText.opacity(0.35) : Color.clear)
                     )
                     .frame(width: 14, height: 14)
                 Text(habit.name)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(habit.completed ? ObsidianTokens.mutedText : ObsidianTokens.primaryText)
-                    .strikethrough(habit.completed, color: ObsidianTokens.mutedText)
+                    .foregroundStyle(settled ? ObsidianTokens.mutedText : ObsidianTokens.primaryText)
+                    .strikethrough(settled, color: ObsidianTokens.mutedText)
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }

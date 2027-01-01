@@ -31,6 +31,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
     private var focusLock: FocusLockController?
     private var focusIdle: FocusIdleController?
     private var lastPolledAt: Date?
+    private var lastStatusFingerprint: StatusSyncFingerprint?
+    private var lastResumedEventAt: Date?
+    private var webDataPollTask: Task<Void, Never>?
+    private var telemetryPollTask: Task<Void, Never>?
 
     public override init() {
         super.init()
@@ -108,6 +112,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             onStatusUpdated: { [weak self] status in
                 self?.applyStatus(status)
                 self?.notifyWebActionCompleted()
+                self?.markWebRefreshIfHidden()
             },
             onFocusStarted: { [weak self] in
                 self?.circadian?.notifyFocusStarted()
@@ -122,7 +127,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             api: api,
             onStatus: { [weak self] status in
                 self?.lastPolledAt = Date()
-                self?.applyStatus(status)
+                self?.applyStatus(status, fromPoller: true)
             },
             onOffline: { [weak self] lastError in
                 self?.handleStatusOffline(lastError)
@@ -256,6 +261,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             onStatusUpdated: { [weak self] status in
                 self?.applyStatus(status)
                 self?.notifyWebActionCompleted()
+                self?.notifyWebOCRSaved()
+                self?.markWebRefreshIfHidden()
             }
         )
         self.ocr = ocr
@@ -387,6 +394,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         )
         statusItem.applyFocusPillEnabled(config.focusPillEnabled)
         statusItem.applyMenuBarStyle()
+        statusItem.onPopoverWillOpen = { [weak self] in
+            self?.poller?.pollIfStale(maxAge: 5)
+        }
         self.statusItem = statusItem
 
         let hotKeyCenter = HotKeyCenter(
@@ -424,6 +434,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         }
         webController.onVisibilityChanged = { [weak self] visible in
             self?.poller?.setWindowVisible(visible)
+            if visible {
+                self?.lastResumedEventAt = Date()
+            }
+        }
+        webController.onWebDataChanged = { [weak self] _ in
+            self?.scheduleDebouncedWebDataPoll()
+        }
+        webController.onWindowBecameActive = { [weak self] in
+            self?.handleWindowBecameActive()
+        }
+        activityMonitor.onUploaded = { [weak self] _ in
+            Task { @MainActor in
+                self?.scheduleDebouncedTelemetryPoll()
+            }
         }
 
         NotificationCenter.default.addObserver(
@@ -549,6 +573,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         hotKeyCenter?.unregisterAll()
         screenLockObserver?.stop()
         poller?.stop()
+        webDataPollTask?.cancel()
+        telemetryPollTask?.cancel()
+        webDataPollTask = nil
+        telemetryPollTask = nil
         if let activityToken {
             ProcessInfo.processInfo.endActivity(activityToken)
             self.activityToken = nil
@@ -620,8 +648,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         mainWindow?.window?.performClose(nil)
     }
 
-    private func applyStatus(_ status: DesktopStatus) {
-        poller?.applyExternalStatus(status)
+    private func applyStatus(_ status: DesktopStatus, fromPoller: Bool = false) {
+        if !fromPoller {
+            poller?.applyExternalStatus(status)
+        }
         statusItem?.apply(status: status)
         hologram?.update(status: status)
         circadian?.handleStatus(status)
@@ -631,14 +661,82 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         spotlight?.updateHabits(status.habits.items)
         spotlight?.updateOpenMits(status.tasks.resolvedOpenMits, localHour: status.circadian.localHour)
         focusPill?.update(status: status)
-        if status.desktop.trackingPaused {
-            activityMonitor?.setPaused(true)
-            statusItem?.applyTrackingPaused(true)
+        let paused = status.desktop.trackingPaused || !(config?.trackingEnabled ?? true)
+        activityMonitor?.setPaused(paused)
+        statusItem?.applyTrackingPaused(paused)
+
+        let fingerprint = StatusSyncFingerprint(status: status)
+        let changed = lastStatusFingerprint != fingerprint
+        lastStatusFingerprint = fingerprint
+        if fromPoller, changed {
+            pushPolledStatusToWeb()
         }
     }
 
     private func notifyWebActionCompleted() {
         webController?.evaluateDesktopEvent("actionCompleted", payloadJSON: "{\"ok\":true}")
+    }
+
+    private func notifyWebOCRSaved() {
+        webController?.evaluateDesktopEvent("ocrSaved", payloadJSON: "{\"ok\":true}")
+    }
+
+    private func markWebRefreshIfHidden() {
+        guard let webController else { return }
+        if webController.lifecycleState != .liveVisible {
+            webController.markPendingWebRefresh()
+        }
+    }
+
+    private func pushPolledStatusToWeb() {
+        guard let webController else { return }
+        if webController.lifecycleState == .liveVisible {
+            webController.evaluateDesktopEvent("status", payloadJSON: "{\"changed\":true}")
+        } else {
+            webController.markPendingWebRefresh()
+        }
+    }
+
+    private func resumeWakeIsCoalesced(within interval: TimeInterval = 1.5) -> Bool {
+        guard let lastResumedEventAt else { return false }
+        return Date().timeIntervalSince(lastResumedEventAt) < interval
+    }
+
+    private func handleWindowBecameActive() {
+        if !resumeWakeIsCoalesced() {
+            lastResumedEventAt = Date()
+            poller?.pollIfStale(maxAge: 5)
+        }
+        guard let webController else { return }
+        if webController.shouldCoalesceResumedEvent() {
+            webController.clearPendingWebRefresh()
+            return
+        }
+        let stale = poller?.cachedAt.map { Date().timeIntervalSince($0) > 4 } ?? true
+        if webController.pendingWebRefresh || stale {
+            webController.evaluateDesktopEvent("status", payloadJSON: "{\"resumed\":true}")
+            webController.clearPendingWebRefresh()
+            webController.markResumedEvent()
+            lastResumedEventAt = Date()
+        }
+    }
+
+    private func scheduleDebouncedWebDataPoll() {
+        webDataPollTask?.cancel()
+        webDataPollTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            self?.poller?.pollNow()
+        }
+    }
+
+    private func scheduleDebouncedTelemetryPoll() {
+        telemetryPollTask?.cancel()
+        telemetryPollTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.poller?.pollNow()
+        }
     }
 
     private func makeDiagnosticsSnapshot() -> DesktopDiagnosticsSnapshot {
@@ -818,7 +916,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             guard let self, let api = self.api else { return }
             guard let fresh = try? await api.fetchStatus() else { return }
             self.lastPolledAt = Date()
-            self.poller?.applyExternalStatus(fresh)
             self.applyStatus(fresh)
             self.circadian?.handleMorningWake(status: fresh)
             self.mirror?.syncToday(dayDate: fresh.todayDate, force: true)

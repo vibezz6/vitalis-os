@@ -94,7 +94,7 @@ public final class CircadianGuard: CircadianGuarding {
 
         let now = Date()
         let calendar = Calendar.current
-        let hour = calendar.component(.hour, from: now)
+        let hour = status.circadian.localHour
         guard hour >= 5 && hour < 12 else { return }
 
         let day = Self.localDayString(now, calendar: calendar)

@@ -6,6 +6,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, W
     public let webController: MalexWebViewController
     private var appObservers: [NSObjectProtocol] = []
 
+    public var onWebDataChanged: ((String) -> Void)? {
+        get { webController.onWebDataChanged }
+        set { webController.onWebDataChanged = newValue }
+    }
+
+    public var onWindowBecameActive: (() -> Void)? {
+        get { webController.onWindowBecameActive }
+        set { webController.onWindowBecameActive = newValue }
+    }
+
     public init(webController: MalexWebViewController) {
         self.webController = webController
 
@@ -60,6 +70,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, W
     }
 
     public func load(path: String) {
+        if webController.lifecycleState == .hibernated || webController.lifecycleState == .tearingDown {
+            webController.prepareWakePath(path)
+            showMainWindow()
+            return
+        }
         showMainWindow()
         webController.load(path: path)
     }
@@ -99,6 +114,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, W
         notifyWebVisibility()
     }
 
+    public func windowDidBecomeKey(_ notification: Notification) {
+        handleWindowBecameActive()
+    }
+
     private func observeApplicationVisibility() {
         let center = NotificationCenter.default
         appObservers.append(center.addObserver(
@@ -119,6 +138,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, W
                 self?.notifyWebVisibility()
             }
         })
+        appObservers.append(center.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleWindowBecameActive()
+            }
+        })
+    }
+
+    private func handleWindowBecameActive() {
+        guard isShellVisible else { return }
+        webController.handleWindowBecameActive()
     }
 
     private func notifyWebVisibility() {

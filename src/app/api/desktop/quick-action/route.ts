@@ -2,9 +2,16 @@ import { NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
 import { getDesktopOrSessionOwner } from '@/lib/supabase/desktop-auth';
 import { DesktopQuickActionSchema, SAVE_DAY_CHECKIN_COLUMNS } from '@/lib/desktop/schemas';
-import { buildDesktopStatusPayload, focusTimeOfDay } from '@/lib/desktop/status';
+import {
+  buildDesktopStatusPayload,
+  countOccupiedMitSlots,
+  focusTimeOfDay,
+  persistDesktopTimeZoneIfEmpty,
+  readDesktopFallbackTimeZone,
+  resolveDesktopTimeZone,
+} from '@/lib/desktop/status';
 import { parseActiveFocus, shiftDayDate } from '@/lib/analytics/insights';
-import { formatDateInTimeZone, isValidTimeZone } from '@/lib/format';
+import { formatDateInTimeZone } from '@/lib/format';
 import {
   removeUntouchedWeeklySpawn,
   spawnNextWeeklyTask,
@@ -64,13 +71,21 @@ function elapsedFocusMs(session: ActiveFocusSession, now = Date.now()): number {
   return Math.max(0, session.accumulatedMs + extra);
 }
 
-async function loadProfileContext(supabase: QuickActionSupabase, userId: string) {
-  const { data: profile } = await supabase
+async function loadProfileContext(
+  supabase: QuickActionSupabase,
+  userId: string,
+  fallbackTimeZone?: string | null,
+) {
+  const { data: profile, error: profileError } = await supabase
     .from('profiles')
     .select('timezone, water_bottle_ml, active_focus')
     .eq('id', userId)
     .maybeSingle();
-  const timezone = isValidTimeZone(profile?.timezone) ? profile.timezone : 'America/New_York';
+  if (profileError) {
+    throw new Error(`Profile lookup failed: ${profileError.message}`);
+  }
+  await persistDesktopTimeZoneIfEmpty(supabase, userId, profile?.timezone, fallbackTimeZone);
+  const timezone = resolveDesktopTimeZone(profile?.timezone, fallbackTimeZone);
   const todayDate = formatDateInTimeZone(new Date(), timezone);
   return {
     timezone,
@@ -110,20 +125,23 @@ type OpenTodayTask = {
   priority_slot: number | null;
 };
 
-function summarizeOpenTodayTasks(todayTasks: OpenTodayTask[]) {
+function summarizeOpenTodayTasks(todayTasks: OpenTodayTask[], todayDate: string) {
   const openTitles = new Set(
     todayTasks.map((task) => task.title.trim().toLowerCase()).filter(Boolean),
   );
-  const openMits = todayTasks.filter((task) => task.is_priority === true);
+  const occupiedMits = todayTasks.filter(
+    (task) =>
+      task.is_priority === true && (task.status === 'todo' || task.status === 'done'),
+  );
   const occupiedSlots = new Set(
-    openMits
+    occupiedMits
       .map((task) => task.priority_slot)
       .filter((slot): slot is number => slot != null),
   );
   return {
     openTitles,
     occupiedSlots,
-    openMitCount: openMits.length,
+    openMitCount: countOccupiedMitSlots(todayTasks, todayDate),
   };
 }
 
@@ -173,9 +191,10 @@ export async function POST(request: Request) {
   }
 
   const action = parsed.data;
-  const ctx = await loadProfileContext(auth.supabase, auth.user.id);
+  const fallbackTimeZone = readDesktopFallbackTimeZone(request);
 
   try {
+    const ctx = await loadProfileContext(auth.supabase, auth.user.id, fallbackTimeZone);
     let result: unknown = null;
 
     switch (action.action) {
@@ -218,6 +237,7 @@ export async function POST(request: Request) {
           .eq('user_id', auth.user.id)
           .eq('day_date', ctx.todayDate)
           .order('logged_at', { ascending: false })
+          .order('id', { ascending: false })
           .limit(1)
           .maybeSingle();
         if (!latest) {
@@ -295,9 +315,12 @@ export async function POST(request: Request) {
         const sessionDayDate = startedValid
           ? formatDateInTimeZone(current.startedAt, ctx.timezone)
           : ctx.todayDate;
+        const currentIdIsUuid =
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(current.id);
         const { data, error } = await auth.supabase
           .from('study_sessions')
           .insert({
+            ...(currentIdIsUuid ? { id: current.id } : {}),
             user_id: auth.user.id,
             day_date: sessionDayDate,
             subject: current.subject,
@@ -314,6 +337,19 @@ export async function POST(request: Request) {
           })
           .select('*')
           .single();
+        if (error && isUniqueViolation(error)) {
+          if (!currentIdIsUuid) throw new Error(error.message || 'Could not save focus session');
+          const { data: existing } = await auth.supabase
+            .from('study_sessions')
+            .select('*')
+            .eq('id', current.id)
+            .eq('user_id', auth.user.id)
+            .maybeSingle();
+          if (!existing) throw new Error(error.message || 'Could not save focus session');
+          await persistFocus(auth.supabase, auth.user.id, null);
+          result = { session: existing };
+          break;
+        }
         if (error || !data) throw new Error(error?.message || 'Could not save focus session');
         await persistFocus(auth.supabase, auth.user.id, null);
         result = { session: data };
@@ -540,7 +576,7 @@ export async function POST(request: Request) {
                 .select('id, title, status, is_priority, scheduled_date, priority_slot')
                 .eq('user_id', auth.user.id)
                 .eq('scheduled_date', ctx.todayDate)
-                .eq('status', 'todo'),
+                .in('status', ['todo', 'done']),
             ]);
           if (yesterdayError) throw new Error(yesterdayError.message);
           if (tasksError) throw new Error(tasksError.message);
@@ -548,6 +584,7 @@ export async function POST(request: Request) {
           const drafts = normalizeMitDrafts(yesterdayEntry?.tomorrow_mit_drafts);
           let { openTitles, occupiedSlots, openMitCount } = summarizeOpenTodayTasks(
             todayTasks ?? [],
+            ctx.todayDate,
           );
 
           const refreshOpenTodayTasks = async () => {
@@ -556,10 +593,11 @@ export async function POST(request: Request) {
               .select('id, title, status, is_priority, scheduled_date, priority_slot')
               .eq('user_id', auth.user.id)
               .eq('scheduled_date', ctx.todayDate)
-              .eq('status', 'todo');
+              .in('status', ['todo', 'done']);
             if (refreshError) throw new Error(refreshError.message);
             ({ openTitles, occupiedSlots, openMitCount } = summarizeOpenTodayTasks(
               refreshed ?? [],
+              ctx.todayDate,
             ));
           };
 
@@ -752,7 +790,12 @@ export async function POST(request: Request) {
       }
     }
 
-    const status = await buildDesktopStatusPayload(auth.supabase, auth.user.id, auth.deviceId);
+    const status = await buildDesktopStatusPayload(
+      auth.supabase,
+      auth.user.id,
+      auth.deviceId,
+      fallbackTimeZone,
+    );
     metric('desktop.quick_action', 1, { outcome: 'success', action: action.action });
     metric('desktop.quick_action.duration_ms', performance.now() - startedAt);
     return json({ ok: true, action: action.action, result, status });

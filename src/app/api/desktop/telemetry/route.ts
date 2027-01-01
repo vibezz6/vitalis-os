@@ -7,7 +7,12 @@ import {
   hasForbiddenPrivacyKey,
   normalizeTelemetryBlocks,
 } from '@/lib/desktop/schemas';
-import { formatDateInTimeZone, isValidTimeZone } from '@/lib/format';
+import {
+  persistDesktopTimeZoneIfEmpty,
+  readDesktopFallbackTimeZone,
+  resolveDesktopTimeZone,
+} from '@/lib/desktop/status';
+import { formatDateInTimeZone } from '@/lib/format';
 import type { Json } from '@/types/database';
 
 const NO_STORE = { 'Cache-Control': 'private, no-store' } as const;
@@ -60,12 +65,23 @@ export async function POST(request: Request) {
     return json({ error: 'Invalid telemetry payload' }, 400);
   }
 
-  const { data: profile } = await auth.supabase
+  const { data: profile, error: profileError } = await auth.supabase
     .from('profiles')
     .select('timezone')
     .eq('id', auth.user.id)
     .maybeSingle();
-  const timezone = isValidTimeZone(profile?.timezone) ? profile.timezone : 'America/New_York';
+  if (profileError) {
+    metric('desktop.telemetry', 1, { outcome: 'error' });
+    return json({ error: 'Failed to load profile timezone' }, 500);
+  }
+  const fallbackTimeZone = readDesktopFallbackTimeZone(request);
+  await persistDesktopTimeZoneIfEmpty(
+    auth.supabase,
+    auth.user.id,
+    profile?.timezone,
+    fallbackTimeZone,
+  );
+  const timezone = resolveDesktopTimeZone(profile?.timezone, fallbackTimeZone);
   const todayDate = formatDateInTimeZone(new Date(), timezone);
 
   let blocks;

@@ -9,6 +9,8 @@ import {
 
 export const maxDuration = 300;
 
+const NO_STORE = { 'Cache-Control': 'private, no-store' } as const;
+
 const STATUS_BY_CODE: Record<string, number> = {
   reconnect_required: 401,
   rate_limited: 429,
@@ -18,11 +20,15 @@ const STATUS_BY_CODE: Record<string, number> = {
   unknown: 500,
 };
 
+function json(body: unknown, status = 200) {
+  return NextResponse.json(body, { status, headers: NO_STORE });
+}
+
 export async function POST(request: Request) {
   const startedAt = performance.now();
   const { supabase, user } = await getAuthenticatedOwner();
   if (!user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    return json({ error: 'Unauthorized' }, 401);
   }
 
   const url = new URL(request.url);
@@ -34,24 +40,21 @@ export async function POST(request: Request) {
   try {
     const result = await syncWhoopDataForUser(supabase, user.id, mode);
     metric('whoop.sync.completed', 1, { outcome: 'success', mode });
-    return NextResponse.json({ ok: true, ...result });
+    return json({ ok: true, ...result });
   } catch (err) {
     if (err instanceof WhoopSyncError) {
       metric('whoop.sync.completed', 1, { outcome: err.code, mode });
-      return NextResponse.json(
+      return json(
         {
           ok: false,
           code: err.code,
           error: err.message,
         },
-        { status: STATUS_BY_CODE[err.code] ?? 500 },
+        STATUS_BY_CODE[err.code] ?? 500,
       );
     }
     metric('whoop.sync.completed', 1, { outcome: 'error', mode });
-    return NextResponse.json(
-      { ok: false, code: 'unknown', error: 'WHOOP sync could not complete.' },
-      { status: 500 },
-    );
+    return json({ ok: false, code: 'unknown', error: 'WHOOP sync could not complete.' }, 500);
   } finally {
     metric('whoop.sync.duration_ms', performance.now() - startedAt, { mode });
   }

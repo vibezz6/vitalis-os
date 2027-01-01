@@ -166,7 +166,7 @@ function recoveryPipColor(score: number | null): string {
 function bottleFillLabel(data: OSPayload): string {
   const size = data.hydration.bottleSizeMl || 500;
   const filled = size > 0 ? data.hydration.todayMl / size : 0;
-  const rounded = Math.round(filled * 10) / 10;
+  const rounded = Math.round(filled * 2) / 2;
   const filledText = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
   return `${filledText}/${data.hydration.goalBottles || 7}`;
 }
@@ -423,15 +423,49 @@ export function FocusBar() {
 
   useEffect(() => {
     if (!activeFocus) return;
-    const interval = window.setInterval(() => {
+    let interval: number | undefined;
+
+    const surfaceHidden = () =>
+      document.visibilityState === 'hidden' || document.documentElement.dataset.malexBg === '1';
+
+    const tick = () => {
+      if (surfaceHidden()) return;
       const pip = pipWindowRef.current;
       if (!pip || pip.closed) {
         pipWindowRef.current = null;
         return;
       }
       updatePipDocument(pip, pipLiveRef.current);
-    }, 1000);
-    return () => window.clearInterval(interval);
+    };
+
+    const stop = () => {
+      if (interval == null) return;
+      window.clearInterval(interval);
+      interval = undefined;
+    };
+
+    const start = () => {
+      if (interval != null || surfaceHidden()) return;
+      interval = window.setInterval(tick, 1000);
+    };
+
+    const sync = () => {
+      if (surfaceHidden()) {
+        stop();
+        return;
+      }
+      tick();
+      start();
+    };
+
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    window.addEventListener('malex-desktop', sync);
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', sync);
+      window.removeEventListener('malex-desktop', sync);
+    };
   }, [activeFocus]);
 
   useEffect(() => {

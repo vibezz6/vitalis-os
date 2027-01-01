@@ -5,6 +5,25 @@ const BEARER_HEADER_RE = /^Bearer [A-Za-z0-9._-]{20,8192}$/;
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const DEVICE_REQUIRED_ERROR = 'Device required or revoked.';
+export const DESKTOP_LAST_SEEN_MIN_INTERVAL_MS = 90_000;
+
+export function shouldWriteDesktopLastSeen(input: {
+  lastSeenAt: string | null | undefined;
+  storedAppVersion: string | null | undefined;
+  incomingAppVersion: string | null | undefined;
+  nowMs?: number;
+  minIntervalMs?: number;
+}): boolean {
+  const incoming = input.incomingAppVersion?.trim().slice(0, 32) ?? '';
+  const stored = input.storedAppVersion?.trim() ?? '';
+  if (incoming.length >= 1 && incoming !== stored) return true;
+  if (!input.lastSeenAt) return true;
+  const lastSeenMs = Date.parse(input.lastSeenAt);
+  if (!Number.isFinite(lastSeenMs)) return true;
+  const nowMs = input.nowMs ?? Date.now();
+  const minIntervalMs = input.minIntervalMs ?? DESKTOP_LAST_SEEN_MIN_INTERVAL_MS;
+  return nowMs - lastSeenMs >= minIntervalMs;
+}
 
 export type DesktopAuthUser = {
   id: string;
@@ -75,7 +94,19 @@ async function touchDesktopDevice(
   userId: string,
   deviceId: string,
   appVersionHeader: string | null,
+  lastSeenAt: string | null,
+  storedAppVersion: string | null,
 ): Promise<void> {
+  if (
+    !shouldWriteDesktopLastSeen({
+      lastSeenAt,
+      storedAppVersion,
+      incomingAppVersion: appVersionHeader,
+    })
+  ) {
+    return;
+  }
+
   const patch: {
     last_seen_at: string;
     updated_at: string;
@@ -143,7 +174,7 @@ export async function getDesktopOrSessionOwner(request: Request): Promise<Deskto
 
   const { data: device, error: deviceError } = await client
     .from('desktop_devices')
-    .select('id, label, tracking_paused, revoked_at')
+    .select('id, label, tracking_paused, revoked_at, last_seen_at, app_version')
     .eq('id', candidate)
     .eq('user_id', user.id)
     .maybeSingle();
@@ -157,6 +188,8 @@ export async function getDesktopOrSessionOwner(request: Request): Promise<Deskto
     user.id,
     device.id,
     request.headers.get('x-malex-desktop-version'),
+    device.last_seen_at,
+    device.app_version,
   );
 
   return {

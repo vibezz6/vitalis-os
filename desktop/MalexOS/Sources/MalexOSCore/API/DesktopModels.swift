@@ -43,12 +43,20 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         public let isStale: Bool
         public let lastSyncedAt: String?
         public let lastSyncErrorCode: String?
+        public let lastSyncError: String?
 
-        public init(connected: Bool, isStale: Bool, lastSyncedAt: String?, lastSyncErrorCode: String?) {
+        public init(
+            connected: Bool,
+            isStale: Bool,
+            lastSyncedAt: String?,
+            lastSyncErrorCode: String?,
+            lastSyncError: String? = nil
+        ) {
             self.connected = connected
             self.isStale = isStale
             self.lastSyncedAt = lastSyncedAt
             self.lastSyncErrorCode = lastSyncErrorCode
+            self.lastSyncError = lastSyncError
         }
     }
 
@@ -238,12 +246,18 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         public let name: String
         public let completed: Bool
         public let timeOfDay: String?
+        public let exempt: Bool?
 
-        public init(id: String, name: String, completed: Bool, timeOfDay: String? = nil) {
+        public init(id: String, name: String, completed: Bool, timeOfDay: String? = nil, exempt: Bool? = nil) {
             self.id = id
             self.name = name
             self.completed = completed
             self.timeOfDay = timeOfDay
+            self.exempt = exempt
+        }
+
+        public var isSettled: Bool {
+            completed || exempt == true
         }
     }
 
@@ -501,6 +515,36 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         self.yesterdayMac = yesterdayMac
     }
 }
+
+/// Pure snapshot of the fields that should refresh the Mac tab when a poll changes them.
+public struct StatusSyncFingerprint: Equatable, Sendable {
+    public let recoveryScore: Double?
+    public let lastSyncedAt: String?
+    public let todayBottles: Double
+    public let activeFocusId: String?
+    public let activeFocusPausedAt: String?
+    public let activeFocusAccumulatedMs: Int?
+    public let openMitCount: Int
+    public let habitsRemaining: Int
+    public let todayMacDeepWorkMin: Double?
+    public let trackingPaused: Bool
+
+    public init(status: DesktopStatus) {
+        recoveryScore = status.vitals.recoveryScore
+        lastSyncedAt = status.whoop.lastSyncedAt
+        todayBottles = status.hydration.todayBottles
+        activeFocusId = status.focus.active?.id
+        activeFocusPausedAt = status.focus.active?.pausedAt
+        activeFocusAccumulatedMs = status.focus.active?.accumulatedMs
+        openMitCount = status.tasks.openMitCount
+        habitsRemaining = status.habits.remaining
+        todayMacDeepWorkMin = status.todayMac?.deepWorkMin
+        trackingPaused = status.desktop.trackingPaused
+    }
+}
+
+public typealias DesktopHabitItem = DesktopStatus.HabitItem
+public typealias DesktopWhoopSummary = DesktopStatus.WhoopInfo
 
 public struct TelemetryBlock: Codable, Equatable, Sendable {
     public let started_at: String

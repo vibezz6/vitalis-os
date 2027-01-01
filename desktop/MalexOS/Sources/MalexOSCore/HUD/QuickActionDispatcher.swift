@@ -115,6 +115,12 @@ public final class QuickActionDispatcher {
             let fresh = try await api.fetchStatus()
             onStatusUpdated(fresh)
             return .success(fresh)
+        } catch let error as DesktopAPIError where error == .syncInProgress {
+            if let fresh = try? await api.fetchStatus() {
+                onStatusUpdated(fresh)
+                return .success(fresh)
+            }
+            return .failure(DesktopAPIError.badRequest("WHOOP sync already running"))
         } catch {
             return .failure(error)
         }

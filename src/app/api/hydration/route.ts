@@ -59,6 +59,19 @@ export async function POST(request: Request) {
     .select('*')
     .single();
 
+  if (error?.code === '23505' && parsed.data.id) {
+    const { data: raced } = await supabase
+      .from('hydration_logs')
+      .select('*')
+      .eq('id', parsed.data.id)
+      .eq('user_id', user.id)
+      .maybeSingle();
+    if (raced) {
+      metric('hydration.logged', 1, { outcome: 'idempotent' });
+      return NextResponse.json({ log: raced }, { status: 200 });
+    }
+  }
+
   if (error) {
     metric('hydration.logged', 1, { outcome: 'error' });
     return NextResponse.json({ error: error.message }, { status: 500 });
@@ -87,17 +100,24 @@ export async function DELETE(request: Request) {
       dayDate = formatDateInTimeZone(new Date(), tz);
     }
 
-    const { data: latest } = await supabase
+    const { data: latest, error: latestError } = await supabase
       .from('hydration_logs')
       .select('id')
       .eq('user_id', user.id)
       .eq('day_date', dayDate)
       .order('logged_at', { ascending: false })
+      .order('id', { ascending: false })
       .limit(1)
       .maybeSingle();
 
+    if (latestError) return NextResponse.json({ error: latestError.message }, { status: 500 });
     if (!latest) return NextResponse.json({ deleted: false });
-    await supabase.from('hydration_logs').delete().eq('id', latest.id).eq('user_id', user.id);
+    const { error: deleteError } = await supabase
+      .from('hydration_logs')
+      .delete()
+      .eq('id', latest.id)
+      .eq('user_id', user.id);
+    if (deleteError) return NextResponse.json({ error: deleteError.message }, { status: 500 });
     return NextResponse.json({ deleted: true, id: latest.id });
   }
 

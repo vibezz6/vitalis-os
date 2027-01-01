@@ -87,7 +87,7 @@ public enum ActivityClassifier {
     }
 
     private static func isDeepWork(app: String, bundle: String, host: String) -> Bool {
-        if domainMatches(host, ["github.com", "vercel.com", "supabase.com"]) { return true }
+        if domainMatches(host, ["github.com", "vercel.com", "supabase.com", "malex-os.vercel.app", "vitalis-hud.vercel.app"]) { return true }
         if host.hasPrefix("docs.") { return true }
         if host == "localhost" || host.hasSuffix(".localhost") || host == "127.0.0.1" { return true }
 

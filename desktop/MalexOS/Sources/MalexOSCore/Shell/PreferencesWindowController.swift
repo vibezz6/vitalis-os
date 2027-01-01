@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 @MainActor
@@ -21,6 +22,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let onHotKeysChanged: () -> [String]
     private var diagnosticsTimer: Timer?
     private var didInstallContentView = false
+    private var baseURLCancellable: AnyCancellable?
+    private var lastReloadedBaseURL: String
 
     public init(
         config: AppConfig,
@@ -66,6 +69,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         self.onTestNotification = onTestNotification
         self.onMenuBarStyleChanged = onMenuBarStyleChanged
         self.onHotKeysChanged = onHotKeysChanged
+        self.lastReloadedBaseURL = config.baseURLString
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 780, height: 560),
@@ -83,6 +87,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         super.init(window: window)
         window.delegate = self
+        observeBaseURLChanges()
         refreshStatus()
     }
 
@@ -145,6 +150,20 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     private func refreshDiagnostics() {
         model.diagnostics = diagnosticsProvider()
+    }
+
+    private func observeBaseURLChanges() {
+        baseURLCancellable = config.$baseURLString
+            .dropFirst()
+            .removeDuplicates()
+            .debounce(for: .milliseconds(350), scheduler: RunLoop.main)
+            .sink { [weak self] value in
+                guard let self else { return }
+                let normalized = AppConfig.normalizeBaseURLString(value)
+                guard normalized != self.lastReloadedBaseURL else { return }
+                self.lastReloadedBaseURL = normalized
+                self.webShell.reload()
+            }
     }
 
     private func makeRootView() -> PreferencesView {

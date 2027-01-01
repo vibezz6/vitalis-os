@@ -69,12 +69,14 @@ export async function POST(request: Request) {
         outcome: 'verified_no_admin_key',
         event_type: eventType,
       });
-      return NextResponse.json({
-        received: true,
-        eventType,
-        synced: false,
-        reason: 'admin_key_not_configured',
-      });
+      return NextResponse.json(
+        {
+          received: false,
+          synced: false,
+          reason: 'admin_key_not_configured',
+        },
+        { status: 503, headers: { 'Retry-After': '300' } },
+      );
     }
 
     const { error: insertErr } = await admin.from('whoop_webhook_events').insert({
@@ -120,7 +122,10 @@ export async function POST(request: Request) {
 
     if (insertErr) {
       metric('whoop.webhook.received', 1, { outcome: 'insert_failed', event_type: eventType });
-      return NextResponse.json({ received: true, eventType, synced: false });
+      return NextResponse.json(
+        { received: false, eventType, synced: false },
+        { status: 500 },
+      );
     }
 
     metric('whoop.webhook.received', 1, { outcome: 'verified', event_type: eventType });

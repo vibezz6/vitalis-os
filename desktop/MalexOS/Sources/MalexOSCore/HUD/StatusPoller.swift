@@ -18,6 +18,7 @@ public final class StatusPoller {
     private var pollTask: Task<Void, Never>?
     private var isRunning = false
     private var isPolling = false
+    private var pollQueued = false
     private var generation: UInt64 = 0
     private var isWindowVisible = true
     private var isScreenLocked = false
@@ -53,6 +54,7 @@ public final class StatusPoller {
         pollTask?.cancel()
         pollTask = nil
         isPolling = false
+        pollQueued = false
         if let powerObserver {
             NotificationCenter.default.removeObserver(powerObserver)
             self.powerObserver = nil
@@ -60,11 +62,16 @@ public final class StatusPoller {
     }
 
     public func setWindowVisible(_ visible: Bool) {
-        guard visible != isWindowVisible else { return }
+        let changed = visible != isWindowVisible
         isWindowVisible = visible
-        recomputeCadence()
-        if isRunning {
-            scheduleTimer()
+        if changed {
+            recomputeCadence()
+            if isRunning {
+                scheduleTimer()
+            }
+        }
+        if visible, isRunning {
+            pollIfStale(maxAge: 5)
         }
     }
 
@@ -82,7 +89,10 @@ public final class StatusPoller {
             onOffline("Sign in inside MalexOS to pair this Mac.")
             return
         }
-        guard !isPolling else { return }
+        guard !isPolling else {
+            pollQueued = true
+            return
+        }
 
         isPolling = true
         generation &+= 1
@@ -94,24 +104,39 @@ public final class StatusPoller {
                 do {
                     let status = try await self.api.fetchStatus()
                     guard !Task.isCancelled, self.generation == requestGeneration else {
-                        self.isPolling = false
+                        self.completePollCycle()
                         return
                     }
                     self.latestStatus = status
                     self.isStale = false
                     self.cachedAt = Date()
                     self.cache.save(status, cachedAt: self.cachedAt ?? Date())
-                    self.isPolling = false
                     self.onStatus(status)
+                    self.completePollCycle()
                 } catch is CancellationError {
-                    self.isPolling = false
+                    self.completePollCycle()
                 } catch {
-                    self.isPolling = false
-                    guard !Task.isCancelled, self.generation == requestGeneration else { return }
-                    self.handleOffline(error.localizedDescription)
+                    let shouldHandle = !Task.isCancelled && self.generation == requestGeneration
+                    if shouldHandle {
+                        self.handleOffline(error.localizedDescription)
+                    }
+                    self.completePollCycle()
                 }
             }
         }
+    }
+
+    public func pollIfStale(maxAge: TimeInterval = 5) {
+        // Passive stale-checks (didBecomeActive + setWindowVisible) must not
+        // queue a trailing poll while a fetch is already in flight. Explicit
+        // pollNow() still sets pollQueued for mutations, unlocks, and actions.
+        if isPolling {
+            return
+        }
+        if let cachedAt, Date().timeIntervalSince(cachedAt) < maxAge {
+            return
+        }
+        pollNow()
     }
 
     /// Apply a status payload returned by a quick action so `latestStatus`
@@ -144,6 +169,13 @@ public final class StatusPoller {
             return (30, 5)
         }
         return (90, 15)
+    }
+
+    private func completePollCycle() {
+        isPolling = false
+        guard pollQueued else { return }
+        pollQueued = false
+        pollNow()
     }
 
     private func loadCachedStatusIfPaired() {

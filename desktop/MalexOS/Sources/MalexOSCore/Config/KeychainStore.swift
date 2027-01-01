@@ -22,6 +22,8 @@ public final class KeychainStore: @unchecked Sendable {
     public static let account = "session-credentials"
 
     private let lock = NSLock()
+    private var cachedCredentials: DesktopSessionCredentials?
+    private var cacheLoaded = false
 
     public init() {}
 
@@ -43,13 +45,21 @@ public final class KeychainStore: @unchecked Sendable {
 
         let status = SecItemAdd(add as CFDictionary, nil)
         guard status == errSecSuccess else {
+            cachedCredentials = nil
+            cacheLoaded = false
             throw KeychainStoreError.unexpectedStatus(status)
         }
+        cachedCredentials = credentials
+        cacheLoaded = true
     }
 
     public func load() -> DesktopSessionCredentials? {
         lock.lock()
         defer { lock.unlock() }
+
+        if cacheLoaded {
+            return cachedCredentials
+        }
 
         var query = baseQuery()
         query[kSecReturnData as String] = true
@@ -58,15 +68,26 @@ public final class KeychainStore: @unchecked Sendable {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         guard status == errSecSuccess, let data = item as? Data else {
+            cachedCredentials = nil
+            cacheLoaded = true
             return nil
         }
-        return try? JSONDecoder().decode(DesktopSessionCredentials.self, from: data)
+        guard let decoded = try? JSONDecoder().decode(DesktopSessionCredentials.self, from: data) else {
+            cachedCredentials = nil
+            cacheLoaded = false
+            return nil
+        }
+        cachedCredentials = decoded
+        cacheLoaded = true
+        return decoded
     }
 
     public func clear() {
         lock.lock()
         defer { lock.unlock() }
         SecItemDelete(baseQuery() as CFDictionary)
+        cachedCredentials = nil
+        cacheLoaded = true
     }
 
     public func hasCredentials() -> Bool {

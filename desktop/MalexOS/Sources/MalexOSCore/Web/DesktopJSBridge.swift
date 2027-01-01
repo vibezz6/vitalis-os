@@ -7,18 +7,29 @@ public enum DesktopJSBridge {
     public static let platform = "macos"
 
     public static func userScript(appHost: String) -> WKUserScript {
-        let source = injectionSource(appHost: appHost)
+        userScript(trustedHosts: [appHost])
+    }
+
+    public static func userScript(trustedHosts: [String]) -> WKUserScript {
+        let source = injectionSource(trustedHosts: trustedHosts)
         return WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
     }
 
     public static func injectionSource(appHost: String) -> String {
-        let hostLiteral = jsonString(appHost.lowercased())
+        injectionSource(trustedHosts: [appHost])
+    }
+
+    public static func injectionSource(trustedHosts: [String]) -> String {
+        let hosts = trustedHosts
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+        let hostsLiteral = jsonStringArray(hosts)
         return """
         (function() {
           try {
-            var expected = \(hostLiteral);
+            var trusted = \(hostsLiteral);
             var host = (window.location && window.location.hostname ? window.location.hostname : '').toLowerCase();
-            if (!expected || host !== expected) { return; }
+            if (!trusted.length || trusted.indexOf(host) === -1) { return; }
             if (window.malexDesktop && window.malexDesktop.isDesktop) { return; }
             window.malexDesktop = {
               version: '1.0.0',
@@ -156,6 +167,14 @@ public enum DesktopJSBridge {
             return encoded
         }
         return "\"\""
+    }
+
+    private static func jsonStringArray(_ values: [String]) -> String {
+        if let data = try? JSONSerialization.data(withJSONObject: values, options: []),
+           let encoded = String(data: data, encoding: .utf8) {
+            return encoded
+        }
+        return "[]"
     }
 }
 

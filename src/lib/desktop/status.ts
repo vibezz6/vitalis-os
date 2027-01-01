@@ -34,6 +34,97 @@ import type {
 const STALE_SYNC_MS = 30 * 60_000;
 const ERROR_BACKOFF_MS = 15 * 60_000;
 export const ACTIVE_PRESENCE_MS = 10 * 60_000;
+const DESKTOP_BLOCK_PAGE_SIZE = 1000;
+const DESKTOP_BLOCK_MAX_ROWS = 2000;
+
+export type DesktopStatusPayload = DesktopStatusApiPayload & {
+  whoop: DesktopStatusApiPayload['whoop'] & {
+    lastSyncError: string | null;
+  };
+  habits: {
+    remaining: number;
+    items: Array<DesktopStatusApiPayload['habits']['items'][number] & { exempt: boolean }>;
+  };
+};
+
+export function readDesktopFallbackTimeZone(request: Request): string | null {
+  const url = new URL(request.url);
+  const fromQuery = url.searchParams.get('tz');
+  if (isValidTimeZone(fromQuery)) return fromQuery;
+  const fromHeader = request.headers.get('x-malex-timezone');
+  if (isValidTimeZone(fromHeader)) return fromHeader;
+  return null;
+}
+
+export function resolveDesktopTimeZone(
+  profileTimeZone: string | null | undefined,
+  fallbackTimeZone?: string | null,
+): string {
+  const profileTz = typeof profileTimeZone === 'string' ? profileTimeZone.trim() : '';
+  if (profileTz && isValidTimeZone(profileTz)) return profileTz;
+  if (!profileTz && isValidTimeZone(fallbackTimeZone)) return fallbackTimeZone;
+  return 'America/New_York';
+}
+
+export async function persistDesktopTimeZoneIfEmpty(
+  supabase: SupabaseClient<Database>,
+  userId: string,
+  profileTimeZone: string | null | undefined,
+  fallbackTimeZone?: string | null,
+): Promise<void> {
+  const profileTz = typeof profileTimeZone === 'string' ? profileTimeZone.trim() : '';
+  if (profileTz || !isValidTimeZone(fallbackTimeZone)) return;
+  const { error } = await supabase
+    .from('profiles')
+    .update({ timezone: fallbackTimeZone, updated_at: new Date().toISOString() })
+    .eq('id', userId);
+  if (error) {
+    return;
+  }
+}
+
+export function countOccupiedMitSlots(
+  tasks: Array<{
+    status: string;
+    is_priority: boolean | null;
+    scheduled_date?: string | null;
+  }>,
+  todayDate?: string,
+): number {
+  return tasks.filter((task) => {
+    if (task.is_priority !== true) return false;
+    if (task.status !== 'todo' && task.status !== 'done') return false;
+    if (todayDate && task.scheduled_date !== todayDate) return false;
+    return true;
+  }).length;
+}
+
+async function loadYesterdayTodayDesktopBlocks(
+  supabase: SupabaseClient<Database>,
+  userId: string,
+  yesterdayDate: string,
+  todayDate: string,
+): Promise<{ data: DesktopActivityBlock[] | null; error: { message: string } | null }> {
+  const rows: DesktopActivityBlock[] = [];
+  for (let from = 0; from < DESKTOP_BLOCK_MAX_ROWS; from += DESKTOP_BLOCK_PAGE_SIZE) {
+    const to = Math.min(from + DESKTOP_BLOCK_PAGE_SIZE, DESKTOP_BLOCK_MAX_ROWS) - 1;
+    const { data, error } = await supabase
+      .from('desktop_activity_blocks')
+      .select('*')
+      .eq('user_id', userId)
+      .gte('day_date', yesterdayDate)
+      .lte('day_date', todayDate)
+      .order('started_at', { ascending: false })
+      .order('id', { ascending: false })
+      .range(from, to);
+    if (error) return { data: null, error };
+    const chunk = (data ?? []) as DesktopActivityBlock[];
+    rows.push(...chunk);
+    if (chunk.length < DESKTOP_BLOCK_PAGE_SIZE) break;
+  }
+  rows.reverse();
+  return { data: rows, error: null };
+}
 
 function toNum(value: number | string | null | undefined): number | null {
   if (value == null) return null;
@@ -240,11 +331,12 @@ export async function buildDesktopStatusPayload(
   supabase: SupabaseClient<Database>,
   userId: string,
   activeDeviceId: string | null,
-): Promise<DesktopStatusApiPayload> {
+  fallbackTimeZone?: string | null,
+): Promise<DesktopStatusPayload> {
   const now = new Date();
   const nowMs = now.getTime();
 
-  const { data: profile } = await supabase
+  const { data: profile, error: profileError } = await supabase
     .from('profiles')
     .select(
       'display_name, timezone, water_bottle_ml, daily_water_goal_bottles, daily_water_goal_ml, active_focus, max_hr',
@@ -252,7 +344,12 @@ export async function buildDesktopStatusPayload(
     .eq('id', userId)
     .maybeSingle();
 
-  const timezone = isValidTimeZone(profile?.timezone) ? profile.timezone : 'America/New_York';
+  if (profileError) {
+    throw new Error(`Profile lookup failed: ${profileError.message}`);
+  }
+
+  await persistDesktopTimeZoneIfEmpty(supabase, userId, profile?.timezone, fallbackTimeZone);
+  const timezone = resolveDesktopTimeZone(profile?.timezone, fallbackTimeZone);
   const todayDate = formatDateInTimeZone(now, timezone);
   const yesterdayDate = shiftDayDate(todayDate, -1);
   const historyCutoff = shiftDayDate(todayDate, -100);
@@ -262,6 +359,7 @@ export async function buildDesktopStatusPayload(
     metricsRes,
     hydrationRes,
     tasksRes,
+    todayMitsRes,
     habitsRes,
     habitLogsRes,
     devicesRes,
@@ -294,7 +392,15 @@ export async function buildDesktopStatusPayload(
       .select('id, title, status, is_priority, scheduled_date, completed_day_date, priority_slot')
       .eq('user_id', userId)
       .or(`status.eq.todo,completed_day_date.eq.${todayDate},scheduled_date.eq.${todayDate}`)
+      .order('is_priority', { ascending: false })
+      .order('scheduled_date', { ascending: false })
       .limit(200),
+    supabase
+      .from('tasks')
+      .select('id, title, status, is_priority, scheduled_date, completed_day_date, priority_slot')
+      .eq('user_id', userId)
+      .eq('is_priority', true)
+      .eq('scheduled_date', todayDate),
     supabase
       .from('habits')
       .select('id, name, cadence, archived, sort_order, time_of_day')
@@ -313,14 +419,7 @@ export async function buildDesktopStatusPayload(
       .eq('user_id', userId)
       .order('created_at', { ascending: false })
       .limit(20),
-    supabase
-      .from('desktop_activity_blocks')
-      .select('*')
-      .eq('user_id', userId)
-      .gte('day_date', yesterdayDate)
-      .lte('day_date', todayDate)
-      .order('started_at', { ascending: true })
-      .limit(576),
+    loadYesterdayTodayDesktopBlocks(supabase, userId, yesterdayDate, todayDate),
     supabase
       .from('whoop_daily_metrics')
       .select('day_date, recovery_score, sleep_end')
@@ -347,6 +446,7 @@ export async function buildDesktopStatusPayload(
     metricsRes.error ||
     hydrationRes.error ||
     tasksRes.error ||
+    todayMitsRes.error ||
     habitsRes.error ||
     habitLogsRes.error ||
     devicesRes.error ||
@@ -366,7 +466,7 @@ export async function buildDesktopStatusPayload(
 
   const bottleSizeMl = profile?.water_bottle_ml || 500;
   const goalBottles = profile?.daily_water_goal_bottles || 7;
-  const goalMl = profile?.daily_water_goal_ml || bottleSizeMl * goalBottles;
+  const goalMl = bottleSizeMl * goalBottles;
   const todayMl = (hydrationRes.data ?? []).reduce((sum, row) => sum + (row.amount_ml || 0), 0);
   const todayBottles = bottleSizeMl > 0 ? Math.round((todayMl / bottleSizeMl) * 2) / 2 : 0;
 
@@ -374,7 +474,14 @@ export async function buildDesktopStatusPayload(
   const elapsedMs = activeFocus ? elapsedFocusMs(activeFocus, nowMs) : 0;
   const elapsedSec = Math.floor(elapsedMs / 1000);
 
-  const tasks = tasksRes.data ?? [];
+  const tasksById = new Map<string, NonNullable<typeof tasksRes.data>[number]>();
+  for (const task of tasksRes.data ?? []) {
+    tasksById.set(task.id, task);
+  }
+  for (const task of todayMitsRes.data ?? []) {
+    tasksById.set(task.id, task);
+  }
+  const tasks = Array.from(tasksById.values());
   const openMits = tasks
     .filter(
       (task) =>
@@ -400,11 +507,15 @@ export async function buildDesktopStatusPayload(
   const completedHabitIds = new Set(
     habitLogs.filter((log) => log.completed === true).map((log) => log.habit_id),
   );
+  const exemptHabitIds = new Set(
+    habitLogs.filter((log) => Boolean(log.exempt_reason)).map((log) => log.habit_id),
+  );
   const dailyHabits = (habitsRes.data ?? []).filter((habit) => habit.cadence === 'daily');
   const habitItems = dailyHabits.map((habit) => ({
     id: habit.id,
     name: habit.name,
     completed: completedHabitIds.has(habit.id),
+    exempt: exemptHabitIds.has(habit.id),
     timeOfDay: habitTimeOfDay(habit.time_of_day),
   }));
   const remainingHabits = dailyHabits.filter((habit) => !settledHabitIds.has(habit.id)).length;
@@ -544,6 +655,7 @@ export async function buildDesktopStatusPayload(
       connected: Boolean(conn),
       isStale: whoopIsStale(conn),
       lastSyncedAt: conn?.last_synced_at ?? null,
+      lastSyncError: conn?.last_sync_error ?? null,
       lastSyncErrorCode: (conn?.last_sync_error_code as WhoopErrorCode | null) ?? null,
     },
     vitals: {
