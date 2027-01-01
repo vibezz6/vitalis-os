@@ -7,6 +7,7 @@ import { AppShell } from '@/components/AppShell';
 import { useOSActions, useOSData, useOSMeta } from '@/components/OSProvider';
 import { DesktopCompanionCard } from '@/components/settings/DesktopCompanionCard';
 import { SimplicityModeSettingsCard } from '@/features/settings/SimplicityModeSettingsCard';
+import { GuidesSettingsCard } from '@/features/settings/GuidesSettingsCard';
 import { V2EcosystemSettingsCard } from '@/features/settings/V2EcosystemSettingsCard';
 import { WhoopCard } from '@/features/settings/WhoopSettingsCard';
 import { ProfileCard } from '@/features/settings/ProfileBodySettingsCards';
@@ -131,6 +132,7 @@ function SettingsView() {
         {data ? (
           <>
             <SimplicityModeSettingsCard />
+            <GuidesSettingsCard />
             <WhoopCard data={data} whoopParam={whoopParam} />
             <V2EcosystemSettingsCard />
             <ProfileCard data={data} />

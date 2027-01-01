@@ -330,7 +330,7 @@ function ChartsContent({
 
       {view === 'overview' ? (
         <>
-          <div className="grid grid-cols-1 gap-6 items-stretch lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-6 items-start lg:grid-cols-2">
             <RecoveryCard days={days} selection={selection} strainLoad={insights.strainLoad} />
             <SleepCard
               days={days}

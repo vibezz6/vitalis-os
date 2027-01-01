@@ -91,7 +91,7 @@ export function SimplicityModeSettingsCard() {
             Mac Task Bar: <span className="text-recovery-green">●</span> 78% · 4/8
           </p>
           <p className="font-body text-[12px] leading-4 text-on-surface-muted">
-            2-tab popover (Now · Snaps), expandable WHOOP details, habits, Saved Links, and Insights.
+            2-tab popover (Now · Capture), expandable WHOOP details, habits, Saved Links, and Insights.
           </p>
         </div>
 

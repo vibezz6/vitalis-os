@@ -8,6 +8,7 @@ import type { OSPayload } from '@/types/os';
 
 export const SECTIONS = [
   { id: 'simplicity', label: 'Simple Mode' },
+  { id: 'guides', label: 'Guides' },
   { id: 'whoop-sync', label: 'WHOOP Sync' },
   { id: 'v2-ecosystem', label: 'Sleep, Lock-In & Bridges' },
   { id: 'profile-goals', label: 'Hydration & Profile' },
