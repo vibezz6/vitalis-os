@@ -1,4 +1,4 @@
-import { statusForDbError, noStoreJson } from '@/lib/api/http';
+import { statusForDbError, noStoreJson, safeApiError } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -26,7 +26,7 @@ export async function GET() {
     .order('week_start_date', { ascending: false })
     .limit(104);
 
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not load weekly reviews.', { context: 'reviews:GET' });
   return noStoreJson({ reviews: data ?? [] });
 }
 
@@ -50,10 +50,10 @@ export async function POST(request: Request) {
 
   if (error || !data) {
     metric('reviews.saved', 1, { outcome: 'error' });
-    return noStoreJson(
-      { error: error?.message || 'Could not save weekly review' },
-      { status: statusForDbError(error?.code) },
-    );
+    return safeApiError(error, 'Could not save weekly review.', {
+      status: statusForDbError(error?.code),
+      context: 'reviews:POST',
+    });
   }
 
   metric('reviews.saved', 1, { outcome: 'success' });
@@ -77,7 +77,7 @@ export async function DELETE(request: Request) {
     .select('week_start_date')
     .maybeSingle();
 
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not delete weekly review.', { context: 'reviews:DELETE' });
   if (!data) return noStoreJson({ error: 'Weekly review not found' }, { status: 404 });
   return noStoreJson({ deleted: true, week_start_date: weekStartDate });
 }

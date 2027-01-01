@@ -19,6 +19,24 @@ import { formatDateInTimeZone, isValidTimeZone } from '@/lib/format';
 import { rollupDesktopDays } from '@/lib/analytics/desktop-physiology';
 import { ACTIVE_PRESENCE_MS } from '@/lib/desktop/status';
 import { BACKUP_PAGE_SIZE, fetchAllPages } from '@/lib/os/backup';
+import {
+  DAILY_ENTRY_COLUMNS,
+  DAILY_ENTRY_SUMMARY_COLUMNS,
+  DESKTOP_ACTIVITY_BLOCK_COLUMNS,
+  GOAL_COLUMNS,
+  GOAL_MILESTONE_COLUMNS,
+  HABIT_COLUMNS,
+  HABIT_LOG_COLUMNS,
+  HYDRATION_LOG_COLUMNS,
+  PROFILE_COLUMNS,
+  STUDY_SESSION_COLUMNS,
+  TASK_COLUMNS,
+  VAULT_ITEM_COLUMNS,
+  WHOOP_DAILY_METRIC_COLUMNS,
+  WHOOP_WORKOUT_COLUMNS,
+  WORKOUT_SESSION_COLUMNS,
+  WORKOUT_SET_COLUMNS,
+} from '@/lib/api/columns';
 import type {
   DesktopActivityBlock,
   DesktopDevice,
@@ -57,7 +75,7 @@ async function fetchNewestDesktopBlocks(
     const to = from + BACKUP_PAGE_SIZE - 1;
     const { data, error } = await supabase
       .from('desktop_activity_blocks')
-      .select('*')
+      .select(DESKTOP_ACTIVITY_BLOCK_COLUMNS)
       .eq('user_id', userId)
       .gte('day_date', windowStart)
       .order('started_at', { ascending: false })
@@ -83,7 +101,7 @@ async function loadDesktopActivityBlocks(
     () =>
       supabase
         .from('desktop_activity_blocks')
-        .select('*')
+        .select(DESKTOP_ACTIVITY_BLOCK_COLUMNS)
         .eq('user_id', userId)
         .gte('day_date', windowStart)
         .order('day_date', { ascending: true })
@@ -163,7 +181,7 @@ export async function loadOSPayloadForUser(
 
   const { data: initialProfile, error: profileErr } = await supabase
     .from('profiles')
-    .select('*')
+    .select(PROFILE_COLUMNS)
     .eq('id', user.id)
     .maybeSingle();
 
@@ -186,7 +204,7 @@ export async function loadOSPayloadForUser(
         },
         { onConflict: 'id' },
       )
-      .select('*')
+      .select(PROFILE_COLUMNS)
       .single();
     if (createErr || !created) {
       throw new Error(`Profile initialization failed: ${createErr?.message || 'unknown'}`);
@@ -197,7 +215,7 @@ export async function loadOSPayloadForUser(
       .from('profiles')
       .update({ timezone: validClientTz, updated_at: new Date().toISOString() })
       .eq('id', user.id)
-      .select('*')
+      .select(PROFILE_COLUMNS)
       .single();
     if (tzUpdated) profile = tzUpdated;
   }
@@ -207,6 +225,7 @@ export async function loadOSPayloadForUser(
     : validClientTz || 'America/New_York';
   const todayDate = formatDateInTimeZone(new Date(), timezone);
   const ninetyFiveDaysAgo = shiftDayDate(todayDate, -95);
+  const journalMarkdownCutoff = shiftDayDate(todayDate, -90);
 
   const [
     connRes,
@@ -217,7 +236,8 @@ export async function loadOSPayloadForUser(
     customExercisesRes,
     prsRes,
     hydrationRes,
-    entriesRes,
+    recentEntriesRes,
+    olderEntriesRes,
     studyRes,
     tasksRes,
     habitsRes,
@@ -225,7 +245,6 @@ export async function loadOSPayloadForUser(
     goalsRes,
     goalMilestonesRes,
     scratchpadRes,
-    archivedHabitsRes,
     vaultRes,
     reviewsRes,
     experimentsRes,
@@ -246,21 +265,21 @@ export async function loadOSPayloadForUser(
       .maybeSingle(),
     supabase
       .from('whoop_daily_metrics')
-      .select('*')
+      .select(WHOOP_DAILY_METRIC_COLUMNS)
       .eq('user_id', user.id)
       .gte('day_date', ninetyFiveDaysAgo)
       .order('day_date', { ascending: false })
       .limit(110),
     supabase
       .from('whoop_workouts')
-      .select('*')
+      .select(WHOOP_WORKOUT_COLUMNS)
       .eq('user_id', user.id)
       .gte('start_time', new Date(Date.now() - 105 * 86_400_000).toISOString())
       .order('start_time', { ascending: false })
       .limit(350),
     supabase
       .from('workout_sessions')
-      .select('*')
+      .select(WORKOUT_SESSION_COLUMNS)
       .eq('user_id', user.id)
       .is('deleted_at', null)
       .gte('day_date', shiftDayDate(todayDate, -120))
@@ -285,7 +304,7 @@ export async function loadOSPayloadForUser(
       () =>
         supabase
           .from('hydration_logs')
-          .select('*')
+          .select(HYDRATION_LOG_COLUMNS)
           .eq('user_id', user.id)
           .gte('day_date', ninetyFiveDaysAgo)
           .order('logged_at', { ascending: false })
@@ -294,22 +313,31 @@ export async function loadOSPayloadForUser(
     ),
     supabase
       .from('daily_entries')
-      .select('*')
+      .select(DAILY_ENTRY_COLUMNS)
+      .eq('user_id', user.id)
+      .is('deleted_at', null)
+      .gte('day_date', journalMarkdownCutoff)
+      .order('day_date', { ascending: false })
+      .limit(120),
+    supabase
+      .from('daily_entries')
+      .select(DAILY_ENTRY_SUMMARY_COLUMNS)
       .eq('user_id', user.id)
       .is('deleted_at', null)
       .gte('day_date', shiftDayDate(todayDate, -365))
+      .lt('day_date', journalMarkdownCutoff)
       .order('day_date', { ascending: false })
-      .limit(400),
+      .limit(280),
     supabase
       .from('study_sessions')
-      .select('*')
+      .select(STUDY_SESSION_COLUMNS)
       .eq('user_id', user.id)
       .gte('day_date', ninetyFiveDaysAgo)
       .order('started_at', { ascending: false })
       .limit(600),
     supabase
       .from('tasks')
-      .select('*')
+      .select(TASK_COLUMNS)
       .eq('user_id', user.id)
       .or(
         `status.eq.todo,completed_day_date.gte.${ninetyFiveDaysAgo},goal_id.not.is.null,and(status.eq.archived,updated_at.gte.${ninetyFiveDaysAgo}T00:00:00Z)`,
@@ -319,17 +347,16 @@ export async function loadOSPayloadForUser(
       .limit(400),
     supabase
       .from('habits')
-      .select('*')
+      .select(HABIT_COLUMNS)
       .eq('user_id', user.id)
-      .eq('archived', false)
       .order('sort_order', { ascending: true })
       .order('created_at', { ascending: true })
-      .limit(80),
+      .limit(160),
     fetchAllPages<HabitLog>(
       () =>
         supabase
           .from('habit_logs')
-          .select('*')
+          .select(HABIT_LOG_COLUMNS)
           .eq('user_id', user.id)
           .gte('day_date', ninetyFiveDaysAgo)
           .order('day_date', { ascending: false })
@@ -338,30 +365,22 @@ export async function loadOSPayloadForUser(
     ),
     supabase
       .from('goals')
-      .select('*')
+      .select(GOAL_COLUMNS)
       .eq('user_id', user.id)
       .order('sort_order', { ascending: true })
       .order('created_at', { ascending: false })
       .limit(50),
     supabase
       .from('goal_milestones')
-      .select('*')
+      .select(GOAL_MILESTONE_COLUMNS)
       .eq('user_id', user.id)
       .order('sort_order', { ascending: true })
       .order('created_at', { ascending: true })
       .limit(200),
     supabase.from('scratchpad').select('*').eq('user_id', user.id).maybeSingle(),
     supabase
-      .from('habits')
-      .select('*')
-      .eq('user_id', user.id)
-      .eq('archived', true)
-      .order('sort_order', { ascending: true })
-      .order('created_at', { ascending: true })
-      .limit(80),
-    supabase
       .from('vault_items')
-      .select('*')
+      .select(VAULT_ITEM_COLUMNS)
       .eq('user_id', user.id)
       .is('deleted_at', null)
       .order('sort_order', { ascending: true })
@@ -425,7 +444,8 @@ export async function loadOSPayloadForUser(
     customExercisesRes.error ||
     prsRes.error ||
     hydrationRes.error ||
-    entriesRes.error ||
+    recentEntriesRes.error ||
+    olderEntriesRes.error ||
     studyRes.error ||
     tasksRes.error ||
     habitsRes.error ||
@@ -433,7 +453,6 @@ export async function loadOSPayloadForUser(
     goalsRes.error ||
     goalMilestonesRes.error ||
     scratchpadRes.error ||
-    archivedHabitsRes.error ||
     vaultRes.error ||
     reviewsRes.error ||
     experimentsRes.error ||
@@ -455,7 +474,7 @@ export async function loadOSPayloadForUser(
     const { data: setsData, error: setsErr } = await fetchAllPages<WorkoutSet>(() =>
       supabase
         .from('workout_sets')
-        .select('*')
+        .select(WORKOUT_SET_COLUMNS)
         .eq('user_id', user.id)
         .in('session_id', sessionIds)
         .order('set_number', { ascending: true })
@@ -537,18 +556,16 @@ export async function loadOSPayloadForUser(
   const goalMl = bottleSizeMl * goalBottles;
   const todayMl = hydrationByDay[todayDate] ?? 0;
 
-  const journalMarkdownCutoff = shiftDayDate(todayDate, -90);
-  const dailyEntries = (entriesRes.data ?? []).map((row) => {
-    const entry = normalizeDailyEntry(row);
-    if (entry.day_date >= journalMarkdownCutoff) return entry;
-    return { ...entry, journal_markdown: '' };
-  });
+  const dailyEntries = [
+    ...(recentEntriesRes.data ?? []).map((row) => normalizeDailyEntry(row)),
+    ...(olderEntriesRes.data ?? []).map((row) =>
+      normalizeDailyEntry({ ...row, journal_markdown: '' }),
+    ),
+  ];
   const studySessions = studyRes.data ?? [];
   const personalRecords = prsRes.data ?? [];
   const tasks = tasksRes.data ?? [];
-  const habits = [...(habitsRes.data ?? []), ...(archivedHabitsRes.data ?? [])].sort(
-    (a, b) => a.sort_order - b.sort_order || (a.created_at < b.created_at ? -1 : 1),
-  );
+  const habits = habitsRes.data ?? [];
   const habitLogs = habitLogsRes.data ?? [];
   const goals = goalsRes.data ?? [];
   const goalMilestones = goalMilestonesRes.data ?? [];

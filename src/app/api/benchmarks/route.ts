@@ -1,4 +1,4 @@
-import { statusForDbError, noStoreJson } from '@/lib/api/http';
+import { statusForDbError, noStoreJson, safeApiError } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -29,7 +29,7 @@ export async function GET() {
     .order('day_date', { ascending: false })
     .limit(200);
 
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not load benchmarks.', { context: 'benchmarks:GET' });
   return noStoreJson({ benchmarks: data ?? [] });
 }
 
@@ -83,10 +83,10 @@ export async function POST(request: Request) {
       }
     }
     metric('benchmarks.logged', 1, { outcome: 'error' });
-    return noStoreJson(
-      { error: error.message },
-      { status: statusForDbError(error.code) },
-    );
+    return safeApiError(error, 'Could not save benchmark.', {
+      status: statusForDbError(error.code),
+      context: 'benchmarks:POST',
+    });
   }
 
   metric('benchmarks.logged', 1, { outcome: 'success' });
@@ -112,7 +112,7 @@ export async function DELETE(request: Request) {
 
   if (error) {
     metric('benchmarks.deleted', 1, { outcome: 'error' });
-    return noStoreJson({ error: error.message }, { status: 500 });
+    return safeApiError(error, 'Could not delete benchmark.', { context: 'benchmarks:DELETE' });
   }
   if (!data) {
     metric('benchmarks.deleted', 1, { outcome: 'error' });

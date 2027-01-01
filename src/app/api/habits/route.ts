@@ -1,4 +1,5 @@
-import { statusForDbError, noStoreJson } from '@/lib/api/http';
+import { HABIT_COLUMNS } from '@/lib/api/columns';
+import { statusForDbError, noStoreJson, safeApiError } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -33,13 +34,13 @@ export async function GET() {
 
   const { data, error } = await supabase
     .from('habits')
-    .select('*')
+    .select(HABIT_COLUMNS)
     .eq('user_id', user.id)
     .order('sort_order', { ascending: true })
     .order('created_at', { ascending: true })
     .limit(80);
 
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not load habits.', { context: 'habits:GET' });
   return noStoreJson({ habits: data ?? [] });
 }
 
@@ -56,7 +57,7 @@ export async function POST(request: Request) {
   if (parsed.data.id) {
     const { data: existing } = await supabase
       .from('habits')
-      .select('*')
+      .select(HABIT_COLUMNS)
       .eq('id', parsed.data.id)
       .eq('user_id', user.id)
       .maybeSingle();
@@ -79,14 +80,14 @@ export async function POST(request: Request) {
       time_of_day: parsed.data.time_of_day ?? 'anytime',
       sort_order: parsed.data.sort_order ?? 0,
     })
-    .select('*')
+    .select(HABIT_COLUMNS)
     .single();
 
   if (error) {
     if (error.code === '23505' && parsed.data.id) {
       const { data: raced } = await supabase
         .from('habits')
-        .select('*')
+        .select(HABIT_COLUMNS)
         .eq('id', parsed.data.id)
         .eq('user_id', user.id)
         .maybeSingle();
@@ -101,10 +102,10 @@ export async function POST(request: Request) {
         { status: 409 },
       );
     }
-    return noStoreJson(
-      { error: error.message },
-      { status: statusForDbError(error.code) },
-    );
+    return safeApiError(error, 'Could not create habit.', {
+      status: statusForDbError(error.code),
+      context: 'habits:POST',
+    });
   }
 
   metric('habits.created', 1, { outcome: 'success' });
@@ -123,13 +124,13 @@ export async function PATCH(request: Request) {
 
   const { data: existing, error: existingError } = await supabase
     .from('habits')
-    .select('*')
+    .select(HABIT_COLUMNS)
     .eq('id', parsed.data.id)
     .eq('user_id', user.id)
     .maybeSingle();
 
   if (existingError) {
-    return noStoreJson({ error: existingError.message }, { status: 500 });
+    return safeApiError(existingError, 'Could not load habit.', { context: 'habits:PATCH:lookup' });
   }
   if (!existing) return noStoreJson({ error: 'Habit not found' }, { status: 404 });
 
@@ -160,7 +161,7 @@ export async function PATCH(request: Request) {
     .update(patch)
     .eq('id', parsed.data.id)
     .eq('user_id', user.id)
-    .select('*')
+    .select(HABIT_COLUMNS)
     .maybeSingle();
 
   if (error) {
@@ -170,10 +171,10 @@ export async function PATCH(request: Request) {
         { status: 409 },
       );
     }
-    return noStoreJson(
-      { error: error.message },
-      { status: statusForDbError(error.code) },
-    );
+    return safeApiError(error, 'Could not update habit.', {
+      status: statusForDbError(error.code),
+      context: 'habits:PATCH',
+    });
   }
   if (!data) return noStoreJson({ error: 'Habit not found' }, { status: 404 });
   return noStoreJson({ habit: data });
@@ -200,7 +201,7 @@ export async function DELETE(request: Request) {
       .select('id')
       .maybeSingle();
 
-    if (error) return noStoreJson({ error: error.message }, { status: 500 });
+    if (error) return safeApiError(error, 'Could not delete habit.', { context: 'habits:DELETE:hard' });
     if (!data) return noStoreJson({ error: 'Habit not found' }, { status: 404 });
     return noStoreJson({ deleted: true, id });
   }
@@ -210,10 +211,10 @@ export async function DELETE(request: Request) {
     .update({ archived: true, updated_at: new Date().toISOString() })
     .eq('id', id)
     .eq('user_id', user.id)
-    .select('*')
+    .select(HABIT_COLUMNS)
     .maybeSingle();
 
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not archive habit.', { context: 'habits:DELETE:archive' });
   if (!data) return noStoreJson({ error: 'Habit not found' }, { status: 404 });
   return noStoreJson({ habit: data });
 }

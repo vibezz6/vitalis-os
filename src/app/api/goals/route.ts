@@ -1,4 +1,5 @@
-import { statusForDbError, noStoreJson } from '@/lib/api/http';
+import { GOAL_COLUMNS, GOAL_MILESTONE_COLUMNS } from '@/lib/api/columns';
+import { statusForDbError, noStoreJson, safeApiError } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -74,14 +75,14 @@ export async function GET() {
   const [goalsRes, milestonesRes] = await Promise.all([
     supabase
       .from('goals')
-      .select('*')
+      .select(GOAL_COLUMNS)
       .eq('user_id', user.id)
       .order('sort_order', { ascending: true })
       .order('created_at', { ascending: false })
       .limit(50),
     supabase
       .from('goal_milestones')
-      .select('*')
+      .select(GOAL_MILESTONE_COLUMNS)
       .eq('user_id', user.id)
       .order('sort_order', { ascending: true })
       .order('created_at', { ascending: true })
@@ -89,10 +90,10 @@ export async function GET() {
   ]);
 
   if (goalsRes.error) {
-    return noStoreJson({ error: goalsRes.error.message }, { status: 500 });
+    return safeApiError(goalsRes.error, 'Could not load goals.', { context: 'goals:GET' });
   }
   if (milestonesRes.error) {
-    return noStoreJson({ error: milestonesRes.error.message }, { status: 500 });
+    return safeApiError(milestonesRes.error, 'Could not load milestones.', { context: 'goals:GET' });
   }
 
   return noStoreJson({
@@ -116,7 +117,7 @@ export async function POST(request: Request) {
     if (parsed.data.id) {
       const { data: existing } = await supabase
         .from('goal_milestones')
-        .select('*')
+        .select(GOAL_MILESTONE_COLUMNS)
         .eq('id', parsed.data.id)
         .eq('user_id', user.id)
         .maybeSingle();
@@ -135,14 +136,14 @@ export async function POST(request: Request) {
         target_date: parsed.data.target_date ?? null,
         sort_order: parsed.data.sort_order ?? 0,
       })
-      .select('*')
+      .select(GOAL_MILESTONE_COLUMNS)
       .single();
 
     if (error) {
       if (error.code === '23505' && parsed.data.id) {
         const { data: raced } = await supabase
           .from('goal_milestones')
-          .select('*')
+          .select(GOAL_MILESTONE_COLUMNS)
           .eq('id', parsed.data.id)
           .eq('user_id', user.id)
           .maybeSingle();
@@ -150,10 +151,10 @@ export async function POST(request: Request) {
           return noStoreJson({ milestone: raced }, { status: 200 });
         }
       }
-      return noStoreJson(
-        { error: error.message },
-        { status: statusForDbError(error.code) },
-      );
+      return safeApiError(error, 'Could not create milestone.', {
+        status: statusForDbError(error.code),
+        context: 'goals:POST:milestone',
+      });
     }
 
     return noStoreJson({ milestone: data }, { status: 201 });
@@ -167,7 +168,7 @@ export async function POST(request: Request) {
   if (parsed.data.id) {
     const { data: existing } = await supabase
       .from('goals')
-      .select('*')
+      .select(GOAL_COLUMNS)
       .eq('id', parsed.data.id)
       .eq('user_id', user.id)
       .maybeSingle();
@@ -191,14 +192,14 @@ export async function POST(request: Request) {
       notes: parsed.data.notes ?? null,
       sort_order: parsed.data.sort_order ?? 0,
     })
-    .select('*')
+    .select(GOAL_COLUMNS)
     .single();
 
   if (error) {
     if (error.code === '23505' && parsed.data.id) {
       const { data: raced } = await supabase
         .from('goals')
-        .select('*')
+        .select(GOAL_COLUMNS)
         .eq('id', parsed.data.id)
         .eq('user_id', user.id)
         .maybeSingle();
@@ -207,10 +208,10 @@ export async function POST(request: Request) {
       }
     }
     metric('goals.created', 1, { outcome: 'error' });
-    return noStoreJson(
-      { error: error.message },
-      { status: statusForDbError(error.code) },
-    );
+    return safeApiError(error, 'Could not create goal.', {
+      status: statusForDbError(error.code),
+      context: 'goals:POST',
+    });
   }
 
   metric('goals.created', 1, { outcome: 'success' });
@@ -248,15 +249,15 @@ export async function PATCH(request: Request) {
       })
       .eq('id', id)
       .eq('user_id', user.id)
-      .select('*')
+      .select(GOAL_COLUMNS)
       .maybeSingle();
 
     if (error) {
       metric('goals.updated', 1, { outcome: 'error' });
-      return noStoreJson(
-        { error: error.message },
-        { status: statusForDbError(error.code) },
-      );
+      return safeApiError(error, 'Could not update goal.', {
+        status: statusForDbError(error.code),
+        context: 'goals:PATCH:update_goal',
+      });
     }
     if (!data) {
       metric('goals.updated', 1, { outcome: 'error' });
@@ -275,10 +276,10 @@ export async function PATCH(request: Request) {
 
     if (error || !data) {
       metric('goals.updated', 1, { outcome: 'error' });
-      return noStoreJson(
-        { error: error?.message || 'Could not increment goal' },
-        { status: statusForDbError(error?.code) },
-      );
+      return safeApiError(error, 'Could not increment goal.', {
+        status: statusForDbError(error?.code),
+        context: 'goals:PATCH:increment',
+      });
     }
 
     metric('goals.updated', 1, { outcome: 'success' });
@@ -293,10 +294,10 @@ export async function PATCH(request: Request) {
     });
 
     if (error || !data) {
-      return noStoreJson(
-        { error: error?.message || 'Could not update milestone' },
-        { status: statusForDbError(error?.code) },
-      );
+      return safeApiError(error, 'Could not update milestone.', {
+        status: statusForDbError(error?.code),
+        context: 'goals:PATCH:toggle_milestone',
+      });
     }
     return noStoreJson({ milestone: data });
   }
@@ -311,14 +312,14 @@ export async function PATCH(request: Request) {
     })
     .eq('id', id)
     .eq('user_id', user.id)
-    .select('*')
+    .select(GOAL_MILESTONE_COLUMNS)
     .maybeSingle();
 
   if (error) {
-    return noStoreJson(
-      { error: error.message },
-      { status: statusForDbError(error.code) },
-    );
+    return safeApiError(error, 'Could not update milestone.', {
+      status: statusForDbError(error.code),
+      context: 'goals:PATCH:update_milestone',
+    });
   }
   if (!data) return noStoreJson({ error: 'Milestone not found' }, { status: 404 });
   return noStoreJson({ milestone: data });
@@ -345,7 +346,7 @@ export async function DELETE(request: Request) {
       .select('id')
       .maybeSingle();
 
-    if (error) return noStoreJson({ error: error.message }, { status: 500 });
+    if (error) return safeApiError(error, 'Could not delete milestone.', { context: 'goals:DELETE:milestone' });
     if (!data) return noStoreJson({ error: 'Milestone not found' }, { status: 404 });
     return noStoreJson({ deleted: true, id });
   }
@@ -358,7 +359,7 @@ export async function DELETE(request: Request) {
     .select('id')
     .maybeSingle();
 
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not delete goal.', { context: 'goals:DELETE' });
   if (!data) return noStoreJson({ error: 'Goal not found' }, { status: 404 });
   return noStoreJson({ deleted: true, id });
 }

@@ -1,5 +1,6 @@
+import { DAILY_ENTRY_COLUMNS } from '@/lib/api/columns';
 import crypto from 'node:crypto';
-import { noStoreJson } from '@/lib/api/http';
+import { noStoreJson, safeApiError } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -108,7 +109,7 @@ async function journalConflictResponse(
 ) {
   const { data: current } = await supabase
     .from('daily_entries')
-    .select('*')
+    .select(DAILY_ENTRY_COLUMNS)
     .eq('user_id', userId)
     .eq('day_date', dayDate)
     .is('deleted_at', null)
@@ -137,25 +138,25 @@ export async function GET(request: Request) {
     }
     const { data, error } = await supabase
       .from('daily_entries')
-      .select('*')
+      .select(DAILY_ENTRY_COLUMNS)
       .eq('user_id', user.id)
       .eq('day_date', dayDate)
       .is('deleted_at', null)
       .maybeSingle();
 
-    if (error) return noStoreJson({ error: error.message }, { status: 500 });
+    if (error) return safeApiError(error, 'Could not load journal entry.', { context: 'journal:GET:day' });
     return noStoreJson({ entry: data ? normalizeDailyEntry(data) : null });
   }
 
   const { data, error } = await supabase
     .from('daily_entries')
-    .select('*')
+    .select(DAILY_ENTRY_COLUMNS)
     .eq('user_id', user.id)
     .is('deleted_at', null)
     .order('day_date', { ascending: false })
     .limit(200);
 
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not load journal entries.', { context: 'journal:GET' });
   return noStoreJson({ entries: (data ?? []).map(normalizeDailyEntry) });
 }
 
@@ -183,10 +184,7 @@ export async function POST(request: Request) {
 
     if (error || !data) {
       metric('journal.bullet_added', 1, { outcome: 'error' });
-      return noStoreJson(
-        { error: error?.message || 'Could not save quick note.' },
-        { status: 500 },
-      );
+      return safeApiError(error, 'Could not save quick note.', { context: 'journal:POST:bullet' });
     }
 
     const entry = normalizeDailyEntry(data);
@@ -239,10 +237,7 @@ export async function POST(request: Request) {
     const { data, error } = await supabase.rpc('save_daily_ritual', rpcArgs);
     if (error || !data) {
       metric('journal.ritual.saved', 1, { outcome: 'error' });
-      return noStoreJson(
-        { error: error?.message || 'Could not save daily ritual.' },
-        { status: 500 },
-      );
+      return safeApiError(error, 'Could not save daily ritual.', { context: 'journal:POST:ritual' });
     }
 
     metric('journal.ritual.saved', 1, { outcome: 'success' });
@@ -269,7 +264,7 @@ export async function POST(request: Request) {
 
   if (error || !data) {
     metric('journal.saved', 1, { outcome: 'error' });
-    return noStoreJson({ error: error?.message || 'Could not save journal day.' }, { status: 500 });
+    return safeApiError(error, 'Could not save journal day.', { context: 'journal:POST:day' });
   }
 
   metric('journal.saved', 1, { outcome: 'success' });
@@ -301,10 +296,7 @@ export async function PATCH(request: Request) {
     }
 
     if (error || !data) {
-      return noStoreJson(
-        { error: error?.message || 'Could not save journal day.' },
-        { status: 500 },
-      );
+      return safeApiError(error, 'Could not save journal day.', { context: 'journal:PATCH:day' });
     }
     return noStoreJson({ entry: normalizeDailyEntry(data) });
   }
@@ -316,7 +308,7 @@ export async function PATCH(request: Request) {
     });
     if (error) {
       const status = error.code === 'P0002' ? 404 : 500;
-      return noStoreJson({ error: error.message }, { status });
+      return safeApiError(error, status === 404 ? 'Quick note not found.' : 'Could not delete quick note.', { status, context: 'journal:PATCH:delete_bullet' });
     }
     return noStoreJson({ entry: normalizeDailyEntry(data) });
   }
@@ -333,7 +325,7 @@ export async function PATCH(request: Request) {
     });
     if (error) {
       const status = error.code === 'P0002' ? 404 : 500;
-      return noStoreJson({ error: error.message }, { status });
+      return safeApiError(error, status === 404 ? 'Quick note not found.' : 'Could not update quick note.', { status, context: 'journal:PATCH:update_bullet' });
     }
     return noStoreJson({ entry: normalizeDailyEntry(data) });
   }
@@ -348,7 +340,7 @@ export async function PATCH(request: Request) {
     });
     if (error) {
       const status = error.code === 'P0002' ? 404 : 500;
-      return noStoreJson({ error: error.message }, { status });
+      return safeApiError(error, status === 404 ? 'Journal entry not found.' : 'Could not restore quick note.', { status, context: 'journal:PATCH:restore_bullet' });
     }
     return noStoreJson({ entry: normalizeDailyEntry(data) });
   }
@@ -386,7 +378,7 @@ export async function PATCH(request: Request) {
 
   if (error || !data || typeof data !== 'object') {
     const status = error?.code === 'P0002' ? 404 : 500;
-    return noStoreJson({ error: error?.message || 'Could not expand note' }, { status });
+    return safeApiError(error, status === 404 ? 'Quick note not found.' : 'Could not expand note.', { status, context: 'journal:PATCH:promote_bullet' });
   }
 
   const resObj = data as unknown as {
@@ -421,7 +413,7 @@ export async function DELETE(request: Request) {
     });
     if (error) {
       if (error.code === 'P0002') return noStoreJson({ deleted: false });
-      return noStoreJson({ error: error.message }, { status: 500 });
+      return safeApiError(error, 'Could not delete quick note.', { context: 'journal:DELETE:bullet' });
     }
     return noStoreJson({ deleted: true, entry: normalizeDailyEntry(data) });
   }
@@ -434,6 +426,6 @@ export async function DELETE(request: Request) {
     .eq('day_date', dayDate)
     .is('deleted_at', null);
 
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not delete journal entry.', { context: 'journal:DELETE' });
   return noStoreJson({ deleted: true, day_date: dayDate });
 }

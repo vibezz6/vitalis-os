@@ -1,4 +1,4 @@
-import { statusForDbError, noStoreJson } from '@/lib/api/http';
+import { statusForDbError, noStoreJson, safeApiError } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -31,7 +31,7 @@ export async function GET() {
     .order('day_date', { ascending: false })
     .limit(365);
 
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not load body metrics.', { context: 'body-metrics:GET' });
   return noStoreJson({ bodyMetrics: data ?? [] });
 }
 
@@ -55,10 +55,10 @@ export async function POST(request: Request) {
 
   if (error || !data) {
     metric('body_metrics.upserted', 1, { outcome: 'error' });
-    return noStoreJson(
-      { error: error?.message || 'Could not save body metric' },
-      { status: statusForDbError(error?.code) },
-    );
+    return safeApiError(error, 'Could not save body metric.', {
+      status: statusForDbError(error?.code),
+      context: 'body-metrics:POST',
+    });
   }
 
   metric('body_metrics.upserted', 1, { outcome: 'success' });
@@ -84,7 +84,7 @@ export async function DELETE(request: Request) {
 
   if (error) {
     metric('body_metrics.deleted', 1, { outcome: 'error' });
-    return noStoreJson({ error: error.message }, { status: 500 });
+    return safeApiError(error, 'Could not delete body metric.', { context: 'body-metrics:DELETE' });
   }
   if (!data) {
     metric('body_metrics.deleted', 1, { outcome: 'error' });

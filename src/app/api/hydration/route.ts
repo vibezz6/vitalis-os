@@ -1,4 +1,5 @@
-import { noStoreJson } from '@/lib/api/http';
+import { HYDRATION_LOG_COLUMNS } from '@/lib/api/columns';
+import { noStoreJson, safeApiError } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -36,7 +37,7 @@ export async function POST(request: Request) {
   if (parsed.data.id) {
     const { data: existing } = await supabase
       .from('hydration_logs')
-      .select('*')
+      .select(HYDRATION_LOG_COLUMNS)
       .eq('id', parsed.data.id)
       .eq('user_id', user.id)
       .maybeSingle();
@@ -56,13 +57,13 @@ export async function POST(request: Request) {
   const { data, error } = await supabase
     .from('hydration_logs')
     .insert(insertPayload)
-    .select('*')
+    .select(HYDRATION_LOG_COLUMNS)
     .single();
 
   if (error?.code === '23505' && parsed.data.id) {
     const { data: raced } = await supabase
       .from('hydration_logs')
-      .select('*')
+      .select(HYDRATION_LOG_COLUMNS)
       .eq('id', parsed.data.id)
       .eq('user_id', user.id)
       .maybeSingle();
@@ -74,7 +75,7 @@ export async function POST(request: Request) {
 
   if (error) {
     metric('hydration.logged', 1, { outcome: 'error' });
-    return noStoreJson({ error: error.message }, { status: 500 });
+    return safeApiError(error, 'Could not log hydration.', { context: 'hydration:POST' });
   }
 
   metric('hydration.logged', 1, { outcome: 'success' });
@@ -110,14 +111,14 @@ export async function DELETE(request: Request) {
       .limit(1)
       .maybeSingle();
 
-    if (latestError) return noStoreJson({ error: latestError.message }, { status: 500 });
+    if (latestError) return safeApiError(latestError, 'Could not look up hydration log.', { context: 'hydration:DELETE:latest' });
     if (!latest) return noStoreJson({ deleted: false });
     const { error: deleteError } = await supabase
       .from('hydration_logs')
       .delete()
       .eq('id', latest.id)
       .eq('user_id', user.id);
-    if (deleteError) return noStoreJson({ error: deleteError.message }, { status: 500 });
+    if (deleteError) return safeApiError(deleteError, 'Could not undo hydration log.', { context: 'hydration:DELETE:undo' });
     return noStoreJson({ deleted: true, id: latest.id });
   }
 
@@ -127,6 +128,6 @@ export async function DELETE(request: Request) {
     .eq('id', id)
     .eq('user_id', user.id);
 
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not delete hydration log.', { context: 'hydration:DELETE' });
   return noStoreJson({ deleted: true, id });
 }

@@ -1,4 +1,4 @@
-import { statusForDbError, noStoreJson } from '@/lib/api/http';
+import { statusForDbError, noStoreJson, safeApiError } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -58,10 +58,10 @@ export async function GET() {
   ]);
 
   if (experimentsRes.error) {
-    return noStoreJson({ error: experimentsRes.error.message }, { status: 500 });
+    return safeApiError(experimentsRes.error, 'Could not load experiments.', { context: 'experiments:GET' });
   }
   if (daysRes.error) {
-    return noStoreJson({ error: daysRes.error.message }, { status: 500 });
+    return safeApiError(daysRes.error, 'Could not load experiment logs.', { context: 'experiments:GET' });
   }
 
   return noStoreJson({
@@ -121,10 +121,10 @@ export async function POST(request: Request) {
       }
     }
     metric('experiments.created', 1, { outcome: 'error' });
-    return noStoreJson(
-      { error: error.message },
-      { status: statusForDbError(error.code) },
-    );
+    return safeApiError(error, 'Could not create experiment.', {
+      status: statusForDbError(error.code),
+      context: 'experiments:POST',
+    });
   }
 
   metric('experiments.created', 1, { outcome: 'success' });
@@ -164,10 +164,10 @@ export async function PATCH(request: Request) {
 
     if (error) {
       metric('experiments.updated', 1, { outcome: 'error' });
-      return noStoreJson(
-        { error: error.message },
-        { status: statusForDbError(error.code) },
-      );
+      return safeApiError(error, 'Could not update experiment.', {
+        status: statusForDbError(error.code),
+        context: 'experiments:PATCH',
+      });
     }
     if (!data) {
       metric('experiments.updated', 1, { outcome: 'error' });
@@ -187,10 +187,10 @@ export async function PATCH(request: Request) {
 
   if (error || !data) {
     metric('experiments.day_logged', 1, { outcome: 'error' });
-    return noStoreJson(
-      { error: error?.message || 'Could not log experiment day' },
-      { status: statusForDbError(error?.code) },
-    );
+    return safeApiError(error, 'Could not log experiment day.', {
+      status: statusForDbError(error?.code),
+      context: 'experiments:PATCH:log_day',
+    });
   }
 
   metric('experiments.day_logged', 1, { outcome: 'success' });
@@ -216,7 +216,7 @@ export async function DELETE(request: Request) {
 
   if (error) {
     metric('experiments.deleted', 1, { outcome: 'error' });
-    return noStoreJson({ error: error.message }, { status: 500 });
+    return safeApiError(error, 'Could not delete experiment.', { context: 'experiments:DELETE' });
   }
   if (!data) {
     metric('experiments.deleted', 1, { outcome: 'error' });

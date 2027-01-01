@@ -1,4 +1,5 @@
-import { statusForDbError } from '@/lib/api/http';
+import { WORKOUT_SET_COLUMNS } from '@/lib/api/columns';
+import { statusForDbError, safeApiError, safeErrorMessage } from '@/lib/api/http';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
@@ -39,7 +40,7 @@ async function recomputePrsForSlugs(
       fetchAllPages<Database['public']['Tables']['workout_sets']['Row']>(() =>
         supabase
           .from('workout_sets')
-          .select('*')
+          .select(WORKOUT_SET_COLUMNS)
           .eq('user_id', userId)
           .in('exercise_slug', slugs)
           .order('id', { ascending: true }),
@@ -54,8 +55,8 @@ async function recomputePrsForSlugs(
       ),
     ]);
 
-  if (setsErr) return setsErr.message;
-  if (sessionsErr) return sessionsErr.message;
+  if (setsErr) return safeErrorMessage(setsErr, 'Could not recompute personal records.', 'restore:pr:sets');
+  if (sessionsErr) return safeErrorMessage(sessionsErr, 'Could not recompute personal records.', 'restore:pr:sessions');
 
   const liveSessionIds = new Set((liveSessions ?? []).map((session) => session.id));
   const bySlug = new Map<string, Database['public']['Tables']['workout_sets']['Row'][]>();
@@ -123,14 +124,14 @@ async function recomputePrsForSlugs(
       .delete()
       .eq('user_id', userId)
       .in('exercise_slug', toDelete);
-    if (error) return error.message;
+    if (error) return safeErrorMessage(error, 'Could not clean up personal records.', 'restore:pr:delete');
   }
 
   if (toUpsert.length > 0) {
     const { error } = await supabase
       .from('personal_records')
       .upsert(toUpsert, { onConflict: 'user_id,exercise_slug' });
-    if (error) return error.message;
+    if (error) return safeErrorMessage(error, 'Could not update personal records.', 'restore:pr:upsert');
   }
 
   return null;
@@ -170,10 +171,7 @@ export async function GET() {
 
   const queryError = entries.error || vaultItems.error || sessions.error;
   if (queryError) {
-    return NextResponse.json(
-      { error: queryError.message },
-      { status: 500, headers: NO_STORE_HEADERS },
-    );
+    return safeApiError(queryError, 'Could not load deleted items.', { context: 'restore:GET' });
   }
 
   const items: RestoreItem[] = [
@@ -245,10 +243,10 @@ export async function POST(request: Request) {
     });
 
     if (error) {
-      return NextResponse.json(
-        { error: error.message },
-        { status: statusForDbError(error.code), headers: NO_STORE_HEADERS },
-      );
+      return safeApiError(error, 'Could not restore item.', {
+        status: statusForDbError(error.code),
+        context: 'restore:POST',
+      });
     }
 
     if (data !== true) {
@@ -265,10 +263,7 @@ export async function POST(request: Request) {
         .eq('user_id', user.id)
         .eq('session_id', parsed.data.id);
       if (restoredSetsErr) {
-        return NextResponse.json(
-          { error: restoredSetsErr.message },
-          { status: 500, headers: NO_STORE_HEADERS },
-        );
+        return safeApiError(restoredSetsErr, 'Could not load restored workout sets.', { context: 'restore:POST:sets' });
       }
       const slugs = Array.from(new Set((restoredSets ?? []).map((row) => row.exercise_slug)));
       const prError = await recomputePrsForSlugs(supabase, user.id, slugs);

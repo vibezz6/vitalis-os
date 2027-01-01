@@ -1,3 +1,4 @@
+import { safeApiError } from '@/lib/api/http';
 import { NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -24,7 +25,7 @@ export async function GET() {
 
   if (error) {
     metric('desktop.devices.listed', 1, { outcome: 'error' });
-    return json({ error: error.message }, 500);
+    return safeApiError(error, 'Could not load paired Macs.', { context: 'desktop/devices:GET' });
   }
 
   const devices = [...(data ?? [])]
@@ -67,7 +68,7 @@ export async function PATCH(request: Request) {
 
   if (error) {
     metric('desktop.devices.updated', 1, { outcome: 'error' });
-    return json({ error: error.message }, 500);
+    return safeApiError(error, 'Could not update paired Mac.', { context: 'desktop/devices:PATCH' });
   }
   if (!data) return json({ error: 'Device not found' }, 404);
 
@@ -95,7 +96,7 @@ export async function DELETE(request: Request) {
 
   if (error) {
     metric('desktop.devices.revoked', 1, { outcome: 'error' });
-    return json({ error: error.message }, 500);
+    return safeApiError(error, 'Could not revoke paired Mac.', { context: 'desktop/devices:DELETE' });
   }
   if (!data) return json({ error: 'Device not found' }, 404);
 

@@ -1,4 +1,5 @@
-import { statusForDbError, noStoreJson } from '@/lib/api/http';
+import { TASK_COLUMNS } from '@/lib/api/columns';
+import { statusForDbError, noStoreJson, safeApiError } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -89,7 +90,7 @@ async function loadPriorityScopeTasks(
   userId: string,
   scheduledDate: string | null,
 ) {
-  let query = supabase.from('tasks').select('*').eq('user_id', userId);
+  let query = supabase.from('tasks').select(TASK_COLUMNS).eq('user_id', userId);
 
   if (scheduledDate) {
     query = query
@@ -125,14 +126,14 @@ export async function GET() {
 
   const { data, error } = await supabase
     .from('tasks')
-    .select('*')
+    .select(TASK_COLUMNS)
     .eq('user_id', user.id)
     .or(`status.neq.done,completed_day_date.gte.${cutoff}`)
     .order('sort_order', { ascending: true })
     .order('created_at', { ascending: false })
     .limit(400);
 
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not load tasks.', { context: 'tasks:GET' });
   return noStoreJson({ tasks: data ?? [] });
 }
 
@@ -149,7 +150,7 @@ export async function POST(request: Request) {
   if (parsed.data.id) {
     const { data: existing } = await supabase
       .from('tasks')
-      .select('*')
+      .select(TASK_COLUMNS)
       .eq('id', parsed.data.id)
       .eq('user_id', user.id)
       .maybeSingle();
@@ -185,14 +186,14 @@ export async function POST(request: Request) {
       recur_rule: recurRule,
       recur_weekday: recurRule === 'weekly' ? recurWeekday : null,
     })
-    .select('*')
+    .select(TASK_COLUMNS)
     .single();
 
   if (error) {
     if (error.code === '23505' && parsed.data.id) {
       const { data: raced } = await supabase
         .from('tasks')
-        .select('*')
+        .select(TASK_COLUMNS)
         .eq('id', parsed.data.id)
         .eq('user_id', user.id)
         .maybeSingle();
@@ -201,10 +202,10 @@ export async function POST(request: Request) {
       }
     }
     metric('tasks.created', 1, { outcome: 'error' });
-    return noStoreJson(
-      { error: error.message },
-      { status: statusForDbError(error.code) },
-    );
+    return safeApiError(error, 'Could not create task.', {
+      status: statusForDbError(error.code),
+      context: 'tasks:POST',
+    });
   }
 
   if (!wantsPriority) {
@@ -221,10 +222,10 @@ export async function POST(request: Request) {
   if (priorityError || !prioritized) {
     await supabase.from('tasks').delete().eq('id', data.id).eq('user_id', user.id);
     metric('tasks.created', 1, { outcome: 'error' });
-    return noStoreJson(
-      { error: priorityError?.message || 'Could not set task priority' },
-      { status: statusForDbError(priorityError?.code) },
-    );
+    return safeApiError(priorityError, 'Could not set task priority.', {
+      status: statusForDbError(priorityError?.code),
+      context: 'tasks:POST:priority',
+    });
   }
 
   const { data: refreshedScopeTasks, error: scopeError } = await loadPriorityScopeTasks(
@@ -234,7 +235,7 @@ export async function POST(request: Request) {
   );
   if (scopeError) {
     metric('tasks.created', 1, { outcome: 'error' });
-    return noStoreJson({ error: scopeError.message }, { status: 500 });
+    return safeApiError(scopeError, 'Could not load task priority list.', { context: 'tasks:POST:scope' });
   }
 
   metric('tasks.created', 1, { outcome: 'success' });
@@ -286,14 +287,14 @@ export async function PATCH(request: Request) {
       })
       .eq('id', id)
       .eq('user_id', user.id)
-      .select('*')
+      .select(TASK_COLUMNS)
       .maybeSingle();
 
     if (error) {
-      return noStoreJson(
-        { error: error.message },
-        { status: statusForDbError(error.code) },
-      );
+      return safeApiError(error, 'Could not roll over tasks.', {
+        status: statusForDbError(error.code),
+        context: 'tasks:PATCH:rollover',
+      });
     }
     if (!data) return noStoreJson({ error: 'Task not found' }, { status: 404 });
     return noStoreJson({ task: data });
@@ -308,10 +309,10 @@ export async function PATCH(request: Request) {
 
     if (error || !data) {
       metric('tasks.completed', 1, { outcome: 'error' });
-      return noStoreJson(
-        { error: error?.message || 'Could not update task completion' },
-        { status: statusForDbError(error?.code) },
-      );
+      return safeApiError(error, 'Could not update task completion.', {
+        status: statusForDbError(error?.code),
+        context: 'tasks:PATCH:complete',
+      });
     }
 
     let spawnedTask = null;
@@ -341,10 +342,10 @@ export async function PATCH(request: Request) {
     });
 
     if (error || !data) {
-      return noStoreJson(
-        { error: error?.message || 'Could not set task priority' },
-        { status: statusForDbError(error?.code) },
-      );
+      return safeApiError(error, 'Could not set task priority.', {
+        status: statusForDbError(error?.code),
+        context: 'tasks:PATCH:priority',
+      });
     }
 
     const { data: refreshedScopeTasks, error: scopeError } = await loadPriorityScopeTasks(
@@ -353,7 +354,7 @@ export async function PATCH(request: Request) {
       data.scheduled_date,
     );
     if (scopeError) {
-      return noStoreJson({ error: scopeError.message }, { status: 500 });
+      return safeApiError(scopeError, 'Could not refresh task priority list.', { context: 'tasks:PATCH:scope' });
     }
     return noStoreJson({ task: data, tasks: withPrioritizedTask(refreshedScopeTasks, data) });
   }
@@ -364,10 +365,10 @@ export async function PATCH(request: Request) {
     });
 
     if (error) {
-      return noStoreJson(
-        { error: error.message },
-        { status: statusForDbError(error.code) },
-      );
+      return safeApiError(error, 'Could not reorder tasks.', {
+        status: statusForDbError(error.code),
+        context: 'tasks:PATCH:reorder',
+      });
     }
     return noStoreJson({ tasks: data ?? [] });
   }
@@ -377,10 +378,10 @@ export async function PATCH(request: Request) {
   });
 
   if (error) {
-    return noStoreJson(
-      { error: error.message },
-      { status: statusForDbError(error.code) },
-    );
+    return safeApiError(error, 'Could not update task.', {
+      status: statusForDbError(error.code),
+      context: 'tasks:PATCH:update',
+    });
   }
   return noStoreJson({ tasks: data ?? [] });
 }
@@ -402,7 +403,7 @@ export async function DELETE(request: Request) {
     .select('id')
     .maybeSingle();
 
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not delete task.', { context: 'tasks:DELETE' });
   if (!data) return noStoreJson({ error: 'Task not found' }, { status: 404 });
   return noStoreJson({ deleted: true, id });
 }

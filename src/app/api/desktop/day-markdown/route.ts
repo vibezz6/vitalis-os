@@ -1,3 +1,5 @@
+import { DAILY_ENTRY_COLUMNS, HABIT_LOG_COLUMNS, STUDY_SESSION_COLUMNS, TASK_COLUMNS, WHOOP_DAILY_METRIC_COLUMNS, WHOOP_WORKOUT_COLUMNS, WORKOUT_SESSION_COLUMNS, WORKOUT_SET_COLUMNS } from '@/lib/api/columns';
+import { safeApiError } from '@/lib/api/http';
 import { NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
 import { getDesktopOrSessionOwner } from '@/lib/supabase/desktop-auth';
@@ -49,13 +51,13 @@ export async function GET(request: Request) {
   ] = await Promise.all([
     auth.supabase
       .from('whoop_daily_metrics')
-      .select('*')
+      .select(WHOOP_DAILY_METRIC_COLUMNS)
       .eq('user_id', auth.user.id)
       .eq('day_date', dayDate)
       .maybeSingle(),
     auth.supabase
       .from('daily_entries')
-      .select('*')
+      .select(DAILY_ENTRY_COLUMNS)
       .eq('user_id', auth.user.id)
       .eq('day_date', dayDate)
       .is('deleted_at', null)
@@ -67,31 +69,31 @@ export async function GET(request: Request) {
       .eq('day_date', dayDate),
     auth.supabase
       .from('whoop_workouts')
-      .select('*')
+      .select(WHOOP_WORKOUT_COLUMNS)
       .eq('user_id', auth.user.id)
       .gte('start_time', new Date(Date.parse(`${dayDate}T00:00:00.000Z`) - 86_400_000).toISOString())
       .lte('start_time', new Date(Date.parse(`${dayDate}T23:59:59.999Z`) + 86_400_000).toISOString())
       .limit(80),
     auth.supabase
       .from('workout_sessions')
-      .select('*')
+      .select(WORKOUT_SESSION_COLUMNS)
       .eq('user_id', auth.user.id)
       .eq('day_date', dayDate)
       .is('deleted_at', null),
     auth.supabase
       .from('study_sessions')
-      .select('*')
+      .select(STUDY_SESSION_COLUMNS)
       .eq('user_id', auth.user.id)
       .eq('day_date', dayDate),
     auth.supabase
       .from('tasks')
-      .select('*')
+      .select(TASK_COLUMNS)
       .eq('user_id', auth.user.id)
       .eq('status', 'done')
       .eq('completed_day_date', dayDate),
     auth.supabase
       .from('habit_logs')
-      .select('*')
+      .select(HABIT_LOG_COLUMNS)
       .eq('user_id', auth.user.id)
       .eq('day_date', dayDate),
   ]);
@@ -107,7 +109,7 @@ export async function GET(request: Request) {
     habitLogsRes.error;
   if (queryError) {
     metric('desktop.day_markdown', 1, { outcome: 'error' });
-    return json({ error: queryError.message }, 500);
+    return safeApiError(queryError, 'Could not load day summary.', { context: 'desktop/day-markdown:query' });
   }
 
   const sessions = (sessionsRes.data ?? []) as WorkoutSession[];
@@ -116,13 +118,13 @@ export async function GET(request: Request) {
   if (sessionIds.length > 0) {
     const { data: setsData, error: setsError } = await auth.supabase
       .from('workout_sets')
-      .select('*')
+      .select(WORKOUT_SET_COLUMNS)
       .eq('user_id', auth.user.id)
       .in('session_id', sessionIds)
       .order('set_number', { ascending: true });
     if (setsError) {
       metric('desktop.day_markdown', 1, { outcome: 'error' });
-      return json({ error: setsError.message }, 500);
+      return safeApiError(setsError, 'Could not load workout sets.', { context: 'desktop/day-markdown:sets' });
     }
     sets = (setsData ?? []) as WorkoutSet[];
   }

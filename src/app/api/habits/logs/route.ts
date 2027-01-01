@@ -1,4 +1,5 @@
-import { statusForDbError, noStoreJson } from '@/lib/api/http';
+import { HABIT_LOG_COLUMNS } from '@/lib/api/columns';
+import { statusForDbError, noStoreJson, safeApiError } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -51,7 +52,7 @@ export async function GET(request: Request) {
 
   let query = supabase
     .from('habit_logs')
-    .select('*')
+    .select(HABIT_LOG_COLUMNS)
     .eq('user_id', user.id)
     .order('day_date', { ascending: false })
     .limit(limit);
@@ -60,7 +61,7 @@ export async function GET(request: Request) {
   if (to) query = query.lte('day_date', to);
 
   const { data, error } = await query;
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not load habit logs.', { context: 'habits/logs:GET' });
   return noStoreJson({ logs: data ?? [] });
 }
 
@@ -88,10 +89,10 @@ export async function POST(request: Request) {
 
       if (clearErr) {
         metric('habits.exempt.saved', 1, { outcome: 'error' });
-        return noStoreJson(
-          { error: clearErr.message || 'Could not clear habit exemption' },
-          { status: statusForDbError(clearErr.code) },
-        );
+        return safeApiError(clearErr, 'Could not clear habit exemption.', {
+          status: statusForDbError(clearErr.code),
+          context: 'habits/logs:clear_exempt',
+        });
       }
 
       metric('habits.exempt.saved', 1, { outcome: 'success' });
@@ -106,10 +107,10 @@ export async function POST(request: Request) {
 
     if (error || !data) {
       metric('habits.exempt.saved', 1, { outcome: 'error' });
-      return noStoreJson(
-        { error: error?.message || 'Could not save habit exemption' },
-        { status: statusForDbError(error?.code) },
-      );
+      return safeApiError(error, 'Could not save habit exemption.', {
+        status: statusForDbError(error?.code),
+        context: 'habits/logs:set_exempt',
+      });
     }
 
     metric('habits.exempt.saved', 1, { outcome: 'success' });
@@ -130,10 +131,10 @@ export async function POST(request: Request) {
 
   if (error || !data) {
     metric('habits.toggled', 1, { outcome: 'error' });
-    return noStoreJson(
-      { error: error?.message || 'Could not toggle habit log' },
-      { status: statusForDbError(error?.code) },
-    );
+    return safeApiError(error, 'Could not toggle habit log.', {
+      status: statusForDbError(error?.code),
+      context: 'habits/logs:POST',
+    });
   }
 
   metric('habits.toggled', 1, { outcome: 'success' });

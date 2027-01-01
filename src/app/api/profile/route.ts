@@ -1,4 +1,5 @@
-import { noStoreJson } from '@/lib/api/http';
+import { PROFILE_COLUMNS } from '@/lib/api/columns';
+import { noStoreJson, safeApiError } from '@/lib/api/http';
 import { metric } from '@vercel/functions';
 import { z } from 'zod';
 import { getDesktopOrSessionOwner } from '@/lib/supabase/desktop-auth';
@@ -99,12 +100,12 @@ export async function PATCH(request: Request) {
     const { data, error } = await supabase
       .from('profiles')
       .upsert({ id: user.id, ...patch } as never, { onConflict: 'id' })
-      .select('*')
+      .select(PROFILE_COLUMNS)
       .single();
 
     if (error) {
       metric('profile.update', 1, { outcome: 'error', mode });
-      return noStoreJson({ error: error.message }, { status: 500 });
+      return safeApiError(error, 'Could not update profile.', { context: 'profile:PATCH' });
     }
     metric('profile.update', 1, { outcome: 'success', mode });
     return noStoreJson({ profile: data });

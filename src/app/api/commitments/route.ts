@@ -1,4 +1,4 @@
-import { statusForDbError, noStoreJson } from '@/lib/api/http';
+import { statusForDbError, noStoreJson, safeApiError } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -43,7 +43,7 @@ export async function GET() {
     .order('next_due_date', { ascending: true })
     .limit(100);
 
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not load commitments.', { context: 'commitments:GET' });
   return noStoreJson({ commitments: data ?? [] });
 }
 
@@ -98,10 +98,10 @@ export async function POST(request: Request) {
       }
     }
     metric('commitments.created', 1, { outcome: 'error' });
-    return noStoreJson(
-      { error: error.message },
-      { status: statusForDbError(error.code) },
-    );
+    return safeApiError(error, 'Could not create commitment.', {
+      status: statusForDbError(error.code),
+      context: 'commitments:POST',
+    });
   }
 
   metric('commitments.created', 1, { outcome: 'success' });
@@ -136,10 +136,10 @@ export async function PATCH(request: Request) {
 
   if (error) {
     metric('commitments.updated', 1, { outcome: 'error' });
-    return noStoreJson(
-      { error: error.message },
-      { status: statusForDbError(error.code) },
-    );
+    return safeApiError(error, 'Could not update commitment.', {
+      status: statusForDbError(error.code),
+      context: 'commitments:PATCH',
+    });
   }
   if (!data) {
     metric('commitments.updated', 1, { outcome: 'error' });
@@ -169,7 +169,7 @@ export async function DELETE(request: Request) {
 
   if (error) {
     metric('commitments.deleted', 1, { outcome: 'error' });
-    return noStoreJson({ error: error.message }, { status: 500 });
+    return safeApiError(error, 'Could not delete commitment.', { context: 'commitments:DELETE' });
   }
   if (!data) {
     metric('commitments.deleted', 1, { outcome: 'error' });

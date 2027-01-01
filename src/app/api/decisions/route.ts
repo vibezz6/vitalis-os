@@ -1,4 +1,4 @@
-import { statusForDbError, noStoreJson } from '@/lib/api/http';
+import { statusForDbError, noStoreJson, safeApiError } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -45,7 +45,7 @@ export async function GET() {
     .order('decided_date', { ascending: false })
     .limit(200);
 
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not load decisions.', { context: 'decisions:GET' });
   return noStoreJson({ decisions: data ?? [] });
 }
 
@@ -101,10 +101,10 @@ export async function POST(request: Request) {
       }
     }
     metric('decisions.created', 1, { outcome: 'error' });
-    return noStoreJson(
-      { error: error.message },
-      { status: statusForDbError(error.code) },
-    );
+    return safeApiError(error, 'Could not create decision.', {
+      status: statusForDbError(error.code),
+      context: 'decisions:POST',
+    });
   }
 
   metric('decisions.created', 1, { outcome: 'success' });
@@ -145,10 +145,10 @@ export async function PATCH(request: Request) {
 
   if (error) {
     metric('decisions.updated', 1, { outcome: 'error' });
-    return noStoreJson(
-      { error: error.message },
-      { status: statusForDbError(error.code) },
-    );
+    return safeApiError(error, 'Could not update decision.', {
+      status: statusForDbError(error.code),
+      context: 'decisions:PATCH',
+    });
   }
   if (!data) {
     metric('decisions.updated', 1, { outcome: 'error' });
@@ -178,7 +178,7 @@ export async function DELETE(request: Request) {
 
   if (error) {
     metric('decisions.deleted', 1, { outcome: 'error' });
-    return noStoreJson({ error: error.message }, { status: 500 });
+    return safeApiError(error, 'Could not delete decision.', { context: 'decisions:DELETE' });
   }
   if (!data) {
     metric('decisions.deleted', 1, { outcome: 'error' });

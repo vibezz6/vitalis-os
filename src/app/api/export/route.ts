@@ -1,3 +1,5 @@
+import { DAILY_ENTRY_COLUMNS, DESKTOP_ACTIVITY_BLOCK_COLUMNS, GOAL_COLUMNS, GOAL_MILESTONE_COLUMNS, HABIT_COLUMNS, HABIT_LOG_COLUMNS, HYDRATION_LOG_COLUMNS, PROFILE_COLUMNS, STUDY_SESSION_COLUMNS, TASK_COLUMNS, VAULT_ITEM_COLUMNS, WHOOP_DAILY_METRIC_COLUMNS, WHOOP_WORKOUT_COLUMNS, WORKOUT_SESSION_COLUMNS, WORKOUT_SET_COLUMNS } from '@/lib/api/columns';
+import { safeApiError } from '@/lib/api/http';
 import { NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -67,7 +69,7 @@ async function fetchDesktopBlocksForExport(
     const to = from + Math.min(pageSize, remaining) - 1;
     const { data, error } = await supabase
       .from('desktop_activity_blocks')
-      .select('*')
+      .select(DESKTOP_ACTIVITY_BLOCK_COLUMNS)
       .eq('user_id', userId)
       .order('started_at', { ascending: false })
       .order('id', { ascending: true })
@@ -141,11 +143,11 @@ export async function GET(request: Request) {
       benchmarks,
       desktopActivityBlocks,
     ] = await Promise.all([
-      supabase.from('profiles').select('*').eq('id', user.id).maybeSingle(),
+      supabase.from('profiles').select(PROFILE_COLUMNS).eq('id', user.id).maybeSingle(),
       fetchAllPages<WhoopDailyMetric>(() =>
         supabase
           .from('whoop_daily_metrics')
-          .select('*')
+          .select(WHOOP_DAILY_METRIC_COLUMNS)
           .eq('user_id', user.id)
           .order('day_date', { ascending: false })
           .order('id', { ascending: true }),
@@ -153,7 +155,7 @@ export async function GET(request: Request) {
       fetchAllPages<WhoopWorkout>(() =>
         supabase
           .from('whoop_workouts')
-          .select('*')
+          .select(WHOOP_WORKOUT_COLUMNS)
           .eq('user_id', user.id)
           .order('start_time', { ascending: false })
           .order('id', { ascending: true }),
@@ -161,7 +163,7 @@ export async function GET(request: Request) {
       fetchAllPages<WorkoutSession>(() =>
         supabase
           .from('workout_sessions')
-          .select('*')
+          .select(WORKOUT_SESSION_COLUMNS)
           .eq('user_id', user.id)
           .order('started_at', { ascending: false })
           .order('id', { ascending: true }),
@@ -169,7 +171,7 @@ export async function GET(request: Request) {
       fetchAllPages<WorkoutSet>(() =>
         supabase
           .from('workout_sets')
-          .select('*')
+          .select(WORKOUT_SET_COLUMNS)
           .eq('user_id', user.id)
           .order('completed_at', { ascending: false })
           .order('id', { ascending: true }),
@@ -193,7 +195,7 @@ export async function GET(request: Request) {
       fetchAllPages<HydrationLog>(() =>
         supabase
           .from('hydration_logs')
-          .select('*')
+          .select(HYDRATION_LOG_COLUMNS)
           .eq('user_id', user.id)
           .order('logged_at', { ascending: false })
           .order('id', { ascending: true }),
@@ -201,7 +203,7 @@ export async function GET(request: Request) {
       fetchAllPages<DailyEntryRow>(() =>
         supabase
           .from('daily_entries')
-          .select('*')
+          .select(DAILY_ENTRY_COLUMNS)
           .eq('user_id', user.id)
           .order('day_date', { ascending: false })
           .order('id', { ascending: true }),
@@ -209,7 +211,7 @@ export async function GET(request: Request) {
       fetchAllPages<StudySession>(() =>
         supabase
           .from('study_sessions')
-          .select('*')
+          .select(STUDY_SESSION_COLUMNS)
           .eq('user_id', user.id)
           .order('started_at', { ascending: false })
           .order('id', { ascending: true }),
@@ -224,7 +226,7 @@ export async function GET(request: Request) {
       fetchAllPages<Task>(() =>
         supabase
           .from('tasks')
-          .select('*')
+          .select(TASK_COLUMNS)
           .eq('user_id', user.id)
           .order('sort_order', { ascending: true })
           .order('created_at', { ascending: false })
@@ -233,7 +235,7 @@ export async function GET(request: Request) {
       fetchAllPages<Habit>(() =>
         supabase
           .from('habits')
-          .select('*')
+          .select(HABIT_COLUMNS)
           .eq('user_id', user.id)
           .order('sort_order', { ascending: true })
           .order('created_at', { ascending: true })
@@ -242,7 +244,7 @@ export async function GET(request: Request) {
       fetchAllPages<HabitLog>(() =>
         supabase
           .from('habit_logs')
-          .select('*')
+          .select(HABIT_LOG_COLUMNS)
           .eq('user_id', user.id)
           .order('day_date', { ascending: false })
           .order('id', { ascending: true }),
@@ -250,7 +252,7 @@ export async function GET(request: Request) {
       fetchAllPages<Goal>(() =>
         supabase
           .from('goals')
-          .select('*')
+          .select(GOAL_COLUMNS)
           .eq('user_id', user.id)
           .order('sort_order', { ascending: true })
           .order('created_at', { ascending: false })
@@ -259,7 +261,7 @@ export async function GET(request: Request) {
       fetchAllPages<GoalMilestone>(() =>
         supabase
           .from('goal_milestones')
-          .select('*')
+          .select(GOAL_MILESTONE_COLUMNS)
           .eq('user_id', user.id)
           .order('sort_order', { ascending: true })
           .order('created_at', { ascending: true })
@@ -269,7 +271,7 @@ export async function GET(request: Request) {
       fetchAllPages<VaultItem>(() =>
         supabase
           .from('vault_items')
-          .select('*')
+          .select(VAULT_ITEM_COLUMNS)
           .eq('user_id', user.id)
           .order('created_at', { ascending: false })
           .order('id', { ascending: true }),
@@ -361,10 +363,7 @@ export async function GET(request: Request) {
       benchmarks.error ||
       desktopActivityBlocks.error;
     if (queryError) {
-      return NextResponse.json(
-        { error: queryError.message },
-        { status: 500, headers: NO_STORE_HEADERS },
-      );
+      return safeApiError(queryError, 'Could not export MalexOS data.', { context: 'export:GET' });
     }
 
     const dateStamp = new Date().toISOString().slice(0, 10);

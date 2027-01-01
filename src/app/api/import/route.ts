@@ -1,3 +1,4 @@
+import { safeErrorMessage } from '@/lib/api/http';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
@@ -17,6 +18,8 @@ export const maxDuration = 300;
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' } as const;
 const UPSERT_CHUNK = 250;
+const MAX_IMPORT_BYTES = 25 * 1024 * 1024;
+const MAX_IMPORT_ROWS = 150_000;
 const DESKTOP_UPSERT_CHUNK = 200;
 const DESKTOP_CATEGORIES = new Set([
   'deep_work',
@@ -637,7 +640,7 @@ async function loadIdSet(
     supabase.from(table).select('id').eq('user_id', userId).order('id', { ascending: true }),
   );
   if (error) {
-    stats.warnings.push(`Could not load existing ${table} ids: ${error.message}`);
+    stats.warnings.push(safeErrorMessage(error, `Could not load existing ${table} records.`, `import:${table}:ids`));
     return new Set();
   }
   return new Set((data ?? []).map((row) => row.id));
@@ -670,7 +673,7 @@ async function upsertRows(
       continue;
     }
 
-    stats.warnings.push(`${table} batch upsert failed: ${batchError.message}`);
+    stats.warnings.push(safeErrorMessage(batchError, `${table} batch restore fell back to row-by-row.`, `import:${table}:batch`));
     for (const row of chunk) {
       const singleError = await upsertChunk(supabase, table, [row], onConflict);
       if (!singleError) {
@@ -690,7 +693,7 @@ async function upsertRows(
       }
 
       bump(stats.skipped, table);
-      stats.warnings.push(`${table} skipped a row: ${singleError.message}`);
+      stats.warnings.push(safeErrorMessage(singleError, `${table} skipped a row due to a database constraint.`, `import:${table}:row`));
     }
   }
 }
@@ -726,7 +729,7 @@ async function restoreProfile(
   const { error } = await supabase.from('profiles').upsert(patch as never, { onConflict: 'id' });
   if (error) {
     bump(stats.skipped, 'profiles');
-    stats.warnings.push(`profiles skipped: ${error.message}`);
+    stats.warnings.push(safeErrorMessage(error, 'profiles skipped due to a database constraint.', 'import:profiles'));
     return;
   }
   bump(stats.restored, 'profiles');
@@ -1175,7 +1178,7 @@ async function restoreDesktopActivityBlocks(
       continue;
     }
 
-    stats.warnings.push(`desktop_activity_blocks batch upsert failed: ${batchError.message}`);
+    stats.warnings.push(safeErrorMessage(batchError, 'desktop_activity_blocks batch restore fell back to row-by-row.', 'import:desktop_blocks:batch'));
     for (const row of chunk) {
       const singleError = await upsertChunk(
         supabase,
@@ -1205,7 +1208,7 @@ async function restoreDesktopActivityBlocks(
       }
 
       bump(stats.skipped, 'desktop_activity_blocks');
-      stats.warnings.push(`desktop_activity_blocks skipped a row: ${singleError.message}`);
+      stats.warnings.push(safeErrorMessage(singleError, 'desktop_activity_blocks skipped a row due to a database constraint.', 'import:desktop_blocks:row'));
     }
   }
 }
@@ -1222,7 +1225,30 @@ export async function POST(request: Request) {
   let outcome: 'success' | 'error' | 'invalid' = 'error';
 
   try {
-    const body: unknown = await request.json().catch(() => null);
+    const declaredBytes = Number(request.headers.get('content-length') ?? '0');
+    if (Number.isFinite(declaredBytes) && declaredBytes > MAX_IMPORT_BYTES) {
+      outcome = 'invalid';
+      metric('os.import', 1, { dry_run: 'unknown', outcome });
+      return jsonResponse({ error: 'Backup file exceeds the 25 MB limit.' }, 413);
+    }
+
+    const rawText = await request.text().catch(() => null);
+    if (rawText == null) {
+      outcome = 'invalid';
+      metric('os.import', 1, { dry_run: 'unknown', outcome });
+      return jsonResponse({ error: 'Invalid JSON body' }, 422);
+    }
+    if (Buffer.byteLength(rawText, 'utf8') > MAX_IMPORT_BYTES) {
+      outcome = 'invalid';
+      metric('os.import', 1, { dry_run: 'unknown', outcome });
+      return jsonResponse({ error: 'Backup file exceeds the 25 MB limit.' }, 413);
+    }
+    let body: unknown = null;
+    try {
+      body = JSON.parse(rawText);
+    } catch {
+      body = null;
+    }
     if (body == null) {
       outcome = 'invalid';
       metric('os.import', 1, { dry_run: 'unknown', outcome });
@@ -1256,6 +1282,14 @@ export async function POST(request: Request) {
     const backup = parsedBackup.data;
     const counts = summarizeBackupCounts(backup);
     const totalRows = totalBackupRows(counts);
+    if (totalRows > MAX_IMPORT_ROWS) {
+      outcome = 'invalid';
+      metric('os.import', 1, { dry_run: dryRun ? 'true' : 'false', outcome });
+      return jsonResponse(
+        { error: `Backup exceeds maximum of ${MAX_IMPORT_ROWS.toLocaleString()} rows.` },
+        413,
+      );
+    }
 
     if (dryRun) {
       outcome = 'success';

@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { noStoreJson, safeApiError } from '@/lib/api/http';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
 import { disconnectWhoopForUser } from '@/lib/whoop/client';
@@ -6,16 +6,19 @@ import { disconnectWhoopForUser } from '@/lib/whoop/client';
 export async function POST() {
   const { supabase, user } = await getAuthenticatedOwner();
   if (!user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    return noStoreJson({ error: 'Unauthorized' }, 401);
   }
 
   try {
     await disconnectWhoopForUser(supabase, user.id);
     metric('whoop.disconnected', 1, { outcome: 'success' });
-    return NextResponse.json({ ok: true, disconnected: true });
+    return noStoreJson({ ok: true, disconnected: true });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Could not disconnect WHOOP';
     metric('whoop.disconnected', 1, { outcome: 'error' });
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    return safeApiError(err, 'Could not disconnect WHOOP.', {
+      status: 500,
+      context: 'whoop/disconnect',
+      extra: { ok: false },
+    });
   }
 }

@@ -1,4 +1,5 @@
-import { statusForDbError, noStoreJson } from '@/lib/api/http';
+import { VAULT_ITEM_COLUMNS } from '@/lib/api/columns';
+import { statusForDbError, noStoreJson, safeApiError } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -73,26 +74,26 @@ export async function GET(request: Request) {
     }
     const { data, error } = await supabase
       .from('vault_items')
-      .select('*')
+      .select(VAULT_ITEM_COLUMNS)
       .eq('id', id)
       .eq('user_id', user.id)
       .is('deleted_at', null)
       .maybeSingle();
-    if (error) return noStoreJson({ error: error.message }, { status: 500 });
+    if (error) return safeApiError(error, 'Could not load saved link.', { context: 'vault:GET:one' });
     if (!data) return noStoreJson({ error: 'Vault item not found' }, { status: 404 });
     return noStoreJson({ item: data });
   }
 
   const { data, error } = await supabase
     .from('vault_items')
-    .select('*')
+    .select(VAULT_ITEM_COLUMNS)
     .eq('user_id', user.id)
     .is('deleted_at', null)
     .order('sort_order', { ascending: true })
     .order('created_at', { ascending: false })
     .limit(200);
 
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not load saved links.', { context: 'vault:GET' });
   return noStoreJson({ items: data ?? [] });
 }
 
@@ -109,7 +110,7 @@ export async function POST(request: Request) {
   if (parsed.data.id) {
     const { data: existing } = await supabase
       .from('vault_items')
-      .select('*')
+      .select(VAULT_ITEM_COLUMNS)
       .eq('id', parsed.data.id)
       .eq('user_id', user.id)
       .is('deleted_at', null)
@@ -131,14 +132,14 @@ export async function POST(request: Request) {
       goal_id: parsed.data.goal_id ?? null,
       sort_order: parsed.data.sort_order ?? 0,
     })
-    .select('*')
+    .select(VAULT_ITEM_COLUMNS)
     .single();
 
   if (error) {
     if (error.code === '23505' && parsed.data.id) {
       const { data: raced } = await supabase
         .from('vault_items')
-        .select('*')
+        .select(VAULT_ITEM_COLUMNS)
         .eq('id', parsed.data.id)
         .eq('user_id', user.id)
         .is('deleted_at', null)
@@ -148,10 +149,10 @@ export async function POST(request: Request) {
       }
     }
     metric('vault.created', 1, { outcome: 'error' });
-    return noStoreJson(
-      { error: error.message },
-      { status: statusForDbError(error.code) },
-    );
+    return safeApiError(error, 'Could not save link.', {
+      status: statusForDbError(error.code),
+      context: 'vault:POST',
+    });
   }
 
   metric('vault.created', 1, { outcome: 'success' });
@@ -187,15 +188,15 @@ export async function PATCH(request: Request) {
       .eq('id', id)
       .eq('user_id', user.id)
       .is('deleted_at', null)
-      .select('*')
+      .select(VAULT_ITEM_COLUMNS)
       .maybeSingle();
 
     if (error) {
       metric('vault.updated', 1, { outcome: 'error' });
-      return noStoreJson(
-        { error: error.message },
-        { status: statusForDbError(error.code) },
-      );
+      return safeApiError(error, 'Could not update saved link.', {
+        status: statusForDbError(error.code),
+        context: 'vault:PATCH:update',
+      });
     }
     if (!data) {
       metric('vault.updated', 1, { outcome: 'error' });
@@ -219,10 +220,10 @@ export async function PATCH(request: Request) {
 
     if (error || !data) {
       metric('vault.reviewed', 1, { outcome: 'error' });
-      return noStoreJson(
-        { error: error?.message || 'Could not advance vault review' },
-        { status: statusForDbError(error?.code) },
-      );
+      return safeApiError(error, 'Could not update saved link review.', {
+        status: statusForDbError(error?.code),
+        context: 'vault:PATCH:review',
+      });
     }
 
     metric('vault.reviewed', 1, { outcome: 'success' });
@@ -237,10 +238,10 @@ export async function PATCH(request: Request) {
 
   if (error || !data) {
     metric('vault.status', 1, { outcome: 'error' });
-    return noStoreJson(
-      { error: error?.message || 'Could not update vault item status' },
-      { status: statusForDbError(error?.code) },
-    );
+    return safeApiError(error, 'Could not update saved link status.', {
+      status: statusForDbError(error?.code),
+      context: 'vault:PATCH:status',
+    });
   }
 
   metric('vault.status', 1, { outcome: 'success' });
@@ -277,7 +278,7 @@ export async function DELETE(request: Request) {
 
   if (error) {
     metric('vault.deleted', 1, { outcome: 'error' });
-    return noStoreJson({ error: error.message }, { status: 500 });
+    return safeApiError(error, 'Could not delete saved link.', { context: 'vault:DELETE' });
   }
   if (!data) {
     metric('vault.deleted', 1, { outcome: 'error' });

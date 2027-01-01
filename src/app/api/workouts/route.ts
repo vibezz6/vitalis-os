@@ -1,4 +1,5 @@
-import { noStoreJson } from '@/lib/api/http';
+import { WORKOUT_SESSION_COLUMNS, WORKOUT_SET_COLUMNS } from '@/lib/api/columns';
+import { noStoreJson, safeApiError } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -63,7 +64,7 @@ async function recomputePrsForSlugs(
       fetchAllPages<Database['public']['Tables']['workout_sets']['Row']>(() =>
         supabase
           .from('workout_sets')
-          .select('*')
+          .select(WORKOUT_SET_COLUMNS)
           .eq('user_id', userId)
           .in('exercise_slug', slugs)
           .order('id', { ascending: true }),
@@ -161,13 +162,13 @@ export async function GET() {
 
   const { data: sessions, error } = await supabase
     .from('workout_sessions')
-    .select('*')
+    .select(WORKOUT_SESSION_COLUMNS)
     .eq('user_id', user.id)
     .is('deleted_at', null)
     .order('started_at', { ascending: false })
     .limit(150);
 
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not load workouts.', { context: 'workouts:GET' });
 
   const sessionIds = (sessions ?? []).map((session) => session.id);
   let sets: WorkoutSet[] = [];
@@ -175,13 +176,13 @@ export async function GET() {
     const { data: setRows, error: setsError } = await fetchAllPages<WorkoutSet>(() =>
       supabase
         .from('workout_sets')
-        .select('*')
+        .select(WORKOUT_SET_COLUMNS)
         .eq('user_id', user.id)
         .in('session_id', sessionIds)
         .order('set_number', { ascending: true })
         .order('id', { ascending: true }),
     );
-    if (setsError) return noStoreJson({ error: setsError.message }, { status: 500 });
+    if (setsError) return safeApiError(setsError, 'Could not load workout sets.', { context: 'workouts:GET:sets' });
     sets = setRows ?? [];
   }
 
@@ -219,14 +220,14 @@ export async function POST(request: Request) {
   if (meta.id) {
     const { data: existingSession } = await supabase
       .from('workout_sessions')
-      .select('*')
+      .select(WORKOUT_SESSION_COLUMNS)
       .eq('id', meta.id)
       .eq('user_id', user.id)
       .maybeSingle();
     if (existingSession) {
       const { data: existingSets } = await supabase
         .from('workout_sets')
-        .select('*')
+        .select(WORKOUT_SET_COLUMNS)
         .eq('session_id', existingSession.id)
         .eq('user_id', user.id)
         .order('set_number', { ascending: true });
@@ -382,15 +383,12 @@ export async function POST(request: Request) {
       muscles_worked: musclesWorked,
       notes: meta.notes ?? null,
     })
-    .select('*')
+    .select(WORKOUT_SESSION_COLUMNS)
     .single();
 
   if (sessionErr || !session) {
     metric('workouts.saved', 1, { outcome: 'error' });
-    return noStoreJson(
-      { error: sessionErr?.message || 'Failed to save session' },
-      { status: 500 },
-    );
+    return safeApiError(sessionErr, 'Failed to save workout session.', { context: 'workouts:POST:session' });
   }
 
   const { data: insertedSets, error: setsErr } = await supabase
@@ -403,13 +401,13 @@ export async function POST(request: Request) {
         is_warmup: Boolean(s.is_warmup),
       })),
     )
-    .select('*');
+    .select(WORKOUT_SET_COLUMNS);
 
   if (setsErr) {
     // Clean up orphaned empty session row
     await supabase.from('workout_sessions').delete().eq('id', session.id).eq('user_id', user.id);
     metric('workouts.saved', 1, { outcome: 'error' });
-    return noStoreJson({ error: setsErr.message }, { status: 500 });
+    return safeApiError(setsErr, 'Failed to save workout sets.', { context: 'workouts:POST:sets' });
   }
 
   const newPrs: Array<{ exerciseSlug: string; exerciseName: string; reason: string }> = [];
@@ -464,7 +462,7 @@ export async function PATCH(request: Request) {
 
   const { data: existingSession, error: sessionLookupErr } = await supabase
     .from('workout_sessions')
-    .select('*')
+    .select(WORKOUT_SESSION_COLUMNS)
     .eq('id', id)
     .eq('user_id', user.id)
     .is('deleted_at', null)
@@ -472,7 +470,7 @@ export async function PATCH(request: Request) {
 
   if (sessionLookupErr) {
     metric('workouts.updated', 1, { outcome: 'error' });
-    return noStoreJson({ error: sessionLookupErr.message }, { status: 500 });
+    return safeApiError(sessionLookupErr, 'Could not load workout session.', { context: 'workouts:PATCH:lookup' });
   }
   if (!existingSession) {
     metric('workouts.updated', 1, { outcome: 'error' });
@@ -481,13 +479,13 @@ export async function PATCH(request: Request) {
 
   const { data: oldSets, error: oldSetsErr } = await supabase
     .from('workout_sets')
-    .select('*')
+    .select(WORKOUT_SET_COLUMNS)
     .eq('session_id', id)
     .eq('user_id', user.id);
 
   if (oldSetsErr) {
     metric('workouts.updated', 1, { outcome: 'error' });
-    return noStoreJson({ error: oldSetsErr.message }, { status: 500 });
+    return safeApiError(oldSetsErr, 'Could not load workout sets.', { context: 'workouts:PATCH:old_sets' });
   }
 
   const preservedSets = oldSets ?? [];
@@ -537,15 +535,12 @@ export async function PATCH(request: Request) {
     .eq('id', id)
     .eq('user_id', user.id)
     .is('deleted_at', null)
-    .select('*')
+    .select(WORKOUT_SESSION_COLUMNS)
     .maybeSingle();
 
   if (updateErr || !updatedSession) {
     metric('workouts.updated', 1, { outcome: 'error' });
-    return noStoreJson(
-      { error: updateErr?.message || 'Failed to update session' },
-      { status: 500 },
-    );
+    return safeApiError(updateErr, 'Failed to update workout session.', { context: 'workouts:PATCH:update' });
   }
 
   const { error: deleteSetsErr } = await supabase
@@ -556,7 +551,7 @@ export async function PATCH(request: Request) {
 
   if (deleteSetsErr) {
     metric('workouts.updated', 1, { outcome: 'error' });
-    return noStoreJson({ error: deleteSetsErr.message }, { status: 500 });
+    return safeApiError(deleteSetsErr, 'Failed to replace workout sets.', { context: 'workouts:PATCH:delete_sets' });
   }
 
   const { data: insertedSets, error: insertSetsErr } = await supabase
@@ -579,14 +574,14 @@ export async function PATCH(request: Request) {
         is_pr: false,
       })),
     )
-    .select('*');
+    .select(WORKOUT_SET_COLUMNS);
 
   if (insertSetsErr) {
     if (preservedSets.length > 0) {
       await supabase.from('workout_sets').insert(preservedSets);
     }
     metric('workouts.updated', 1, { outcome: 'error' });
-    return noStoreJson({ error: insertSetsErr.message }, { status: 500 });
+    return safeApiError(insertSetsErr, 'Failed to save updated workout sets.', { context: 'workouts:PATCH:insert_sets' });
   }
 
   await recomputePrsForSlugs(supabase, user.id, allAffectedSlugs);
@@ -622,7 +617,7 @@ export async function DELETE(request: Request) {
       .eq('id', id)
       .eq('user_id', user.id);
 
-    if (error) return noStoreJson({ error: error.message }, { status: 500 });
+    if (error) return safeApiError(error, 'Could not delete workout set.', { context: 'workouts:DELETE:set' });
   } else {
     const { data, error } = await supabase
       .from('workout_sessions')
@@ -633,7 +628,7 @@ export async function DELETE(request: Request) {
       .select('id')
       .maybeSingle();
 
-    if (error) return noStoreJson({ error: error.message }, { status: 500 });
+    if (error) return safeApiError(error, 'Could not delete workout session.', { context: 'workouts:DELETE:session' });
     if (!data) return noStoreJson({ error: 'Workout session not found' }, { status: 404 });
   }
 

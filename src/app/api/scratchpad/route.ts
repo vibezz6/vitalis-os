@@ -1,4 +1,4 @@
-import { noStoreJson } from '@/lib/api/http';
+import { noStoreJson, safeApiError } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -17,7 +17,7 @@ export async function GET() {
     .eq('user_id', user.id)
     .maybeSingle();
 
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not load scratchpad.', { context: 'scratchpad:GET' });
   return noStoreJson({ scratchpad: data ?? null });
 }
 
@@ -43,7 +43,7 @@ export async function PATCH(request: Request) {
 
   if (error) {
     metric('scratchpad.saved', 1, { outcome: 'error' });
-    return noStoreJson({ error: error.message }, { status: 500 });
+    return safeApiError(error, 'Could not save scratchpad.', { context: 'scratchpad:PATCH' });
   }
 
   metric('scratchpad.saved', 1, { outcome: 'success' });

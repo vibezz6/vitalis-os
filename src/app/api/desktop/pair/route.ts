@@ -1,3 +1,4 @@
+import { safeApiError } from '@/lib/api/http';
 import { NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -53,7 +54,7 @@ export async function POST(request: Request) {
         .maybeSingle();
       if (updateError || !updated) {
         metric('desktop.pair', 1, { outcome: 'error' });
-        return json({ error: updateError?.message || 'Could not update device' }, 500);
+        return safeApiError(updateError, 'Could not update device.', { context: 'desktop/pair:update' });
       }
       device = updated;
     } else {
@@ -70,7 +71,7 @@ export async function POST(request: Request) {
 
     if (countError) {
       metric('desktop.pair', 1, { outcome: 'error' });
-      return json({ error: countError.message }, 500);
+      return safeApiError(countError, 'Could not verify active device count.', { context: 'desktop/pair:count' });
     }
     if ((count ?? 0) >= MAX_ACTIVE_DEVICES) {
       metric('desktop.pair', 1, { outcome: 'limit' });
@@ -90,7 +91,7 @@ export async function POST(request: Request) {
 
     if (insertError || !created) {
       metric('desktop.pair', 1, { outcome: 'error' });
-      return json({ error: insertError?.message || 'Could not pair device' }, 500);
+      return safeApiError(insertError, 'Could not pair device.', { context: 'desktop/pair:insert' });
     }
     device = created;
   }

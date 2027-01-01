@@ -1,3 +1,4 @@
+import { safeApiError } from '@/lib/api/http';
 import { NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
 import { getDesktopOrSessionOwner } from '@/lib/supabase/desktop-auth';
@@ -118,7 +119,7 @@ export async function POST(request: Request) {
   if (error) {
     metric('desktop.telemetry', 1, { outcome: 'error' });
     const status = error.code === '22023' ? 400 : 500;
-    return json({ error: error.message }, status);
+    return safeApiError(error, status === 400 ? 'Invalid telemetry payload.' : 'Could not store telemetry blocks.', { status, context: 'desktop/telemetry' });
   }
 
   metric('desktop.telemetry', 1, { outcome: 'success' });

@@ -1,5 +1,6 @@
+import { HYDRATION_LOG_COLUMNS, STUDY_SESSION_COLUMNS, TASK_COLUMNS, VAULT_ITEM_COLUMNS } from '@/lib/api/columns';
 import { metric } from '@vercel/functions';
-import { isUniqueViolation, noStoreJson as json } from '@/lib/api/http';
+import { isUniqueViolation, noStoreJson as json, safeApiError } from '@/lib/api/http';
 import { elapsedFocusMs } from '@/lib/focus/clock';
 import { getDesktopOrSessionOwner } from '@/lib/supabase/desktop-auth';
 import { DesktopQuickActionSchema, SAVE_DAY_CHECKIN_COLUMNS } from '@/lib/desktop/schemas';
@@ -203,12 +204,12 @@ export async function POST(request: Request) {
             amount_ml: amount,
             drink_type: 'water',
           })
-          .select('*')
+          .select(HYDRATION_LOG_COLUMNS)
           .single();
         if (error && action.id && isUniqueViolation(error)) {
           const { data: existing } = await auth.supabase
             .from('hydration_logs')
-            .select('*')
+            .select(HYDRATION_LOG_COLUMNS)
             .eq('id', action.id)
             .eq('user_id', auth.user.id)
             .maybeSingle();
@@ -351,13 +352,13 @@ export async function POST(request: Request) {
             preset_key: action.presetKey ?? current.presetKey ?? null,
             app_breakdown: (action.appBreakdown ?? null) as unknown as Json,
           })
-          .select('*')
+          .select(STUDY_SESSION_COLUMNS)
           .single();
         if (error && isUniqueViolation(error)) {
           if (!currentIdIsUuid) throw new Error(error.message || 'Could not save focus session');
           const { data: existing } = await auth.supabase
             .from('study_sessions')
-            .select('*')
+            .select(STUDY_SESSION_COLUMNS)
             .eq('id', current.id)
             .eq('user_id', auth.user.id)
             .maybeSingle();
@@ -407,12 +408,12 @@ export async function POST(request: Request) {
               title: action.title,
               scheduled_date: ctx.todayDate,
             })
-            .select('*')
+            .select(TASK_COLUMNS)
             .single();
           if (error && action.id && isUniqueViolation(error)) {
             const { data: existing } = await auth.supabase
               .from('tasks')
-              .select('*')
+              .select(TASK_COLUMNS)
               .eq('id', action.id)
               .eq('user_id', auth.user.id)
               .maybeSingle();
@@ -428,7 +429,7 @@ export async function POST(request: Request) {
         if (action.id) {
           const { data: existing } = await auth.supabase
             .from('tasks')
-            .select('*')
+            .select(TASK_COLUMNS)
             .eq('id', action.id)
             .eq('user_id', auth.user.id)
             .maybeSingle();
@@ -477,7 +478,7 @@ export async function POST(request: Request) {
               priority_slot: slot,
               scheduled_date: ctx.todayDate,
             })
-            .select('*')
+            .select(TASK_COLUMNS)
             .single();
           if (!error && data) {
             created = data;
@@ -486,7 +487,7 @@ export async function POST(request: Request) {
           if (error && action.id && isUniqueViolation(error)) {
             const { data: existing } = await auth.supabase
               .from('tasks')
-              .select('*')
+              .select(TASK_COLUMNS)
               .eq('id', action.id)
               .eq('user_id', auth.user.id)
               .maybeSingle();
@@ -523,12 +524,12 @@ export async function POST(request: Request) {
             url: action.url ?? null,
             kind,
           })
-          .select('*')
+          .select(VAULT_ITEM_COLUMNS)
           .single();
         if (error && action.id && isUniqueViolation(error)) {
           const { data: existing } = await auth.supabase
             .from('vault_items')
-            .select('*')
+            .select(VAULT_ITEM_COLUMNS)
             .eq('id', action.id)
             .eq('user_id', auth.user.id)
             .maybeSingle();
@@ -723,7 +724,7 @@ export async function POST(request: Request) {
                   priority_slot: slot,
                   scheduled_date: ctx.todayDate,
                 })
-                .select('*')
+                .select(TASK_COLUMNS)
                 .single();
               if (!insertError && inserted) {
                 created = inserted;
@@ -843,12 +844,12 @@ export async function POST(request: Request) {
             mode: 'stopwatch',
             notes: action.notes ?? 'Harvested from Mac deep work',
           })
-          .select('*')
+          .select(STUDY_SESSION_COLUMNS)
           .single();
         if (error && action.id && isUniqueViolation(error)) {
           const { data: existing } = await auth.supabase
             .from('study_sessions')
-            .select('*')
+            .select(STUDY_SESSION_COLUMNS)
             .eq('id', action.id)
             .eq('user_id', auth.user.id)
             .maybeSingle();
@@ -905,9 +906,6 @@ export async function POST(request: Request) {
     return json({ ok: true, action: action.action, result, status });
   } catch (err) {
     metric('desktop.quick_action', 1, { outcome: 'error', action: action.action });
-    return json(
-      { error: err instanceof Error ? err.message : 'Quick action failed' },
-      500,
-    );
+    return safeApiError(err, 'Quick action failed.', { context: 'desktop/quick-action' });
   }
 }

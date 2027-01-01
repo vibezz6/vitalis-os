@@ -1,7 +1,7 @@
 import { metric } from '@vercel/functions';
 import { z } from 'zod';
 import { parseActiveFocus } from '@/lib/analytics/insights';
-import { noStoreJson } from '@/lib/api/http';
+import { noStoreJson, safeApiError, safeErrorMessage } from '@/lib/api/http';
 import { getDesktopOrSessionOwner } from '@/lib/supabase/desktop-auth';
 import type { Json } from '@/types/database';
 
@@ -40,7 +40,7 @@ async function readCurrentFocusId(
     .select('active_focus')
     .eq('id', userId)
     .maybeSingle();
-  if (currentError) return { currentId: null, error: currentError.message };
+  if (currentError) return { currentId: null, error: safeErrorMessage(currentError, 'Could not read focus session.', 'focus:current') };
   return {
     currentId: parseActiveFocus(current?.active_focus ?? null)?.id ?? null,
     error: null,
@@ -62,7 +62,7 @@ export async function GET(request: Request) {
 
     if (error) {
       metric('focus.request', 1, { method: 'GET', outcome: 'error', mode });
-      return noStoreJson({ error: error.message }, 500);
+      return safeApiError(error, 'Could not load focus session.', { context: 'focus:GET' });
     }
     metric('focus.request', 1, { method: 'GET', outcome: 'success', mode });
     return noStoreJson({ activeFocus: data?.active_focus ?? null });
@@ -110,7 +110,7 @@ export async function PUT(request: Request) {
 
     if (error) {
       metric('focus.request', 1, { method: 'PUT', outcome: 'error', mode });
-      return noStoreJson({ error: error.message }, 500);
+      return safeApiError(error, 'Could not save focus session.', { context: 'focus:PUT' });
     }
     if (!data) {
       metric('focus.request', 1, { method: 'PUT', outcome: 'not_found', mode });
@@ -159,7 +159,7 @@ export async function DELETE(request: Request) {
 
     if (error) {
       metric('focus.request', 1, { method: 'DELETE', outcome: 'error', mode });
-      return noStoreJson({ error: error.message }, 500);
+      return safeApiError(error, 'Could not clear focus session.', { context: 'focus:DELETE' });
     }
     if (!data) {
       metric('focus.request', 1, { method: 'DELETE', outcome: 'not_found', mode });

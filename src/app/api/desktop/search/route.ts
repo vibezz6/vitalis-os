@@ -1,3 +1,5 @@
+import { DAILY_ENTRY_COLUMNS, GOAL_COLUMNS, GOAL_MILESTONE_COLUMNS, HABIT_COLUMNS, PROFILE_COLUMNS, STUDY_SESSION_COLUMNS, TASK_COLUMNS, VAULT_ITEM_COLUMNS, WHOOP_WORKOUT_COLUMNS, WORKOUT_SESSION_COLUMNS } from '@/lib/api/columns';
+import { safeApiError } from '@/lib/api/http';
 import { NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
 import { getDesktopOrSessionOwner } from '@/lib/supabase/desktop-auth';
@@ -135,7 +137,7 @@ async function loadSearchPayload(
 ): Promise<OSPayload> {
   const { data: profile, error: profileError } = await supabase
     .from('profiles')
-    .select('*')
+    .select(PROFILE_COLUMNS)
     .eq('id', user.id)
     .maybeSingle();
   if (profileError) throw new Error(profileError.message);
@@ -162,14 +164,14 @@ async function loadSearchPayload(
   ] = await Promise.all([
     supabase
       .from('whoop_workouts')
-      .select('*')
+      .select(WHOOP_WORKOUT_COLUMNS)
       .eq('user_id', user.id)
       .gte('start_time', new Date(Date.now() - 105 * 86_400_000).toISOString())
       .order('start_time', { ascending: false })
       .limit(350),
     supabase
       .from('workout_sessions')
-      .select('*')
+      .select(WORKOUT_SESSION_COLUMNS)
       .eq('user_id', user.id)
       .is('deleted_at', null)
       .gte('day_date', shiftDayDate(todayDate, -120))
@@ -177,7 +179,7 @@ async function loadSearchPayload(
       .limit(150),
     supabase
       .from('daily_entries')
-      .select('*')
+      .select(DAILY_ENTRY_COLUMNS)
       .eq('user_id', user.id)
       .is('deleted_at', null)
       .gte('day_date', shiftDayDate(todayDate, -365))
@@ -185,14 +187,14 @@ async function loadSearchPayload(
       .limit(400),
     supabase
       .from('study_sessions')
-      .select('*')
+      .select(STUDY_SESSION_COLUMNS)
       .eq('user_id', user.id)
       .gte('day_date', ninetyFiveDaysAgo)
       .order('started_at', { ascending: false })
       .limit(600),
     supabase
       .from('tasks')
-      .select('*')
+      .select(TASK_COLUMNS)
       .eq('user_id', user.id)
       .or(
         `status.eq.todo,completed_day_date.gte.${ninetyFiveDaysAgo},goal_id.not.is.null,and(status.eq.archived,updated_at.gte.${ninetyFiveDaysAgo}T00:00:00Z)`,
@@ -202,7 +204,7 @@ async function loadSearchPayload(
       .limit(400),
     supabase
       .from('habits')
-      .select('*')
+      .select(HABIT_COLUMNS)
       .eq('user_id', user.id)
       .eq('archived', false)
       .order('sort_order', { ascending: true })
@@ -210,21 +212,21 @@ async function loadSearchPayload(
       .limit(80),
     supabase
       .from('goals')
-      .select('*')
+      .select(GOAL_COLUMNS)
       .eq('user_id', user.id)
       .order('sort_order', { ascending: true })
       .order('created_at', { ascending: false })
       .limit(50),
     supabase
       .from('goal_milestones')
-      .select('*')
+      .select(GOAL_MILESTONE_COLUMNS)
       .eq('user_id', user.id)
       .order('sort_order', { ascending: true })
       .order('created_at', { ascending: true })
       .limit(200),
     supabase
       .from('vault_items')
-      .select('*')
+      .select(VAULT_ITEM_COLUMNS)
       .eq('user_id', user.id)
       .is('deleted_at', null)
       .order('sort_order', { ascending: true })
@@ -395,9 +397,6 @@ export async function GET(request: Request) {
   } catch (err) {
     metric('desktop.search', 1, { outcome: 'error' });
     metric('desktop.search.duration_ms', performance.now() - startedAt);
-    return json(
-      { error: err instanceof Error ? err.message : 'Search failed' },
-      500,
-    );
+    return safeApiError(err, 'Search failed.', { context: 'desktop/search' });
   }
 }

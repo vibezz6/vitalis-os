@@ -34,3 +34,60 @@ export function isUniqueViolation(error: { code?: string } | null | undefined): 
 export function isUuid(value: string | null | undefined): value is string {
   return Boolean(value && UUID_RE.test(value));
 }
+
+function serializeServerError(err: unknown): Record<string, unknown> {
+  if (err instanceof Error) {
+    return {
+      name: err.name,
+      message: err.message,
+      ...(typeof (err as { code?: unknown }).code === 'string'
+        ? { code: (err as { code?: string }).code }
+        : {}),
+    };
+  }
+  if (err && typeof err === 'object') {
+    const rec = err as Record<string, unknown>;
+    return {
+      ...(typeof rec.code === 'string' ? { code: rec.code } : {}),
+      ...(typeof rec.message === 'string' ? { message: rec.message } : {}),
+      ...(typeof rec.details === 'string' ? { details: rec.details } : {}),
+      ...(typeof rec.hint === 'string' ? { hint: rec.hint } : {}),
+    };
+  }
+  return { message: String(err) };
+}
+
+/**
+ * Logs structured error details server-side and returns a clean user-safe fallback message.
+ * Never leaks raw Postgres/Supabase/internal messages to API clients.
+ */
+export function safeErrorMessage(err: unknown, fallback: string, context?: string): string {
+  if (err != null) {
+    const prefix = context ? `[API ${context}]` : '[API error]';
+    console.error(prefix, serializeServerError(err));
+  }
+  return fallback;
+}
+
+export interface SafeApiErrorOptions {
+  status?: number;
+  context?: string;
+  headers?: HeadersInit;
+  extra?: Record<string, unknown>;
+}
+
+/**
+ * Logs structured error details server-side and responds with a private, no-store
+ * JSON payload containing only the clean user-safe fallback error string.
+ */
+export function safeApiError(
+  err: unknown,
+  fallback: string,
+  options: number | SafeApiErrorOptions = 500,
+): NextResponse {
+  const opts: SafeApiErrorOptions = typeof options === 'number' ? { status: options } : options;
+  const status = opts.status ?? 500;
+  const message = safeErrorMessage(err, fallback, opts.context);
+  const body = opts.extra ? { ...opts.extra, error: message } : { error: message };
+  return noStoreJson(body, opts.headers ? { status, headers: opts.headers } : status);
+}

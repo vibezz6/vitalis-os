@@ -1,4 +1,5 @@
-import { noStoreJson } from '@/lib/api/http';
+import { STUDY_SESSION_COLUMNS } from '@/lib/api/columns';
+import { noStoreJson, safeApiError } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -57,7 +58,7 @@ export async function GET(request: Request) {
   const dayDate = new URL(request.url).searchParams.get('day_date');
   let query = supabase
     .from('study_sessions')
-    .select('*')
+    .select(STUDY_SESSION_COLUMNS)
     .eq('user_id', user.id)
     .order('started_at', { ascending: false });
 
@@ -68,7 +69,7 @@ export async function GET(request: Request) {
   }
 
   const { data, error } = await query;
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not load study sessions.', { context: 'study:GET' });
   return noStoreJson({ sessions: data ?? [] });
 }
 
@@ -85,7 +86,7 @@ export async function POST(request: Request) {
   if (parsed.data.id) {
     const { data: existing } = await supabase
       .from('study_sessions')
-      .select('*')
+      .select(STUDY_SESSION_COLUMNS)
       .eq('id', parsed.data.id)
       .eq('user_id', user.id)
       .maybeSingle();
@@ -119,14 +120,14 @@ export async function POST(request: Request) {
       preset_key: parsed.data.preset_key ?? null,
       app_breakdown: parsed.data.app_breakdown ?? null,
     })
-    .select('*')
+    .select(STUDY_SESSION_COLUMNS)
     .single();
 
   if (error) {
     if (error.code === '23505' && parsed.data.id) {
       const { data: raced } = await supabase
         .from('study_sessions')
-        .select('*')
+        .select(STUDY_SESSION_COLUMNS)
         .eq('id', parsed.data.id)
         .eq('user_id', user.id)
         .maybeSingle();
@@ -135,7 +136,7 @@ export async function POST(request: Request) {
       }
     }
     metric('study.logged', 1, { outcome: 'error' });
-    return noStoreJson({ error: error.message }, { status: 500 });
+    return safeApiError(error, 'Could not save study session.', { context: 'study:POST' });
   }
 
   metric('study.logged', 1, { outcome: 'success' });
@@ -158,10 +159,10 @@ export async function PATCH(request: Request) {
     .update(patch)
     .eq('id', id)
     .eq('user_id', user.id)
-    .select('*')
+    .select(STUDY_SESSION_COLUMNS)
     .single();
 
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not update study session.', { context: 'study:PATCH' });
   return noStoreJson({ session: data });
 }
 
@@ -178,6 +179,6 @@ export async function DELETE(request: Request) {
     .eq('id', id)
     .eq('user_id', user.id);
 
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not delete study session.', { context: 'study:DELETE' });
   return noStoreJson({ deleted: true, id });
 }

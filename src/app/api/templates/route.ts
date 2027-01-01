@@ -1,4 +1,4 @@
-import { noStoreJson } from '@/lib/api/http';
+import { noStoreJson, safeApiError } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -33,7 +33,7 @@ export async function GET() {
     .eq('user_id', user.id)
     .order('updated_at', { ascending: false });
 
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not load workout templates.', { context: 'templates:GET' });
   return noStoreJson({ templates: data ?? [] });
 }
 
@@ -61,7 +61,7 @@ export async function POST(request: Request) {
 
   if (error) {
     metric('templates.created', 1, { outcome: 'error' });
-    return noStoreJson({ error: error.message }, { status: 500 });
+    return safeApiError(error, 'Could not create workout template.', { context: 'templates:POST' });
   }
 
   metric('templates.created', 1, { outcome: 'success' });
@@ -81,6 +81,6 @@ export async function DELETE(request: Request) {
     .eq('id', id)
     .eq('user_id', user.id);
 
-  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (error) return safeApiError(error, 'Could not delete workout template.', { context: 'templates:DELETE' });
   return noStoreJson({ deleted: true, id });
 }

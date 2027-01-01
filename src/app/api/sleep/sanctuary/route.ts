@@ -1,6 +1,7 @@
+import { SLEEP_SANCTUARY_COLUMNS } from '@/lib/api/columns';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
-import { noStoreJson, statusForDbError } from '@/lib/api/http';
+import { noStoreJson, statusForDbError, safeApiError } from '@/lib/api/http';
 import { getDesktopOrSessionOwner } from '@/lib/supabase/desktop-auth';
 import { formatDateInTimeZone } from '@/lib/format';
 import { resolveDesktopTimeZone } from '@/lib/desktop/status';
@@ -40,7 +41,7 @@ export async function GET(request: Request) {
     const [sessionsRes, profileRes] = await Promise.all([
       auth.supabase
         .from('sleep_sanctuary_sessions')
-        .select('*')
+        .select(SLEEP_SANCTUARY_COLUMNS)
         .eq('user_id', auth.user.id)
         .order('started_at', { ascending: false })
         .limit(30),
@@ -53,7 +54,7 @@ export async function GET(request: Request) {
 
     if (sessionsRes.error) {
       metric('sleep.sanctuary.request', 1, { method: 'GET', outcome: 'error' });
-      return noStoreJson({ error: sessionsRes.error.message }, statusForDbError(sessionsRes.error.code));
+      return safeApiError(sessionsRes.error, 'Could not load sleep sessions.', { status: statusForDbError(sessionsRes.error.code), context: 'sleep/sanctuary:GET' });
     }
 
     const sessions = sessionsRes.data ?? [];
@@ -127,15 +128,15 @@ export async function POST(request: Request) {
         apps_kept_open: parsed.data.apps_kept_open,
         notes: parsed.data.notes ?? null,
       })
-      .select('*')
+      .select(SLEEP_SANCTUARY_COLUMNS)
       .single();
 
     if (error || !data) {
       metric('sleep.sanctuary.request', 1, { method: 'POST', outcome: 'error' });
-      return noStoreJson(
-        { error: error?.message || 'Could not start sleep sanctuary' },
-        statusForDbError(error?.code),
-      );
+      return safeApiError(error, 'Could not start sleep sanctuary.', {
+        status: statusForDbError(error?.code),
+        context: 'sleep/sanctuary:POST',
+      });
     }
 
     metric('sleep.sanctuary.request', 1, { method: 'POST', outcome: 'success' });
@@ -168,10 +169,10 @@ export async function PATCH(request: Request) {
 
     if (error || !data) {
       metric('sleep.sanctuary.request', 1, { method: 'PATCH', outcome: 'error' });
-      return noStoreJson(
-        { error: error?.message || 'Could not complete sleep sanctuary' },
-        statusForDbError(error?.code),
-      );
+      return safeApiError(error, 'Could not complete sleep sanctuary.', {
+        status: statusForDbError(error?.code),
+        context: 'sleep/sanctuary:PATCH',
+      });
     }
 
     metric('sleep.sanctuary.request', 1, {

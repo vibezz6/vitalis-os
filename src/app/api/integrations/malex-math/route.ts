@@ -1,5 +1,5 @@
 import { metric } from '@vercel/functions';
-import { noStoreJson } from '@/lib/api/http';
+import { noStoreJson, safeApiError } from '@/lib/api/http';
 import { fetchMalexMathBridgeSummary } from '@/lib/integrations/malex-math';
 import { getDesktopOrSessionOwner } from '@/lib/supabase/desktop-auth';
 import { toNum } from '@/lib/math';
@@ -31,10 +31,11 @@ export async function GET(request: Request) {
     return noStoreJson({ ok: true, ...summary });
   } catch (err) {
     metric('malex_math.bridge.fetch', 1, { outcome: 'error' });
-    return noStoreJson(
-      { ok: false, error: err instanceof Error ? err.message : 'Bridge error' },
-      500,
-    );
+    return safeApiError(err, 'Malex Math bridge unavailable.', {
+      status: 500,
+      context: 'integrations/malex-math',
+      extra: { ok: false },
+    });
   } finally {
     metric('malex_math.bridge.duration_ms', performance.now() - startedAt);
   }
