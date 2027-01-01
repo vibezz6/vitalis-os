@@ -316,3 +316,106 @@ export function buildTodayAttentionSummary(params: {
     topApps,
   };
 }
+
+export interface WeeklyRhythmDay {
+  dayDate: string;
+  weekdayShort: string;
+  isToday: boolean;
+  verifiedMin: number;
+  targetMin: number;
+  macDeepWorkMin: number;
+  pctOfTarget: number;
+  hitTarget: boolean;
+}
+
+export interface WeeklyFocusRhythm {
+  days: WeeklyRhythmDay[];
+  totalVerifiedMin7d: number;
+  prev7dVerifiedMin: number;
+  deltaMin: number | null;
+  daysHitTarget: number;
+  bestDayMin: number;
+}
+
+const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+
+function weekdayLabelForDayDate(dayDate: string): string {
+  const ms = Date.parse(`${dayDate}T12:00:00Z`);
+  if (!Number.isFinite(ms)) return dayDate.slice(5);
+  return WEEKDAY_SHORT[new Date(ms).getUTCDay()] ?? dayDate.slice(5);
+}
+
+/**
+ * Computes the last 7 days of verified Lock-In momentum paired against each day's
+ * WHOOP-calibrated target and real Mac deep-work minutes, plus prior-7d velocity delta.
+ */
+export function buildWeeklyFocusRhythm(params: {
+  studySessions: StudySession[];
+  metrics: Array<{ day_date: string; recovery_score: number | string | null }>;
+  desktopDays: DesktopDayRollup[];
+  todayDate: string;
+}): WeeklyFocusRhythm {
+  const { studySessions, metrics, desktopDays, todayDate } = params;
+  const verifiedByDay = new Map<string, number>();
+  for (const s of studySessions) {
+    if (!s.day_date || s.day_date > todayDate) continue;
+    const mins = sessionVerifiedMinutes(s);
+    if (mins <= 0) continue;
+    verifiedByDay.set(s.day_date, (verifiedByDay.get(s.day_date) ?? 0) + mins);
+  }
+
+  const recoveryByDay = new Map<string, number | null>();
+  for (const m of metrics) {
+    const score = m.recovery_score != null ? Number(m.recovery_score) : null;
+    recoveryByDay.set(m.day_date, score != null && Number.isFinite(score) ? score : null);
+  }
+
+  const macDeepByDay = new Map<string, number>();
+  for (const d of desktopDays) {
+    macDeepByDay.set(d.dayDate, Math.round(d.deepWorkMin));
+  }
+
+  const days: WeeklyRhythmDay[] = [];
+  let totalVerifiedMin7d = 0;
+  let daysHitTarget = 0;
+  let bestDayMin = 0;
+
+  for (let offset = -6; offset <= 0; offset += 1) {
+    const dayDate = shiftDayDate(todayDate, offset);
+    const verifiedMin = verifiedByDay.get(dayDate) ?? 0;
+    const targetMin = computeDailyLockInTargetMin(recoveryByDay.get(dayDate) ?? null);
+    const macDeepWorkMin = macDeepByDay.get(dayDate) ?? 0;
+    const pctOfTarget = targetMin > 0 ? Math.min(100, Math.round((verifiedMin / targetMin) * 100)) : 0;
+    const hitTarget = verifiedMin >= targetMin && targetMin > 0;
+
+    totalVerifiedMin7d += verifiedMin;
+    if (hitTarget) daysHitTarget += 1;
+    if (verifiedMin > bestDayMin) bestDayMin = verifiedMin;
+
+    days.push({
+      dayDate,
+      weekdayShort: weekdayLabelForDayDate(dayDate),
+      isToday: offset === 0,
+      verifiedMin,
+      targetMin,
+      macDeepWorkMin,
+      pctOfTarget,
+      hitTarget,
+    });
+  }
+
+  let prev7dVerifiedMin = 0;
+  for (let offset = -13; offset <= -7; offset += 1) {
+    const dayDate = shiftDayDate(todayDate, offset);
+    prev7dVerifiedMin += verifiedByDay.get(dayDate) ?? 0;
+  }
+
+  return {
+    days,
+    totalVerifiedMin7d,
+    prev7dVerifiedMin,
+    deltaMin: prev7dVerifiedMin > 0 ? totalVerifiedMin7d - prev7dVerifiedMin : null,
+    daysHitTarget,
+    bestDayMin,
+  };
+}

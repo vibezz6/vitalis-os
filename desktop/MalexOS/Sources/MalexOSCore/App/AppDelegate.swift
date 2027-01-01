@@ -369,6 +369,32 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             onOpenResult: { [weak self] href in
                 self?.mainWindow?.load(path: href)
             },
+            onLockInStarted: { [weak self] selection in
+                guard let self else { return }
+                if let key = selection.presetKey,
+                   let preset = LockInPreset.defaults.first(where: { $0.key == key }) {
+                    _ = self.lockInEngine?.start(
+                        preset: preset,
+                        customSubject: selection.subject,
+                        kind: selection.kind,
+                        mode: selection.mode,
+                        plannedMin: selection.plannedMin,
+                        taskId: selection.taskId
+                    )
+                } else {
+                    _ = self.lockInEngine?.start(
+                        customSubject: selection.subject,
+                        kind: selection.kind,
+                        mode: selection.mode,
+                        plannedMin: selection.plannedMin,
+                        taskId: selection.taskId
+                    )
+                }
+                if let rawURL = selection.launchUrl, let url = URL(string: rawURL) {
+                    NSWorkspace.shared.open(url)
+                }
+                self.topLockInBar?.refresh()
+            },
             frontmostContextProvider: {
                 await Task.detached(priority: .userInitiated) {
                     BrowserDomainReader.readFrontmostBrowserContext()

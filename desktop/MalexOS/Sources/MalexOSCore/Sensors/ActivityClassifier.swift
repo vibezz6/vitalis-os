@@ -87,7 +87,23 @@ public enum ActivityClassifier {
     }
 
     private static func isDeepWork(app: String, bundle: String, host: String) -> Bool {
-        if domainMatches(host, ["github.com", "vercel.com", "supabase.com", "malex-os.vercel.app", "vitalis-hud.vercel.app"]) { return true }
+        let deepWorkDomains = [
+            // Study, Math & GED
+            "malex-app.vercel.app", "khanacademy.org", "ged.com", "desmos.com",
+            "wolframalpha.com", "brilliant.org", "quizlet.com", "ankiweb.net",
+            "paulsonlinemathnotes.com", "math.stackexchange.com", "openstax.org",
+            "coursera.org", "edx.org", "mit.edu",
+            // Engineering, Docs & MalexOS
+            "github.com", "vercel.com", "supabase.com",
+            "malex-os.vercel.app", "vitalis-hud.vercel.app",
+            "developer.apple.com", "developer.mozilla.org", "nextjs.org", "react.dev",
+            "typescriptlang.org", "tailwindcss.com", "stackoverflow.com", "swift.org",
+            "npmjs.com", "crates.io", "linear.app", "figma.com", "notion.so",
+            // Research & AI Study Companions
+            "claude.ai", "chatgpt.com", "gemini.google.com", "aistudio.google.com",
+            "notebooklm.google.com", "perplexity.ai"
+        ]
+        if domainMatches(host, deepWorkDomains) { return true }
         if host.hasPrefix("docs.") { return true }
         if host == "localhost" || host.hasSuffix(".localhost") || host == "127.0.0.1" { return true }
 
@@ -96,7 +112,9 @@ public enum ActivityClassifier {
             "warp", "ghostty", "zed", "figma", "linear", "notion", "obsidian",
             "preview", "pages", "keynote", "numbers",
             "malexos", "claude", "antigravity", "opencode", "tableplus", "postman",
-            "insomnia", "raycast", "bear", "craft", "things", "ia writer"
+            "insomnia", "raycast", "bear", "craft", "things", "ia writer",
+            "anki", "books", "kindle", "goodnotes", "notability", "freeform",
+            "ulysses", "logseq", "sublime text", "datagrip", "docker desktop", "orbstack"
         ]
         if exactApps.contains(app) { return true }
 
@@ -116,7 +134,11 @@ public enum ActivityClassifier {
             "com.apple.preview",
             "com.apple.iwork.pages",
             "com.apple.iwork.keynote",
-            "com.apple.iwork.numbers"
+            "com.apple.iwork.numbers",
+            "com.apple.iBooksX",
+            "com.apple.freeform",
+            "net.ankiweb.dtop",
+            "com.amazon.Lassen"
         ]
         return bundles.contains(where: { bundle.contains($0) })
     }

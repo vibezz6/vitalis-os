@@ -36,6 +36,46 @@ public enum SpotlightHUDMode: String, CaseIterable, Identifiable {
     }
 }
 
+public struct SpotlightLockInSelection: Equatable, Sendable {
+    public let subject: String
+    public let kind: String
+    public let mode: String
+    public let plannedMin: Int?
+    public let taskId: String?
+    public let presetKey: String?
+    public let launchUrl: String?
+
+    public init(
+        subject: String,
+        kind: String,
+        mode: String,
+        plannedMin: Int?,
+        taskId: String? = nil,
+        presetKey: String? = nil,
+        launchUrl: String? = nil
+    ) {
+        self.subject = subject
+        self.kind = kind
+        self.mode = mode
+        self.plannedMin = plannedMin
+        self.taskId = taskId
+        self.presetKey = presetKey
+        self.launchUrl = launchUrl
+    }
+
+    public static func from(preset: LockInPreset) -> SpotlightLockInSelection {
+        SpotlightLockInSelection(
+            subject: preset.label,
+            kind: preset.kind,
+            mode: preset.defaultMode,
+            plannedMin: preset.defaultMode == "stopwatch" ? nil : preset.defaultPlannedMin,
+            taskId: nil,
+            presetKey: preset.key,
+            launchUrl: preset.launchUrl
+        )
+    }
+}
+
 enum SpotlightFocusPreset: String, CaseIterable, Identifiable {
     case stopwatch
     case twentyFive
@@ -77,6 +117,9 @@ final class SpotlightHUDModel: ObservableObject {
     @Published var linkNotes: String = ""
     @Published var focusSubject: String = "Deep work"
     @Published var focusPreset: SpotlightFocusPreset = .stopwatch
+    @Published var selectedKind: String = "deep_work"
+    @Published var selectedPresetKey: String?
+    @Published var selectedLaunchURL: String?
     @Published var habits: [DesktopStatus.HabitItem] = []
     @Published var openMits: [DesktopStatus.OpenMitItem] = []
     @Published var selectedTaskId: String?
@@ -106,6 +149,9 @@ final class SpotlightHUDModel: ObservableObject {
         linkNotes = ""
         focusSubject = "Deep work"
         focusPreset = .stopwatch
+        selectedKind = "deep_work"
+        selectedPresetKey = nil
+        selectedLaunchURL = nil
         selectedTaskId = nil
         feedback = nil
         feedbackIsError = false
@@ -131,6 +177,24 @@ final class SpotlightHUDModel: ObservableObject {
     func bindMit(_ mit: DesktopStatus.OpenMitItem) {
         focusSubject = mit.title
         selectedTaskId = mit.id.isEmpty ? nil : mit.id
+        selectedKind = "deep_work"
+        selectedPresetKey = nil
+        selectedLaunchURL = nil
+    }
+
+    func applyLockInPreset(_ preset: LockInPreset) {
+        focusSubject = preset.label
+        selectedKind = preset.kind
+        selectedPresetKey = preset.key
+        selectedLaunchURL = preset.launchUrl
+        selectedTaskId = nil
+        if preset.defaultMode == "stopwatch" {
+            focusPreset = .stopwatch
+        } else if (preset.defaultPlannedMin ?? 50) <= 30 {
+            focusPreset = .twentyFive
+        } else {
+            focusPreset = .fifty
+        }
     }
 
     func applyLinkContextIfNeeded() {
@@ -276,6 +340,25 @@ struct SpotlightHUDView: View {
 
     private var focusExtras: some View {
         VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                ForEach(LockInPreset.defaults) { preset in
+                    let selected = model.selectedPresetKey == preset.key
+                    Button {
+                        model.applyLockInPreset(preset)
+                    } label: {
+                        Text(preset.label)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(selected ? ObsidianTokens.background : ObsidianTokens.primaryText)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(selected ? ObsidianTokens.primaryText : ObsidianTokens.surfaceContainer)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.isSaving)
+                }
+                Spacer(minLength: 0)
+            }
             HStack(spacing: 6) {
                 ForEach(SpotlightFocusPreset.allCases) { preset in
                     durationPill(preset)

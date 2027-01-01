@@ -372,12 +372,14 @@ export function TodayTasksPanel() {
     startFocus({
       subject: task.title,
       mode: 'countdown',
-      plannedMin: 50,
+      plannedMin: task.estimate_min ?? 50,
       kind: 'deep_work',
       taskId: task.id,
       goalId: task.goal_id ?? null,
+      isLockIn: true,
     });
     setMenuId(null);
+    document.getElementById('today-focus-bar')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   async function saveTitle(task: Task) {
@@ -578,13 +580,16 @@ export function TodayTasksPanel() {
           );
           const journalLogged = Boolean(task && loggedMitIds.has(task.id));
           const menuOpen = Boolean(task && menuId === task.id);
+          const isFocusedMit = Boolean(task && activeFocus?.taskId === task.id);
           return (
             <li
               key={slot}
               className={`grid grid-cols-[2.5rem_minmax(0,1fr)] items-start gap-1 rounded-xl border px-2 py-1.5 sm:grid-cols-[2.5rem_minmax(0,1fr)_auto] ${
-                slot === 1
-                  ? 'border-outline bg-surface-container'
-                  : 'border-outline-subtle bg-surface-container-low'
+                isFocusedMit
+                  ? 'border-recovery-green/45 bg-surface-container'
+                  : slot === 1
+                    ? 'border-outline bg-surface-container'
+                    : 'border-outline-subtle bg-surface-container-low'
               }`}
             >
               {task ? (
@@ -638,6 +643,21 @@ export function TodayTasksPanel() {
                     </div>
                   </div>
                   <div className="col-span-full flex flex-wrap items-center justify-end gap-1 sm:col-span-1">
+                    {isFocusedMit ? (
+                      <span className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-recovery-green/40 bg-recovery-green/10 px-2.5 font-mono text-[11px] text-recovery-green">
+                        <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-recovery-green" />
+                        Locked in
+                      </span>
+                    ) : !done && !activeFocus ? (
+                      <button
+                        type="button"
+                        aria-label={`Lock in on ${task.title}`}
+                        onClick={() => startMitFocus(task)}
+                        className={`inline-flex min-h-8 items-center rounded-full border border-outline-subtle bg-surface px-2.5 font-mono text-[11px] text-on-surface-variant transition-colors hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
+                      >
+                        Lock In
+                      </button>
+                    ) : null}
                     {showJournalLog ? (
                       <button
                         type="button"

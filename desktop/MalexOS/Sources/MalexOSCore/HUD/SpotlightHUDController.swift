@@ -21,6 +21,7 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
     private let dispatcher: QuickActionDispatcher
     private let api: DesktopAPIClienting?
     private let onOpenResult: (String) -> Void
+    private let onLockInStarted: (SpotlightLockInSelection) -> Void
     private let frontmostContextProvider: () async -> (title: String?, url: String?)
     private let model = SpotlightHUDModel()
 
@@ -36,11 +37,13 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
         dispatcher: QuickActionDispatcher,
         api: DesktopAPIClienting? = nil,
         onOpenResult: @escaping (String) -> Void = { _ in },
+        onLockInStarted: @escaping (SpotlightLockInSelection) -> Void = { _ in },
         frontmostContextProvider: @escaping () async -> (title: String?, url: String?) = { (nil, nil) }
     ) {
         self.dispatcher = dispatcher
         self.api = api
         self.onOpenResult = onOpenResult
+        self.onLockInStarted = onLockInStarted
         self.frontmostContextProvider = frontmostContextProvider
         super.init()
     }
@@ -347,12 +350,24 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
                 )
             case .focus:
                 let preset = self.model.focusPreset
-                result = await self.dispatcher.startFocus(
+                let selection = SpotlightLockInSelection(
                     subject: self.model.focusSubject,
-                    kind: "deep_work",
+                    kind: self.model.selectedKind,
                     mode: preset.mode,
                     plannedMin: preset.plannedMin,
-                    taskId: self.model.selectedTaskId
+                    taskId: self.model.selectedTaskId,
+                    presetKey: self.model.selectedPresetKey,
+                    launchUrl: self.model.selectedLaunchURL
+                )
+                self.onLockInStarted(selection)
+                result = await self.dispatcher.startFocus(
+                    subject: selection.subject,
+                    kind: selection.kind,
+                    mode: selection.mode,
+                    plannedMin: selection.plannedMin,
+                    taskId: selection.taskId,
+                    isLockIn: true,
+                    presetKey: selection.presetKey
                 )
             case .scratch:
                 result = await self.dispatcher.appendScratchpad(text: self.model.text)

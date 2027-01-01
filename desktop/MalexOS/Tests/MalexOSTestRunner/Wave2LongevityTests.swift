@@ -175,5 +175,63 @@ enum Wave2LongevityTests {
                 try t.expect(engine.currentAppName == nil)
             }
         }
+
+        t.test("ActivityClassifier recognizes Alex study, math, GED, reading, and coding domains/apps as deepWork") {
+            let studyHosts = ["malex-app.vercel.app", "www.khanacademy.org", "ged.com", "desmos.com", "developer.apple.com", "claude.ai"]
+            for host in studyHosts {
+                let normalized = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+                let cat = ActivityClassifier.classify(
+                    appName: "Safari",
+                    bundleId: "com.apple.Safari",
+                    domain: normalized,
+                    isCall: false,
+                    isIdle: false,
+                    isPrivate: false
+                )
+                try t.expectEqual(cat, .deepWork)
+            }
+
+            let ankiCat = ActivityClassifier.classify(
+                appName: "Anki",
+                bundleId: "net.ankiweb.dtop",
+                domain: nil,
+                isCall: false,
+                isIdle: false,
+                isPrivate: false
+            )
+            try t.expectEqual(ankiCat, .deepWork)
+
+            let booksCat = ActivityClassifier.classify(
+                appName: "Books",
+                bundleId: "com.apple.iBooksX",
+                domain: nil,
+                isCall: false,
+                isIdle: false,
+                isPrivate: false
+            )
+            try t.expectEqual(booksCat, .deepWork)
+
+            let ytCat = ActivityClassifier.classify(
+                appName: "Safari",
+                bundleId: "com.apple.Safari",
+                domain: "youtube.com",
+                isCall: false,
+                isIdle: false,
+                isPrivate: false
+            )
+            try t.expectEqual(ytCat, .distraction)
+        }
+
+        t.test("SpotlightLockInSelection maps LockInPreset defaults cleanly for global launch") {
+            guard let mathPreset = LockInPreset.defaults.first(where: { $0.key == "malex-math" }) else {
+                throw TestFailure(message: "Missing malex-math preset")
+            }
+            let selection = SpotlightLockInSelection.from(preset: mathPreset)
+            try t.expectEqual(selection.subject, "Malex Math")
+            try t.expectEqual(selection.presetKey, "malex-math")
+            try t.expectEqual(selection.kind, "study")
+            try t.expectEqual(selection.mode, "stopwatch")
+            try t.expectEqual(selection.launchUrl, "https://malex-app.vercel.app")
+        }
     }
 }

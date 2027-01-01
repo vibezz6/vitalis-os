@@ -16,8 +16,10 @@ import {
 import { formatMinutes } from '@/lib/format';
 import {
   buildTodayAttentionSummary,
+  buildWeeklyFocusRhythm,
   sessionVerifiedMinutes,
   type AttentionTimelineSegment,
+  type WeeklyRhythmDay,
 } from '@/lib/lockin/analytics';
 import type { DesktopActivityCategory } from '@/types/os';
 
@@ -67,6 +69,7 @@ export function AttentionPulseCard() {
   const { logStudySession } = useOSActions();
   const { showToast } = useToast();
   const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null);
+  const [selectedRhythmDay, setSelectedRhythmDay] = useState<string | null>(null);
   const [harvesting, setHarvesting] = useState(false);
 
   const todayDate = data?.todayDate ?? '';
@@ -99,6 +102,25 @@ export function AttentionPulseCard() {
       timezone: data.timezone,
     });
   }, [data, loggedStudyMinToday]);
+
+  const weeklyRhythm = useMemo(() => {
+    if (!data) return null;
+    return buildWeeklyFocusRhythm({
+      studySessions: data.studySessions,
+      metrics: data.allHistoryMetrics,
+      desktopDays: data.desktopActivity?.days ?? [],
+      todayDate: data.todayDate,
+    });
+  }, [data]);
+
+  const activeRhythmDay: WeeklyRhythmDay | null = useMemo(() => {
+    if (!weeklyRhythm || weeklyRhythm.days.length === 0) return null;
+    if (selectedRhythmDay) {
+      const hit = weeklyRhythm.days.find((d) => d.dayDate === selectedRhythmDay);
+      if (hit) return hit;
+    }
+    return weeklyRhythm.days[weeklyRhythm.days.length - 1] ?? null;
+  }, [selectedRhythmDay, weeklyRhythm]);
 
   const activeSegment: AttentionTimelineSegment | null = useMemo(() => {
     if (summary.segments.length === 0) return null;
@@ -143,7 +165,7 @@ export function AttentionPulseCard() {
       <header className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Monitor className="h-4 w-4 text-on-surface-muted" aria-hidden="true" />
-          <h2 className={TITLE_CLASS}>Mac Attention Today</h2>
+          <h2 className={TITLE_CLASS}>Mac Attention &amp; Rhythm</h2>
         </div>
 
         <div className="flex items-center gap-2">
@@ -177,7 +199,7 @@ export function AttentionPulseCard() {
               : 'Pair the MalexOS Mac app to map deep-work ribbons, app breakdowns, and context-switch cadence here.'}
           </p>
           {!desktopConnected ? (
-            <Link href="/settings#desktop-companion" className={SECONDARY_PILL_CLASS}>
+            <Link href="/settings#malexos-desktop" className={SECONDARY_PILL_CLASS}>
               Set up Mac app
             </Link>
           ) : null}
@@ -354,22 +376,111 @@ export function AttentionPulseCard() {
               </button>
             </div>
           ) : null}
-
-          {/* Quiet Privacy Footer */}
-          <p className="flex items-center justify-between border-t border-outline-subtle/70 pt-2.5 font-mono text-[11px] text-on-surface-muted">
-            <span className="inline-flex items-center gap-1.5">
-              <Activity className="h-3 w-3" aria-hidden="true" />
-              App &amp; host metadata only · zero window titles
-            </span>
-            <Link
-              href="/settings#desktop-companion"
-              className={`hover:text-on-surface ${FOCUS_CLASS}`}
-            >
-              Rules →
-            </Link>
-          </p>
         </>
       )}
+
+      {/* 7-Day Lock-In Rhythm & Focus Velocity (Real Verified + WHOOP Target Alignment) */}
+      {weeklyRhythm && (weeklyRhythm.totalVerifiedMin7d > 0 || weeklyRhythm.days.some((d) => d.macDeepWorkMin > 0)) ? (
+        <div className="flex flex-col gap-2.5 border-t border-outline-subtle/70 pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
+            <span className="text-on-surface-muted">
+              7-day Lock-In rhythm ·{' '}
+              <span className="text-on-surface">{formatMinutes(weeklyRhythm.totalVerifiedMin7d)}</span>
+              {weeklyRhythm.daysHitTarget > 0 ? (
+                <span className="text-recovery-green"> · {weeklyRhythm.daysHitTarget}/7 target</span>
+              ) : null}
+            </span>
+            {weeklyRhythm.deltaMin != null ? (
+              <span
+                className={
+                  weeklyRhythm.deltaMin >= 0 ? 'text-recovery-green' : 'text-on-surface-muted'
+                }
+              >
+                {weeklyRhythm.deltaMin >= 0 ? '+' : '−'}
+                {formatMinutes(Math.abs(weeklyRhythm.deltaMin))} vs prior 7d
+              </span>
+            ) : null}
+          </div>
+
+          <div
+            role="group"
+            aria-label="Last 7 days Lock-In momentum"
+            className="grid grid-cols-7 gap-2"
+          >
+            {weeklyRhythm.days.map((day) => {
+              const selected = activeRhythmDay?.dayDate === day.dayDate;
+              const barPct =
+                day.verifiedMin > 0 ? Math.max(10, day.pctOfTarget) : day.macDeepWorkMin > 0 ? 8 : 0;
+              return (
+                <button
+                  key={day.dayDate}
+                  type="button"
+                  onMouseEnter={() => setSelectedRhythmDay(day.dayDate)}
+                  onFocus={() => setSelectedRhythmDay(day.dayDate)}
+                  onClick={() => setSelectedRhythmDay(day.dayDate)}
+                  aria-label={`${day.weekdayShort} ${formatMinutes(day.verifiedMin)} locked in of ${formatMinutes(day.targetMin)} target`}
+                  className={`flex flex-col items-center gap-1.5 rounded-lg border px-1 py-2 transition-colors ${FOCUS_CLASS} ${
+                    selected
+                      ? 'border-outline bg-surface-container-low'
+                      : 'border-transparent hover:border-outline-subtle'
+                  }`}
+                >
+                  <div className="flex h-12 w-3 items-end overflow-hidden rounded-full bg-surface-container-high">
+                    {barPct > 0 ? (
+                      <div
+                        className={`w-full rounded-full ${
+                          day.hitTarget
+                            ? 'bg-recovery-green'
+                            : day.verifiedMin > 0
+                              ? 'bg-on-surface/80'
+                              : 'bg-on-surface-muted/35'
+                        }`}
+                        style={{ height: `${barPct}%` }}
+                      />
+                    ) : null}
+                  </div>
+                  <span
+                    className={`font-mono text-[10px] ${
+                      day.isToday ? 'font-semibold text-on-surface' : 'text-on-surface-muted'
+                    }`}
+                  >
+                    {day.weekdayShort}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {activeRhythmDay ? (
+            <p className="font-mono text-[11px] text-on-surface-muted tabular-nums">
+              <span className="text-on-surface">
+                {activeRhythmDay.isToday ? 'Today' : activeRhythmDay.weekdayShort}
+              </span>
+              {' · '}
+              {activeRhythmDay.verifiedMin > 0
+                ? `${formatMinutes(activeRhythmDay.verifiedMin)} locked in (${activeRhythmDay.pctOfTarget}% of ${formatMinutes(activeRhythmDay.targetMin)} target)`
+                : `No Lock-In blocks (${formatMinutes(activeRhythmDay.targetMin)} target)`}
+              {activeRhythmDay.macDeepWorkMin > 0
+                ? ` · ${formatMinutes(activeRhythmDay.macDeepWorkMin)} Mac deep`
+                : ''}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Quiet Privacy Footer */}
+      <p className="flex items-center justify-between border-t border-outline-subtle/70 pt-2.5 font-mono text-[11px] text-on-surface-muted">
+        <span className="inline-flex items-center gap-1.5">
+          <Activity className="h-3 w-3" aria-hidden="true" />
+          App &amp; host metadata only · zero window titles
+        </span>
+        <Link
+          href="/settings#malexos-desktop"
+          className={`hover:text-on-surface ${FOCUS_CLASS}`}
+        >
+          Mac settings →
+        </Link>
+      </p>
     </section>
   );
 }

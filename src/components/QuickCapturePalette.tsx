@@ -379,7 +379,7 @@ export function QuickCapturePalette({
       const presets = data?.profile.lock_in_presets
         ? sanitizeLockInPresets(data.profile.lock_in_presets)
         : [...DEFAULT_LOCK_IN_PRESETS];
-      for (const preset of presets.slice(0, 2)) {
+      for (const preset of presets.slice(0, 5)) {
         list.push({
           id: `cmd-lockin-${preset.key}`,
           label: `Start Lock-In: ${preset.label}`,
@@ -390,6 +390,8 @@ export function QuickCapturePalette({
               mode: preset.defaultMode,
               plannedMin: preset.defaultMode === 'stopwatch' ? null : preset.defaultPlannedMin,
               kind: preset.kind,
+              isLockIn: true,
+              presetKey: preset.key,
             });
             closePalette();
           },
