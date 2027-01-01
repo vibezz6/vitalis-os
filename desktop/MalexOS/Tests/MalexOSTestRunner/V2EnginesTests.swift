@@ -507,5 +507,14 @@ enum V2EnginesTests {
                 try t.expect(!observer.isPollingTimerActive, "poll timer must clear on stop()")
             }
         }
+
+        t.test("LockInPreset.defaults contains zero trading presets") {
+            let keys = LockInPreset.defaults.map(\.key)
+            try t.expectEqual(keys, ["malex-math", "khan-academy", "ged-prep", "coding", "reading"])
+            for preset in LockInPreset.defaults {
+                try t.expect(!preset.key.localizedCaseInsensitiveContains("trading"))
+                try t.expect(!preset.label.localizedCaseInsensitiveContains("trading"))
+            }
+        }
     }
 }

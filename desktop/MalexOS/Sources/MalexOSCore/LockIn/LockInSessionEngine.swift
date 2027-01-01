@@ -66,14 +66,6 @@ public struct LockInPreset: Codable, Equatable, Identifiable, Sendable {
             defaultPlannedMin: 30,
             launchUrl: nil
         ),
-        LockInPreset(
-            key: "trading-review",
-            label: "Trading Review",
-            kind: "deep_work",
-            defaultMode: "countdown",
-            defaultPlannedMin: 45,
-            launchUrl: nil
-        ),
     ]
 }
 

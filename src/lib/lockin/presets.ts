@@ -56,14 +56,6 @@ export const DEFAULT_LOCK_IN_PRESETS: readonly LockInPreset[] = [
     defaultPlannedMin: 30,
     launchUrl: null,
   },
-  {
-    key: 'trading-review',
-    label: 'Trading Review',
-    kind: 'deep_work',
-    defaultMode: 'countdown',
-    defaultPlannedMin: 45,
-    launchUrl: null,
-  },
 ] as const;
 
 export function sanitizeLockInPresets(raw: unknown): LockInPreset[] {

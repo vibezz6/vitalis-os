@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { noStoreJson } from '@/lib/api/http';
 import { fetchMalexMathBridgeSummary } from '@/lib/integrations/malex-math';
+import { DEFAULT_LOCK_IN_PRESETS } from '@/lib/lockin/presets';
 import { searchOS } from '@/lib/os/search';
 import { isDesktopAuthBypass } from '@/proxy';
 import { FIXTURE_TODAY, FIXTURE_USER_ID, makeOsPayload } from './fixtures/os-payload';
@@ -183,5 +184,19 @@ describe('MalexOS v2.6 quality, 24/7 stability & backend hardening', () => {
     expect(isDesktopAuthBypass('/api/focus', 'PUT', 'Bearer mlxd_live_token_123456')).toBe(true);
     expect(isDesktopAuthBypass('/api/profile', 'PATCH', null)).toBe(false);
     expect(isDesktopAuthBypass('/api/profile', 'PATCH', 'Bearer not-a-desktop-token')).toBe(false);
+  });
+
+  it('contains zero trading presets or references in default Lock-In presets', () => {
+    for (const preset of DEFAULT_LOCK_IN_PRESETS) {
+      expect(preset.key.toLowerCase()).not.toContain('trading');
+      expect(preset.label.toLowerCase()).not.toContain('trading');
+    }
+    expect(DEFAULT_LOCK_IN_PRESETS.map((p) => p.key)).toEqual([
+      'malex-math',
+      'khan-academy',
+      'ged-prep',
+      'coding',
+      'reading',
+    ]);
   });
 });

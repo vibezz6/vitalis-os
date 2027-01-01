@@ -25,11 +25,6 @@ public enum PrivacyBlacklist {
         "wellsfargo",
         "citi.com",
         "capitalone",
-        "schwab",
-        "fidelity",
-        "vanguard",
-        "robinhood",
-        "coinbase",
         "paypal.com",
         "stripe.com/dashboard",
         "banking"
