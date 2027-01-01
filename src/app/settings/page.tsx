@@ -78,6 +78,8 @@ type SectionId = (typeof SECTIONS)[number]['id'];
 
 const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
 const CARD = 'flex scroll-mt-32 flex-col gap-5 rounded-2xl border border-outline-subtle bg-surface/85 p-5 sm:p-6';
+const SECTION_CARD =
+  'flex scroll-mt-32 flex-col gap-5 rounded-2xl border border-outline-subtle bg-surface p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] sm:p-6';
 const CARD_TITLE = 'font-headline text-[20px] leading-6 text-on-surface';
 const CARD_DESC = 'font-body text-[13px] leading-5 text-on-surface-muted';
 const BLOCK_TITLE = 'font-body text-[14px] leading-5 font-medium text-on-surface';
@@ -301,7 +303,7 @@ function SettingsView() {
                 href={`#${section.id}`}
                 onClick={() => setActive(section.id)}
                 aria-current={isActive ? 'location' : undefined}
-                className={`inline-flex min-h-11 shrink-0 items-center rounded-full border px-3.5 font-body text-[13px] leading-5 font-medium transition-colors duration-100 lg:-ml-px lg:min-h-0 lg:rounded-none lg:border-0 lg:border-l lg:px-0 lg:py-2 lg:pl-4 lg:text-[14px] ${FOCUS} ${
+                className={`inline-flex min-h-11 shrink-0 items-center rounded-full border px-3.5 font-body text-[13px] leading-5 font-medium transition-colors duration-100 lg:-ml-px lg:rounded-none lg:border-0 lg:border-l lg:px-0 lg:py-2 lg:pl-4 lg:text-[14px] ${FOCUS} ${
                   isActive
                     ? 'border-outline bg-surface-container-high text-on-surface lg:border-primary lg:bg-transparent'
                     : 'border-outline-subtle bg-surface text-on-surface-muted hover:text-on-surface lg:border-transparent lg:bg-transparent'
@@ -449,7 +451,7 @@ function WhoopCard({ data, whoopParam }: { data: OSPayload; whoopParam: string |
       : { label: 'Disconnected', dot: 'bg-outline' };
 
   return (
-    <section id="whoop-sync" aria-labelledby="whoop-sync-title" className={CARD}>
+    <section id="whoop-sync" aria-labelledby="whoop-sync-title" className={SECTION_CARD}>
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div className="flex flex-col gap-1">
           <h2 id="whoop-sync-title" className={CARD_TITLE}>
@@ -457,7 +459,7 @@ function WhoopCard({ data, whoopParam }: { data: OSPayload; whoopParam: string |
           </h2>
           <p className={CARD_DESC}>Recovery, sleep, strain, and workouts from your WHOOP account.</p>
         </div>
-        <span className="inline-flex items-center gap-2 rounded-full border border-outline-subtle bg-surface-container-low px-3 py-1 font-body text-[12px] leading-4 font-medium text-on-surface">
+        <span className="inline-flex min-h-11 items-center gap-2 rounded-full border border-outline-subtle bg-surface-container-low px-3 font-body text-[12px] leading-4 font-medium text-on-surface">
           <span aria-hidden="true" className={`h-2 w-2 rounded-full ${status.dot}`} />
           {status.label}
         </span>
@@ -502,33 +504,35 @@ function WhoopCard({ data, whoopParam }: { data: OSPayload; whoopParam: string |
         </div>
       ) : null}
 
-      <div className="flex flex-wrap items-center justify-between gap-4 border-t border-outline-subtle pt-4">
-        <div className="flex flex-col gap-1">
-          <span className={LABEL}>Last synced</span>
-          <span className="font-mono text-[14px] leading-5 text-on-surface tabular-nums">
-            {formatLastSynced(lastSyncedAt, data.timezone)}
+      <div className="flex flex-col gap-4 border-t border-outline-subtle pt-4">
+        <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div>
+            <dt className={LABEL}>Last synced</dt>
+            <dd className="font-mono text-[14px] tabular-nums text-on-surface">
+              {formatLastSynced(lastSyncedAt, data.timezone)}
+            </dd>
+          </div>
+          <div>
+            <dt className={LABEL}>Last webhook</dt>
+            <dd className="font-mono text-[14px] tabular-nums text-on-surface">
+              {lastWebhookAt ? formatLastSynced(lastWebhookAt, data.timezone) : 'None yet'}
+            </dd>
+          </div>
+          <div>
+            <dt className={LABEL}>Health</dt>
+            <dd className="font-mono text-[14px] tabular-nums text-on-surface">{syncHealthStatus}</dd>
+          </div>
+        </dl>
+        {usingFallbackEncryptionKey ? (
+          <span className="font-body text-[12px] leading-4 text-on-surface-muted">
+            Using client-secret fallback key — set WHOOP_TOKEN_ENCRYPTION_KEY for rotation safety
           </span>
-          {lastWebhookAt ? (
-            <span className={MONO}>Last webhook · {formatRelativeTime(lastWebhookAt)}</span>
-          ) : null}
-          <span className={MONO}>
-            Last sync · {lastSyncedAt ? formatLastSynced(lastSyncedAt, data.timezone) : 'None yet'}
-            {' · '}
-            Last webhook · {lastWebhookAt ? formatLastSynced(lastWebhookAt, data.timezone) : 'None yet'}
-            {' · '}
-            {syncHealthStatus}
-          </span>
-          {usingFallbackEncryptionKey ? (
-            <span className="font-body text-[12px] leading-4 text-on-surface-muted">
-              Using client-secret fallback key — set WHOOP_TOKEN_ENCRYPTION_KEY for rotation safety
-            </span>
-          ) : null}
-        </div>
+        ) : null}
         <button
           type="button"
           onClick={() => void handleSync('incremental')}
           disabled={busy || !connected}
-          className={BTN_PRIMARY}
+          className={`${BTN_PRIMARY} self-start`}
         >
           <RefreshCw className={`h-4 w-4 ${incrementalBusy ? 'animate-spin' : ''}`} aria-hidden="true" />
           {incrementalBusy ? 'Syncing…' : 'Sync now'}
@@ -773,7 +777,7 @@ function WeighInCard({ data }: { data: OSPayload }) {
   }
 
   return (
-    <div className="flex flex-col gap-4 rounded-xl border border-outline-subtle bg-surface-container-lowest/60 px-4 py-3.5">
+    <div className="flex flex-col gap-4 rounded-xl border border-outline-subtle bg-surface-container-low p-4">
       <div className="flex flex-col gap-1">
         <h3 className={BLOCK_TITLE}>Weigh-in</h3>
         <p className={CARD_DESC}>Log today&apos;s weight. Body fat and a short note are optional.</p>
@@ -792,7 +796,7 @@ function WeighInCard({ data }: { data: OSPayload }) {
               autoComplete="off"
               value={weight}
               onChange={(event) => setWeight(event.target.value)}
-              className={INPUT_NUM}
+              className={`${INPUT_NUM} min-h-11`}
             />
           </Field>
           <Field id="settings-weigh-fat" label="Body fat (%)">
@@ -808,7 +812,7 @@ function WeighInCard({ data }: { data: OSPayload }) {
               placeholder="Optional"
               value={bodyFat}
               onChange={(event) => setBodyFat(event.target.value)}
-              className={INPUT_NUM}
+              className={`${INPUT_NUM} min-h-11`}
             />
           </Field>
           <Field id="settings-weigh-note" label="Note">
@@ -821,7 +825,7 @@ function WeighInCard({ data }: { data: OSPayload }) {
               placeholder="Optional"
               value={note}
               onChange={(event) => setNote(event.target.value)}
-              className={INPUT}
+              className={`${INPUT} min-h-11`}
             />
           </Field>
         </div>
@@ -920,7 +924,7 @@ function ProfileCard({ data }: { data: OSPayload }) {
   const stepperButton = `inline-flex h-11 w-11 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low font-mono text-[16px] text-on-surface transition-colors duration-100 hover:border-outline hover:bg-surface-container-high disabled:cursor-not-allowed disabled:opacity-40 ${FOCUS}`;
 
   return (
-    <section id="profile-goals" aria-labelledby="profile-goals-title" className={CARD}>
+    <section id="profile-goals" aria-labelledby="profile-goals-title" className={SECTION_CARD}>
       <header className="flex flex-col gap-1">
         <h2 id="profile-goals-title" className={CARD_TITLE}>
           Hydration &amp; Profile
@@ -1033,9 +1037,14 @@ function ProfileCard({ data }: { data: OSPayload }) {
                   </button>
                 </div>
                 <p className="font-mono text-[13px] leading-5 text-on-surface-variant tabular-nums" aria-live="polite">
-                  {bottle != null
-                    ? `${goal} × ${bottle} ml = ${formatLiters(goal * bottle)} / day`
-                    : 'Enter a bottle size from 100 to 2000 ml'}
+                  {bottle != null ? (
+                    <>
+                      {goal} × {bottle} ml ={' '}
+                      <span className="text-water-cyan">{formatLiters(goal * bottle)} / day</span>
+                    </>
+                  ) : (
+                    'Enter a bottle size from 100 to 2000 ml'
+                  )}
                 </p>
               </div>
             </div>
@@ -1115,7 +1124,7 @@ function ProfileCard({ data }: { data: OSPayload }) {
             {bodyStats.map((stat) => (
               <div key={stat.label} className="flex min-w-0 flex-col gap-0.5">
                 <dt className="font-body text-[12px] text-on-surface-muted">{stat.label}</dt>
-                <dd className="font-mono text-[13px] text-on-surface-variant tabular-nums">{stat.value}</dd>
+                <dd className="font-mono text-[16px] tabular-nums text-on-surface">{stat.value}</dd>
               </div>
             ))}
           </dl>
@@ -1291,7 +1300,7 @@ function LifeOSCard({ data }: { data: OSPayload }) {
   }
 
   return (
-    <section id="life-os" aria-labelledby="life-os-title" className={CARD}>
+    <section id="life-os" aria-labelledby="life-os-title" className={SECTION_CARD}>
       <header className="flex flex-col gap-1">
         <h2 id="life-os-title" className={CARD_TITLE}>
           Life OS
@@ -1698,7 +1707,7 @@ function CommitmentsCard({ data }: { data: OSPayload }) {
     const confirming = confirmDeleteId === row.id;
     const busy = busyId === row.id;
     return (
-      <li key={row.id} className="flex flex-col gap-2 px-3.5 py-3">
+      <li key={row.id} className="flex min-h-11 flex-col gap-2 px-3.5 py-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex min-w-0 flex-col gap-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -1817,7 +1826,7 @@ function CommitmentsCard({ data }: { data: OSPayload }) {
   }
 
   return (
-    <section id="commitments" aria-labelledby="commitments-title" className={CARD}>
+    <section id="commitments" aria-labelledby="commitments-title" className={SECTION_CARD}>
       <header className="flex flex-col gap-1">
         <h2 id="commitments-title" className={CARD_TITLE}>
           Commitments
@@ -1826,21 +1835,21 @@ function CommitmentsCard({ data }: { data: OSPayload }) {
       </header>
 
       <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <div className="flex flex-col gap-1 rounded-xl border border-outline-subtle bg-surface-container-low/60 p-4">
+        <div className="flex flex-col gap-1 rounded-2xl border border-outline-subtle bg-surface-container-low p-4">
           <dt className={LABEL}>Monthly burn</dt>
-          <dd className="font-mono text-[16px] leading-6 text-on-surface tabular-nums">
+          <dd className="font-mono text-[20px] tabular-nums text-on-surface">
             {formatUsdFromCents(Math.round(monthlyBurnCents))}
           </dd>
         </div>
-        <div className="flex flex-col gap-1 rounded-xl border border-outline-subtle bg-surface-container-low/60 p-4">
+        <div className="flex flex-col gap-1 rounded-2xl border border-outline-subtle bg-surface-container-low p-4">
           <dt className={LABEL}>Annualized burn</dt>
-          <dd className="font-mono text-[16px] leading-6 text-on-surface tabular-nums">
+          <dd className="font-mono text-[20px] tabular-nums text-on-surface">
             {formatUsdFromCents(Math.round(monthlyBurnCents * 12))}
           </dd>
         </div>
-        <div className="flex flex-col gap-1 rounded-xl border border-outline-subtle bg-surface-container-low/60 p-4">
+        <div className="flex flex-col gap-1 rounded-2xl border border-outline-subtle bg-surface-container-low p-4">
           <dt className={LABEL}>Due in 7d</dt>
-          <dd className="font-mono text-[16px] leading-6 text-on-surface tabular-nums">{dueIn7d}</dd>
+          <dd className="font-mono text-[20px] tabular-nums text-on-surface">{dueIn7d}</dd>
         </div>
       </dl>
 
@@ -1874,10 +1883,10 @@ function CommitmentsCard({ data }: { data: OSPayload }) {
         <form
           onSubmit={(event) => void handleCreate(event)}
           noValidate
-          className="flex flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-low/60 p-4"
+          className="flex flex-col gap-4 rounded-xl border border-outline-subtle bg-surface-container-low p-4"
         >
           <h3 className={BLOCK_TITLE}>Add commitment</h3>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field id="commitment-name" label="Name">
               <input
                 id="commitment-name"
@@ -2322,7 +2331,7 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
   }
 
   return (
-    <section id="exercises-data" aria-labelledby="exercises-data-title" className={CARD}>
+    <section id="exercises-data" aria-labelledby="exercises-data-title" className={SECTION_CARD}>
       <header className="flex flex-col gap-1">
         <h2 id="exercises-data-title" className={CARD_TITLE}>
           Exercises &amp; Data
@@ -2577,13 +2586,14 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
         <FeedbackLine feedback={feedback} />
       </div>
 
-      <footer className="flex flex-col gap-2 border-t border-outline-subtle pt-4">
-        <div className="flex flex-wrap items-center gap-2">
+      <footer className="flex flex-col gap-4 border-t border-outline-subtle pt-5">
+        <h3 className={BLOCK_TITLE}>Backup & export</h3>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <a
             href="/api/export?format=json"
             download
             onClick={recordLocalExport}
-            className={BTN_SECONDARY}
+            className={`${BTN_SECONDARY} w-full`}
           >
             <Download className="h-4 w-4" aria-hidden="true" />
             Export JSON backup
@@ -2592,7 +2602,7 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
             href="/api/export?format=csv"
             download
             onClick={recordLocalExport}
-            className={BTN_SECONDARY}
+            className={`${BTN_SECONDARY} w-full`}
           >
             <Download className="h-4 w-4" aria-hidden="true" />
             Export daily CSV
@@ -2601,7 +2611,7 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
             href="/api/export?format=md-zip"
             download
             onClick={recordLocalExport}
-            className={BTN_SECONDARY}
+            className={`${BTN_SECONDARY} w-full`}
           >
             <Download className="h-4 w-4" aria-hidden="true" />
             Journal Markdown (.zip)
@@ -2621,7 +2631,7 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
                 }
               })();
             }}
-            className={BTN_SECONDARY}
+            className={`${BTN_SECONDARY} w-full`}
           >
             {digestCopied ? 'Copied 7d digest' : 'Copy last 7 days (Markdown)'}
           </button>
@@ -2679,7 +2689,7 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
                   {plural(restoreTotalRows, 'row', 'rows')}
                 </p>
                 {restoreCounts.length > 0 ? (
-                  <ul className="flex flex-col gap-1">
+                  <ul className="grid grid-cols-2 gap-x-4 gap-y-1">
                     {restoreCounts.map((row) => (
                       <li key={row.table} className={`${MONO} flex items-center justify-between gap-3`}>
                         <span>{row.table}</span>

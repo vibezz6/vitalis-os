@@ -2,15 +2,19 @@
 
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
 import { useOS } from '@/components/OSProvider';
+import {
+  CARD_CLASS,
+  FOCUS_CLASS,
+  HEADLINE_MD_CLASS,
+  INSET_CLASS,
+  INPUT_CLASS,
+  PRIMARY_PILL_CLASS,
+  QUIET_PILL_CLASS,
+} from '@/components/ui/tokens';
 import { formatDateShort } from '@/lib/format';
 import type { Goal, Task } from '@/types/os';
 
-const FOCUS_CLASS =
-  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
-const INPUT_CLASS = `min-h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline sm:text-[14px] ${FOCUS_CLASS}`;
-const PRIMARY_PILL_CLASS = `inline-flex min-h-11 shrink-0 items-center justify-center rounded-full bg-primary px-4 text-[14px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`;
-const QUIET_PILL_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full px-2.5 font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:opacity-50 ${FOCUS_CLASS}`;
-const CHECK_CLASS = `inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border border-outline-subtle bg-surface-container-low text-on-surface transition-colors duration-100 hover:border-outline ${FOCUS_CLASS}`;
+const CHECK_CLASS = `inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-on-surface transition-colors duration-100 ${FOCUS_CLASS}`;
 const META_CHIP_CLASS =
   'inline-flex max-w-full truncate rounded-full border border-outline-subtle px-2 py-0.5 font-body text-[11px] text-on-surface-muted';
 
@@ -535,9 +539,9 @@ export function TodayTasksPanel() {
   const openSlot = freeSlot();
 
   return (
-    <section className="rounded-2xl border border-outline-subtle bg-surface/85 p-5 sm:p-6">
+    <section className={CARD_CLASS}>
       <div className="flex items-baseline justify-between gap-3">
-        <h2 className="font-headline text-[20px] leading-6 text-on-surface">Today’s three</h2>
+        <h2 className={HEADLINE_MD_CLASS}>Today’s three</h2>
         <p className="font-mono text-[12px] tabular-nums text-on-surface-muted">
           {todayMits.filter((task) => task.status === 'done').length}/3
         </p>
@@ -546,7 +550,7 @@ export function TodayTasksPanel() {
       {undo ? (
         <div
           role="status"
-          className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-outline-subtle bg-surface-container-low px-3 py-2"
+          className={`${INSET_CLASS} mt-3 flex flex-wrap items-center justify-between gap-2 px-3 py-2`}
         >
           <p className="min-w-0 truncate font-body text-[13px] text-on-surface-variant">
             {undo.kind === 'archive'
@@ -578,11 +582,18 @@ export function TodayTasksPanel() {
           return (
             <li
               key={slot}
-              className="rounded-xl border border-outline-subtle bg-surface-container-low px-2 py-1.5"
+              className={`grid grid-cols-[2.5rem_minmax(0,1fr)] items-start gap-1 rounded-xl border px-2 py-1.5 sm:grid-cols-[2.5rem_minmax(0,1fr)_auto] ${
+                slot === 1
+                  ? 'border-outline bg-surface-container'
+                  : 'border-outline-subtle bg-surface-container-low'
+              }`}
             >
               {task ? (
                 <>
-                  <div className="flex items-start gap-1">
+                  <span className="inline-flex min-h-11 items-center justify-center font-mono text-[13px] tabular-nums text-on-surface-muted">
+                    {String(slot).padStart(2, '0')}
+                  </span>
+                  <div className="flex min-w-0 items-start gap-1">
                     <button
                       type="button"
                       role="checkbox"
@@ -606,19 +617,16 @@ export function TodayTasksPanel() {
                         />
                       ) : (
                         <p
-                          className={`font-body text-[15px] ${
+                          className={`font-body text-[15px] leading-5 text-pretty ${
                             done ? 'text-on-surface-muted line-through' : 'text-on-surface'
                           }`}
                         >
-                          <span className="mr-2 font-mono text-[12px] tabular-nums text-on-surface-muted">
-                            {slot}
-                          </span>
                           {done ? (
                             task.title
                           ) : (
                             <button
                               type="button"
-                              className={`text-left ${FOCUS_CLASS}`}
+                              className={`inline-flex min-h-11 max-w-full items-center text-left ${FOCUS_CLASS}`}
                               onClick={() => beginEdit(task)}
                             >
                               {task.title}
@@ -629,6 +637,8 @@ export function TodayTasksPanel() {
                       <DueDateEditor task={task} />
                       <TaskMetaChips task={task} todayDate={todayDate} goalTitle={goal?.title} />
                     </div>
+                  </div>
+                  <div className="col-span-full flex flex-wrap items-center justify-end gap-1 sm:col-span-1">
                     {showJournalLog ? (
                       <button
                         type="button"
@@ -642,7 +652,7 @@ export function TodayTasksPanel() {
                     <RowMenuButton task={task} />
                   </div>
                   {menuOpen ? (
-                    <div className="flex flex-wrap items-center gap-1 border-t border-outline-subtle px-1 py-1">
+                    <div className={`${INSET_CLASS} col-span-full mt-1 flex flex-col gap-0.5 p-1`}>
                       {!done ? (
                         <>
                           <button
@@ -700,9 +710,9 @@ export function TodayTasksPanel() {
                   ) : null}
                 </>
               ) : (
-                <div className="flex items-center gap-2">
-                  <span className="inline-flex min-h-11 min-w-11 items-center justify-center font-mono text-[13px] tabular-nums text-on-surface-muted">
-                    {slot}
+                <div className="col-span-full flex items-center gap-2">
+                  <span className="inline-flex min-h-11 w-10 items-center justify-center font-mono text-[13px] tabular-nums text-on-surface-muted">
+                    {String(slot).padStart(2, '0')}
                   </span>
                   <input
                     value={slotDrafts[slot]}
@@ -713,7 +723,7 @@ export function TodayTasksPanel() {
                     placeholder={`Add priority ${slot}…`}
                     aria-label={`Add priority ${slot}`}
                     maxLength={200}
-                    className={INPUT_CLASS}
+                    className={`${INPUT_CLASS} border-transparent bg-transparent`}
                   />
                 </div>
               )}
@@ -723,7 +733,7 @@ export function TodayTasksPanel() {
       </ol>
 
       {fromYesterday.length > 0 ? (
-        <div className="mt-5 rounded-xl border border-outline-subtle bg-surface-container-low p-3">
+        <div className={`${INSET_CLASS} mt-5 p-3`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-body text-[14px] font-semibold text-on-surface">
               From earlier ({fromYesterday.length})
@@ -737,12 +747,12 @@ export function TodayTasksPanel() {
               {rolling ? 'Rolling over…' : 'Roll over to today'}
             </button>
           </div>
-          <ul className="mt-2 flex flex-col">
+          <ul className="mt-2 flex flex-col divide-y divide-outline-subtle">
             {fromYesterday.map((task) => {
               const goal = task.goal_id ? goalsById.get(task.goal_id) : undefined;
               const menuOpen = menuId === task.id;
               return (
-                <li key={task.id} className="border-t border-outline-subtle py-1 first:border-t-0">
+                <li key={task.id} className="py-1 hover:bg-surface-container-low">
                   <div className="flex items-start gap-1">
                     <button
                       type="button"
@@ -768,7 +778,7 @@ export function TodayTasksPanel() {
                       ) : (
                         <button
                           type="button"
-                          className={`block max-w-full truncate text-left font-body text-[14px] text-on-surface ${FOCUS_CLASS}`}
+                          className={`inline-flex min-h-11 max-w-full items-center truncate text-left font-body text-[14px] text-on-surface ${FOCUS_CLASS}`}
                           onClick={() => beginEdit(task)}
                         >
                           {task.title}
@@ -785,7 +795,7 @@ export function TodayTasksPanel() {
                     <RowMenuButton task={task} />
                   </div>
                   {menuOpen ? (
-                    <div className="flex flex-wrap items-center gap-1 px-1 py-1">
+                    <div className={`${INSET_CLASS} mt-1 flex flex-col gap-0.5 p-1`}>
                       {openSlot ? (
                         <button
                           type="button"
@@ -900,12 +910,12 @@ export function TodayTasksPanel() {
         {inboxTasks.length === 0 ? (
           <p className="mt-3 font-body text-[13px] text-on-surface-muted">Inbox is clear.</p>
         ) : (
-          <ul className="mt-2 flex flex-col">
+          <ul className="mt-2 flex flex-col divide-y divide-outline-subtle">
             {visibleInbox.map((task) => {
               const goal = task.goal_id ? goalsById.get(task.goal_id) : undefined;
               const menuOpen = menuId === task.id;
               return (
-                <li key={task.id}>
+                <li key={task.id} className="hover:bg-surface-container-low">
                   <div className="flex items-start gap-1">
                     <button
                       type="button"
@@ -931,7 +941,7 @@ export function TodayTasksPanel() {
                       ) : (
                         <button
                           type="button"
-                          className={`block max-w-full truncate text-left font-body text-[14px] text-on-surface ${FOCUS_CLASS}`}
+                          className={`inline-flex min-h-11 max-w-full items-center truncate text-left font-body text-[14px] text-on-surface ${FOCUS_CLASS}`}
                           onClick={() => beginEdit(task)}
                         >
                           {task.title}
@@ -943,7 +953,7 @@ export function TodayTasksPanel() {
                     <RowMenuButton task={task} />
                   </div>
                   {menuOpen ? (
-                    <div className="flex flex-wrap items-center gap-1 px-1 py-1">
+                    <div className={`${INSET_CLASS} mt-1 flex flex-col gap-0.5 p-1`}>
                       <button
                         type="button"
                         className={QUIET_PILL_CLASS}

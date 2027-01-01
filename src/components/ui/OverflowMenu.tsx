@@ -143,7 +143,7 @@ export function OverflowMenu({
           else openMenu(false);
         }}
         onKeyDown={handleTriggerKeyDown}
-        className={`inline-flex h-11 w-11 items-center justify-center rounded-full border border-outline-subtle bg-surface text-[18px] leading-none text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
+        className={`inline-flex h-11 w-11 items-center justify-center rounded-full border border-outline-subtle bg-surface text-[18px] leading-none text-on-surface-muted shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition-[border-color,color,transform] duration-100 hover:border-outline hover:text-on-surface active:scale-[0.985] motion-reduce:active:scale-100 ${FOCUS_CLASS}`}
       >
         <span aria-hidden="true">⋯</span>
       </button>
@@ -154,7 +154,7 @@ export function OverflowMenu({
           role="menu"
           aria-label={triggerLabel}
           onKeyDown={handleMenuKeyDown}
-          className={`absolute top-[calc(100%+0.35rem)] z-40 min-w-[11rem] rounded-2xl border border-outline bg-surface-container p-1 ${
+          className={`absolute top-[calc(100%+0.35rem)] z-40 min-w-[11rem] rounded-2xl border border-outline-subtle bg-surface p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] ${
             align === 'left' ? 'left-0' : 'right-0'
           }`}
         >
@@ -180,9 +180,13 @@ export function OverflowMenu({
                   closeMenu(true);
                 }}
                 className={`flex min-h-11 w-full items-center rounded-xl px-3 text-left font-body text-[13px] transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-40 ${FOCUS_CLASS} ${
-                  quiet
-                    ? 'text-on-surface-muted hover:bg-surface-container-high hover:text-on-surface'
-                    : 'text-on-surface hover:bg-surface-container-high'
+                  index === activeIndex
+                    ? quiet
+                      ? 'bg-surface-container-high text-on-surface'
+                      : 'bg-surface-container-high text-on-surface'
+                    : quiet
+                      ? 'text-on-surface-muted hover:bg-surface-container-high hover:text-on-surface'
+                      : 'text-on-surface hover:bg-surface-container-high'
                 }`}
               >
                 {item.label}

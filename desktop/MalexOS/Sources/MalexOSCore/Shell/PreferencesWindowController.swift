@@ -68,8 +68,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         self.onHotKeysChanged = onHotKeysChanged
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 760),
-            styleMask: [.titled, .closable, .miniaturizable],
+            contentRect: NSRect(x: 0, y: 0, width: 780, height: 560),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
@@ -78,7 +78,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         window.backgroundColor = ObsidianTokens.backgroundNS
         window.appearance = NSAppearance(named: .darkAqua)
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 600, height: 760)
+        window.minSize = NSSize(width: 720, height: 520)
         window.center()
 
         super.init(window: window)

@@ -21,7 +21,9 @@ import type {
 const DURATION_PILLS = [7, 14, 21, 30] as const;
 const BASELINE_DAYS = 7;
 const WASHOUT_DAYS = 7;
-const MIN_PHASE_N = 3;
+const COMPUTE_MIN_PHASE_N = 3;
+const DISPLAY_MIN_PHASE_N = 7;
+const READY_PHASE_N = 14;
 
 const PANEL = 'min-w-0 rounded-2xl border border-outline-subtle bg-surface-container-low';
 const INNER = 'rounded-lg border border-outline-subtle bg-surface-container';
@@ -67,12 +69,22 @@ function inIntervention(experiment: Experiment, dayDate: string): boolean {
   return dayDate >= experiment.start_date && dayDate <= interventionEnd(experiment);
 }
 
+function displayReady(n: number): boolean {
+  return n >= DISPLAY_MIN_PHASE_N;
+}
+
+function phaseHonesty(n: number): string {
+  if (n < DISPLAY_MIN_PHASE_N) return `Need 7 days (n=${n})`;
+  if (n < READY_PHASE_N) return 'Provisional';
+  return 'Ready';
+}
+
 function gated(n: number, value: string): string {
-  return n < MIN_PHASE_N ? '—' : value;
+  return n < DISPLAY_MIN_PHASE_N ? '—' : value;
 }
 
 function recoveryCell(stats: ExperimentPhaseStats): { text: string; tone: string } {
-  if (stats.days < MIN_PHASE_N || stats.avgRecovery == null) {
+  if (stats.days < DISPLAY_MIN_PHASE_N || stats.avgRecovery == null) {
     return { text: '—', tone: 'text-on-surface-muted' };
   }
   return {
@@ -82,14 +94,14 @@ function recoveryCell(stats: ExperimentPhaseStats): { text: string; tone: string
 }
 
 function protocolCell(stats: ExperimentPhaseStats): string {
-  if (stats.days < MIN_PHASE_N || stats.protocolRate == null) return '—';
+  if (stats.days < DISPLAY_MIN_PHASE_N || stats.protocolRate == null) return '—';
   return `${Math.round(stats.protocolRate * 100)}%`;
 }
 
 function protocolDelta(report: ExperimentReport): string {
   if (
-    report.baseline.days < MIN_PHASE_N ||
-    report.intervention.days < MIN_PHASE_N ||
+    report.baseline.days < DISPLAY_MIN_PHASE_N ||
+    report.intervention.days < DISPLAY_MIN_PHASE_N ||
     report.baseline.protocolRate == null ||
     report.intervention.protocolRate == null
   ) {
@@ -199,7 +211,7 @@ export function computeExperimentMacComparison(
     return rollup != null && rollup.blockCount > 0;
   });
 
-  const bothPhasesReady = baseline.days >= MIN_PHASE_N && intervention.days >= MIN_PHASE_N;
+  const bothPhasesReady = baseline.days >= COMPUTE_MIN_PHASE_N && intervention.days >= COMPUTE_MIN_PHASE_N;
   const deltaDeepWorkMin =
     bothPhasesReady && baseline.avgDeepWorkMin != null && intervention.avgDeepWorkMin != null
       ? round1(intervention.avgDeepWorkMin - baseline.avgDeepWorkMin)
@@ -219,8 +231,13 @@ export function computeExperimentMacComparison(
 }
 
 function macMetricCell(days: number, value: number | null): string {
-  if (days < MIN_PHASE_N || value == null) return '—';
+  if (days < DISPLAY_MIN_PHASE_N || value == null) return '—';
   return value.toFixed(1);
+}
+
+function macDeltaCell(daysA: number, daysB: number, delta: number | null): string {
+  if (daysA < DISPLAY_MIN_PHASE_N || daysB < DISPLAY_MIN_PHASE_N || delta == null) return '—';
+  return signed(delta, 1);
 }
 
 function MacComparisonRows({ comparison }: { comparison: ExperimentMacComparison }) {
@@ -230,23 +247,89 @@ function MacComparisonRows({ comparison }: { comparison: ExperimentMacComparison
       label: 'Mac deep work min',
       baseline: macMetricCell(comparison.baseline.days, comparison.baseline.avgDeepWorkMin),
       intervention: macMetricCell(comparison.intervention.days, comparison.intervention.avgDeepWorkMin),
-      delta: comparison.deltaDeepWorkMin != null ? signed(comparison.deltaDeepWorkMin, 1) : '—',
+      delta: macDeltaCell(
+        comparison.baseline.days,
+        comparison.intervention.days,
+        comparison.deltaDeepWorkMin,
+      ),
     },
     {
       label: 'Late-night screen min',
       baseline: macMetricCell(comparison.baseline.days, comparison.baseline.avgLateNightMin),
       intervention: macMetricCell(comparison.intervention.days, comparison.intervention.avgLateNightMin),
-      delta: comparison.deltaLateNightMin != null ? signed(comparison.deltaLateNightMin, 1) : '—',
+      delta: macDeltaCell(
+        comparison.baseline.days,
+        comparison.intervention.days,
+        comparison.deltaLateNightMin,
+      ),
     },
   ];
 
   return (
-    <div className="flex flex-col gap-1">
-      {rows.map((row) => (
-        <p key={row.label} className={`${METRIC} text-on-surface-variant`}>
-          {row.label} · Baseline {row.baseline} · Intervention {row.intervention} · Delta {row.delta}
-        </p>
-      ))}
+    <div className="flex flex-col gap-3">
+      <p className={`${METRIC} text-on-surface-muted`}>
+        Mac · {phaseHonesty(comparison.baseline.days)} baseline · {phaseHonesty(comparison.intervention.days)}{' '}
+        intervention
+      </p>
+      <ul className="flex flex-col gap-3 md:hidden">
+        {rows.map((row) => (
+          <li key={row.label} className={`${INNER} flex flex-col gap-2 p-3`}>
+            <p className="font-body text-[13px] text-on-surface">{row.label}</p>
+            <dl className="grid grid-cols-2 gap-2">
+              <div className="flex flex-col gap-0.5">
+                <dt className={LABEL}>Baseline (n={comparison.baseline.days})</dt>
+                <dd className={`${METRIC} text-on-surface`}>{row.baseline}</dd>
+              </div>
+              <div className="flex flex-col gap-0.5">
+                <dt className={LABEL}>Intervention (n={comparison.intervention.days})</dt>
+                <dd className={`${METRIC} text-on-surface`}>{row.intervention}</dd>
+              </div>
+              <div className="flex flex-col gap-0.5">
+                <dt className={LABEL}>Delta</dt>
+                <dd className={`${METRIC} text-on-surface-variant`}>{row.delta}</dd>
+              </div>
+            </dl>
+          </li>
+        ))}
+      </ul>
+      <div
+        className="hidden overflow-x-auto rounded-lg border border-outline-subtle md:block"
+        role="region"
+        aria-label="Mac before and during comparison"
+        tabIndex={0}
+      >
+        <table className="w-full border-collapse text-left">
+          <caption className="sr-only">Mac deep work and late-night screen comparison</caption>
+          <thead className="bg-surface-container">
+            <tr className="border-b border-outline-subtle">
+              <th scope="col" className="px-3 py-2.5 font-body text-[12px] font-medium text-on-surface-muted">
+                Metric
+              </th>
+              <th scope="col" className="px-3 py-2.5 font-body text-[12px] font-medium text-on-surface-muted">
+                Baseline (n={comparison.baseline.days})
+              </th>
+              <th scope="col" className="px-3 py-2.5 font-body text-[12px] font-medium text-on-surface-muted">
+                Intervention (n={comparison.intervention.days})
+              </th>
+              <th scope="col" className="px-3 py-2.5 font-body text-[12px] font-medium text-on-surface-muted">
+                Delta
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.label} className="border-b border-outline-subtle last:border-b-0">
+                <th scope="row" className="px-3 py-2.5 font-body text-[13px] font-normal text-on-surface">
+                  {row.label}
+                </th>
+                <td className={`px-3 py-2.5 ${METRIC} text-on-surface`}>{row.baseline}</td>
+                <td className={`px-3 py-2.5 ${METRIC} text-on-surface`}>{row.intervention}</td>
+                <td className={`px-3 py-2.5 ${METRIC} text-on-surface-variant`}>{row.delta}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
@@ -338,9 +421,8 @@ export function ExperimentsPanel() {
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
           <h2 className="font-headline text-[20px] leading-[26px] text-on-surface">N-of-1 Lab</h2>
-          <p className="font-body text-[14px] leading-5 text-on-surface-muted">
-            Personal log of N-of-1 trials. Before, during, and after comparisons describe your own days
-            and are not causal proof.
+          <p className="max-w-[65ch] font-body text-[14px] leading-5 text-pretty text-on-surface-muted">
+            Personal log, not causal proof. Before, during, and after comparisons describe your own days.
           </p>
         </div>
         <button
@@ -558,11 +640,28 @@ export function ExperimentsPanel() {
                   <p className={`${METRIC} text-on-surface-muted`}>
                     n={report.baseline.days} baseline days · n={report.intervention.days} intervention days
                     {' · '}
-                    Recovery {report.deltas.recovery != null ? signed(report.deltas.recovery, 0, '%') : '—'}
+                    {phaseHonesty(Math.min(report.baseline.days, report.intervention.days))}
                     {' · '}
-                    HRV {report.deltas.hrv != null ? signed(report.deltas.hrv, 1, ' ms') : '—'}
+                    Recovery{' '}
+                    {displayReady(report.baseline.days) &&
+                    displayReady(report.intervention.days) &&
+                    report.deltas.recovery != null
+                      ? signed(report.deltas.recovery, 0, '%')
+                      : '—'}
                     {' · '}
-                    Focus {report.deltas.focusMin != null ? signed(report.deltas.focusMin, 0, 'm') : '—'}
+                    HRV{' '}
+                    {displayReady(report.baseline.days) &&
+                    displayReady(report.intervention.days) &&
+                    report.deltas.hrv != null
+                      ? signed(report.deltas.hrv, 1, ' ms')
+                      : '—'}
+                    {' · '}
+                    Focus{' '}
+                    {displayReady(report.baseline.days) &&
+                    displayReady(report.intervention.days) &&
+                    report.deltas.focusMin != null
+                      ? signed(report.deltas.focusMin, 0, 'm')
+                      : '—'}
                   </p>
                   <MacComparisonRows comparison={macComparison} />
                   <p className="font-body text-[12px] leading-4 text-on-surface-muted">
@@ -672,7 +771,12 @@ function ActiveExperimentCard({
       baseline: recoveryCell(report.baseline),
       intervention: recoveryCell(report.intervention),
       washout: recoveryCell(report.washout),
-      delta: report.deltas.recovery != null ? signed(report.deltas.recovery, 0, '%') : '—',
+      delta:
+        displayReady(report.baseline.days) &&
+        displayReady(report.intervention.days) &&
+        report.deltas.recovery != null
+          ? signed(report.deltas.recovery, 0, '%')
+          : '—',
     },
     {
       label: 'HRV ms',
@@ -694,7 +798,12 @@ function ActiveExperimentCard({
           report.washout.avgHrv != null ? report.washout.avgHrv.toFixed(1) : '—',
         ),
       },
-      delta: report.deltas.hrv != null ? signed(report.deltas.hrv, 1) : '—',
+      delta:
+        displayReady(report.baseline.days) &&
+        displayReady(report.intervention.days) &&
+        report.deltas.hrv != null
+          ? signed(report.deltas.hrv, 1)
+          : '—',
     },
     {
       label: 'RHR bpm',
@@ -716,7 +825,12 @@ function ActiveExperimentCard({
           report.washout.avgRhr != null ? report.washout.avgRhr.toFixed(1) : '—',
         ),
       },
-      delta: report.deltas.rhr != null ? signed(report.deltas.rhr, 1) : '—',
+      delta:
+        displayReady(report.baseline.days) &&
+        displayReady(report.intervention.days) &&
+        report.deltas.rhr != null
+          ? signed(report.deltas.rhr, 1)
+          : '—',
     },
     {
       label: 'Sleep',
@@ -725,7 +839,7 @@ function ActiveExperimentCard({
           report.baseline.days,
           report.baseline.avgSleepMin != null ? formatMinutes(report.baseline.avgSleepMin) : '—',
         ),
-        tone: report.baseline.days >= MIN_PHASE_N && report.baseline.avgSleepMin != null
+        tone: report.baseline.days >= DISPLAY_MIN_PHASE_N && report.baseline.avgSleepMin != null
           ? 'text-sleep-indigo'
           : 'text-on-surface-muted',
       },
@@ -737,7 +851,7 @@ function ActiveExperimentCard({
             : '—',
         ),
         tone:
-          report.intervention.days >= MIN_PHASE_N && report.intervention.avgSleepMin != null
+          report.intervention.days >= DISPLAY_MIN_PHASE_N && report.intervention.avgSleepMin != null
             ? 'text-sleep-indigo'
             : 'text-on-surface-muted',
       },
@@ -747,11 +861,16 @@ function ActiveExperimentCard({
           report.washout.avgSleepMin != null ? formatMinutes(report.washout.avgSleepMin) : '—',
         ),
         tone:
-          report.washout.days >= MIN_PHASE_N && report.washout.avgSleepMin != null
+          report.washout.days >= DISPLAY_MIN_PHASE_N && report.washout.avgSleepMin != null
             ? 'text-sleep-indigo'
             : 'text-on-surface-muted',
       },
-      delta: report.deltas.sleepMin != null ? signed(report.deltas.sleepMin, 0, 'm') : '—',
+      delta:
+        displayReady(report.baseline.days) &&
+        displayReady(report.intervention.days) &&
+        report.deltas.sleepMin != null
+          ? signed(report.deltas.sleepMin, 0, 'm')
+          : '—',
     },
     {
       label: 'Focus min',
@@ -775,7 +894,12 @@ function ActiveExperimentCard({
           report.washout.avgFocusMin != null ? String(Math.round(report.washout.avgFocusMin)) : '—',
         ),
       },
-      delta: report.deltas.focusMin != null ? signed(report.deltas.focusMin, 0) : '—',
+      delta:
+        displayReady(report.baseline.days) &&
+        displayReady(report.intervention.days) &&
+        report.deltas.focusMin != null
+          ? signed(report.deltas.focusMin, 0)
+          : '—',
     },
     {
       label: 'Protocol %',
@@ -804,9 +928,10 @@ function ActiveExperimentCard({
                 {experiment.hypothesis}
               </p>
             ) : null}
-            <p className={`${METRIC} text-on-surface-muted`}>
-              Personal log · n={report.baseline.days} baseline days · n={report.intervention.days}{' '}
-              intervention days. Deltas describe this trial, not causal proof.
+            <p className={`${METRIC} max-w-[65ch] text-pretty text-on-surface-muted`}>
+              Personal log, not causal proof. n={report.baseline.days} baseline days (
+              {phaseHonesty(report.baseline.days)}) · n={report.intervention.days} intervention days (
+              {phaseHonesty(report.intervention.days)}).
             </p>
           </div>
           <span className="inline-flex items-center rounded-full border border-outline px-2.5 py-1 font-mono text-[11px] leading-4 text-on-surface-variant tabular-nums">

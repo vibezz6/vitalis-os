@@ -41,7 +41,7 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
         window.title = "MalexOS Permissions"
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.backgroundColor = NSColor(calibratedRed: 14 / 255, green: 14 / 255, blue: 14 / 255, alpha: 1)
+        window.backgroundColor = ObsidianTokens.backgroundNS
         window.center()
         self.window = window
         render()

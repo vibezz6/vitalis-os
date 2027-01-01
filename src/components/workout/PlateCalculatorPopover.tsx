@@ -186,7 +186,7 @@ export function PlateCalculatorPopover({
           id={`${uid}-plates`}
           role="dialog"
           aria-label={title}
-          className="absolute left-0 top-[calc(100%+0.35rem)] z-30 w-[min(18.5rem,calc(100vw-2.5rem))] rounded-2xl border border-outline bg-surface-container p-3"
+          className="absolute left-0 top-[calc(100%+0.35rem)] z-30 w-[min(22rem,calc(100vw-4.5rem))] rounded-2xl border border-outline bg-surface-container p-4"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex min-w-0 flex-col gap-0.5">
@@ -242,10 +242,27 @@ export function PlateCalculatorPopover({
             {belowBar ? (
               <p className="font-body text-[13px] text-on-surface-variant">Target is below bar weight.</p>
             ) : (
-              <p className="font-mono text-[13px] tabular-nums text-on-surface">
-                {pills}
-                {breakdown.perSide.length > 0 ? suffix : ''}
-              </p>
+              <>
+                {breakdown.perSide.length > 0 ? (
+                  <ol className="mt-3 flex items-end justify-center gap-1" aria-label="Plates per side">
+                    {breakdown.perSide.flatMap((plate) =>
+                      Array.from({ length: plate.count }, (_, i) => (
+                        <li
+                          key={`${plate.weight}-${i}`}
+                          className="flex w-7 items-center justify-center rounded-sm border border-outline bg-surface-container-high font-mono text-[10px] tabular-nums text-on-surface"
+                          style={{ height: `${28 + plate.weight * 0.7}px` }}
+                        >
+                          {formatLb(plate.weight)}
+                        </li>
+                      )),
+                    )}
+                  </ol>
+                ) : null}
+                <p className="mt-2 text-center font-mono text-[12px] tabular-nums text-on-surface-variant">
+                  {pills}
+                  {breakdown.perSide.length > 0 ? suffix : ''}
+                </p>
+              </>
             )}
             <p className="font-mono text-[11px] tabular-nums text-on-surface-muted">
               Loaded {formatLb(breakdown.exactTotalLb)} lb

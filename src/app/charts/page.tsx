@@ -347,7 +347,7 @@ function AxisTick({ y, label, className = 'text-on-surface-muted' }: { y: number
         y1={y}
         y2={y}
         stroke="currentColor"
-        strokeWidth={1}
+        strokeWidth={0.75}
         className="text-outline-subtle"
       />
       <text
@@ -355,7 +355,7 @@ function AxisTick({ y, label, className = 'text-on-surface-muted' }: { y: number
         y={y}
         textAnchor="end"
         dominantBaseline="middle"
-        fontSize={10}
+        fontSize={11}
         fill="currentColor"
         className={`font-mono tabular-nums ${className}`}
       >
@@ -422,21 +422,34 @@ function parseDayDateParam(value: string | null): string | null {
   return new Date(ms).toISOString().slice(0, 10) === value ? value : null;
 }
 
-function selectedDayReadout(day: CalendarDay | undefined): string {
-  if (!day) return 'No day selected';
-  const date = formatDateShort(day.date);
+function SelectedDayReadout({ day }: { day: CalendarDay | undefined }) {
+  if (!day) {
+    return (
+      <p aria-live="polite" className="font-mono text-[12px] tabular-nums text-on-surface-variant">
+        No day selected
+      </p>
+    );
+  }
   const metric = day.metric;
-  if (!metric) return `${date} · No WHOOP score`;
-  const recovery = num(metric.recovery_score);
-  const hrv = num(metric.hrv_rmssd_milli);
-  const sleep = num(metric.sleep_duration_min);
-  const strain = num(metric.strain);
-  const parts = [date];
-  if (recovery != null) parts.push(`Recovery ${fmt(recovery, 0, '%')}`);
-  if (hrv != null) parts.push(`HRV ${fmt(hrv, 0, ' ms')}`);
-  if (sleep != null) parts.push(`Sleep ${formatMinutes(sleep)}`);
-  if (strain != null) parts.push(`Strain ${fmt(strain, 1)}`);
-  return parts.join(' · ');
+  const recovery = metric ? num(metric.recovery_score) : null;
+  const hrv = metric ? num(metric.hrv_rmssd_milli) : null;
+  const sleep = metric ? num(metric.sleep_duration_min) : null;
+  const strain = metric ? num(metric.strain) : null;
+  return (
+    <p
+      aria-live="polite"
+      className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[12px] tabular-nums text-on-surface-variant"
+    >
+      <span className="text-on-surface">{formatDateShort(day.date)}</span>
+      {recovery != null ? (
+        <span className={getRecoveryColorClass(recovery)}>Recovery {fmt(recovery, 0, '%')}</span>
+      ) : null}
+      {hrv != null ? <span>HRV {fmt(hrv, 0, ' ms')}</span> : null}
+      {sleep != null ? <span className="text-sleep-indigo">Sleep {formatMinutes(sleep)}</span> : null}
+      {strain != null ? <span>Strain {fmt(strain, 1)}</span> : null}
+      {!metric ? <span>No WHOOP score</span> : null}
+    </p>
+  );
 }
 
 function CalendarChart({
@@ -545,7 +558,7 @@ function CalendarChart({
             x={pos === 0 ? PLOT_L : pos === 2 ? PLOT_R : xAt(i, count)}
             y={184}
             textAnchor={pos === 0 ? 'start' : pos === 2 ? 'end' : 'middle'}
-            fontSize={10}
+            fontSize={11}
             fill="currentColor"
           >
             {formatDateShort(days[i].date)}
@@ -553,9 +566,7 @@ function CalendarChart({
         ))}
       </g>
     </svg>
-      <p aria-live="polite" className={`${METRIC_SM} text-on-surface-variant`}>
-        {selectedDayReadout(selectedDay)}
-      </p>
+      <SelectedDayReadout day={selectedDay} />
     </>
   );
 }
@@ -817,43 +828,44 @@ function ChartsContent({
   const selectedDate = chosenDate ?? initialDate ?? defaultDate;
   const selectedIndex = days.findIndex((d) => d.date === selectedDate);
   const selection: DaySelection = { date: selectedDate, index: selectedIndex, select: setChosenDate };
+  const hrvBand = useMemo(
+    () => computeHrvTrendBand(data.allHistoryMetrics, data.todayDate),
+    [data.allHistoryMetrics, data.todayDate],
+  );
 
   return (
     <div className="mt-6 flex flex-col gap-6">
       <VitalsStrip data={data} />
-      <SportsScienceBandStrip data={data} />
       {insights.calibration.isBaselineReady ? null : <CalibrationBar calibration={insights.calibration} />}
-      <DayTelemetryDrawer
-        data={data}
-        selectedDate={selectedDate}
-        syncedDates={navigableDates}
-        onSelect={setChosenDate}
-      />
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
-        <RecoveryCard days={days} selection={selection} strainLoad={insights.strainLoad} />
-        <HrvCard days={days} selection={selection} insights={insights} />
-        <SleepCard
-          days={days}
-          selection={selection}
-          insights={insights}
-          timezone={data.timezone}
-          metrics={data.allHistoryMetrics}
-          primary={data.currentVitals.primary}
-          todayDate={data.todayDate}
-        />
-        <HydrationRecordsCard data={data} selection={selection} />
-      </div>
-
       <ConsistencyHeatmap
         dayArchive={data.dayArchive}
         todayDate={todayDate}
         selectedDate={selectedDate}
         onSelectDate={setChosenDate}
       />
+      <SportsScienceBandStrip data={data} />
 
-      <WeeklySnapshotCard data={data} insights={insights} />
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+        <RecoveryCard days={days} selection={selection} strainLoad={insights.strainLoad} />
+        <HrvCard days={days} selection={selection} insights={insights} hrvBand={hrvBand} />
+      </div>
 
+      <SleepCard
+        days={days}
+        selection={selection}
+        insights={insights}
+        timezone={data.timezone}
+        metrics={data.allHistoryMetrics}
+        primary={data.currentVitals.primary}
+        todayDate={data.todayDate}
+      />
+      <HydrationRecordsCard data={data} selection={selection} />
+      <DayTelemetryDrawer
+        data={data}
+        selectedDate={selectedDate}
+        syncedDates={navigableDates}
+        onSelect={setChosenDate}
+      />
       <MacFocusPhysiologyCard
         todayDate={todayDate}
         timezone={data.timezone}
@@ -862,10 +874,15 @@ function ChartsContent({
         metrics={data.allHistoryMetrics}
         desktopConnected={Boolean(data.desktopStatus?.connected)}
       />
-
+      <WeeklySnapshotCard data={data} insights={insights} />
       <BodyMetricsPanel data={data} />
-
       <PersonalIntelligence insights={insights} />
+      <Link
+        href="/charts?view=lab"
+        className={`inline-flex min-h-11 items-center self-start font-body text-[13px] text-on-surface-variant hover:text-on-surface ${FOCUS}`}
+      >
+        Open N-of-1 Lab →
+      </Link>
     </div>
   );
 }
@@ -905,14 +922,22 @@ function VitalsStrip({ data }: { data: OSPayload }) {
   return (
     <section
       aria-label="Latest physiological snapshot"
-      className={`${PANEL} flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-5 py-4`}
+      className={`${PANEL} flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-5 py-5`}
     >
       <dl className="flex flex-1 flex-wrap items-start gap-x-8 gap-y-3">
         {metrics.map((m) => (
           <div key={m.label} className="flex flex-col gap-1">
             <dt className={LABEL}>{m.label}</dt>
             <dd className="flex items-center gap-2">
-              <span className={`${METRIC_LG} ${m.tone}`}>{m.text(m.value)}</span>
+              <span
+                className={`${
+                  m.label === 'Recovery'
+                    ? 'font-mono text-[28px] leading-8 tabular-nums'
+                    : METRIC_LG
+                } ${m.tone}`}
+              >
+                {m.text(m.value)}
+              </span>
               {m.label === 'Recovery' && primary.user_calibrating === true ? (
                 <span className={BADGE}>Calibrating</span>
               ) : null}
@@ -1202,7 +1227,12 @@ function HeaderMetric({
   );
 }
 
-function HrvCard({ days, selection, insights }: ChartProps & { insights: PersonalInsights }) {
+function HrvCard({
+  days,
+  selection,
+  insights,
+  hrvBand,
+}: ChartProps & { insights: PersonalInsights; hrvBand: HrvTrendBandSummary }) {
   const count = days.length;
   const { hrv: hrvBase, rhr: rhrBase } = insights.baselines;
   const hrvs = series(days, (m) => m.hrv_rmssd_milli);
@@ -1212,8 +1242,16 @@ function HrvCard({ days, selection, insights }: ChartProps & { insights: Persona
   const latestHrv = hrvBase.latest ?? latestOf(hrvs);
   const latestRhr = rhrBase.latest ?? latestOf(rhrs);
   const baseline = hrvBase.baseline30d;
+  const lowerMs = hrvBand.state !== 'locked' ? hrvBand.lowerMs : null;
+  const upperMs = hrvBand.state !== 'locked' ? hrvBand.upperMs : null;
+  const domainValues = [
+    ...hrvValues,
+    ...(baseline != null ? [baseline] : []),
+    ...(lowerMs != null ? [lowerMs] : []),
+    ...(upperMs != null ? [upperMs] : []),
+  ];
 
-  const [hrvLo, hrvHi] = niceDomain(baseline != null ? [...hrvValues, baseline] : hrvValues, 12, 5, [40, 120]);
+  const [hrvLo, hrvHi] = niceDomain(domainValues, 12, 5, [40, 120]);
   const [rhrLo, rhrHi] = niceDomain(rhrValues, 6, 2, [40, 70]);
   const hrvY = (v: number) => scaleY(v, hrvLo, hrvHi, HRV_TOP, HRV_BOTTOM);
   const rhrY = (v: number) => scaleY(v, rhrLo, rhrHi, RHR_TOP, RHR_BOTTOM);
@@ -1282,6 +1320,16 @@ function HrvCard({ days, selection, insights }: ChartProps & { insights: Persona
           <AxisTick y={HRV_BOTTOM} label={String(hrvLo)} className="text-on-surface" />
           <AxisTick y={RHR_TOP} label={String(rhrHi)} className="text-on-surface-variant" />
           <AxisTick y={RHR_BOTTOM} label={String(rhrLo)} className="text-on-surface-variant" />
+          {lowerMs != null && upperMs != null ? (
+            <rect
+              x={PLOT_L}
+              width={PLOT_R - PLOT_L}
+              y={hrvY(upperMs)}
+              height={Math.max(0, hrvY(lowerMs) - hrvY(upperMs))}
+              className="text-on-surface/8"
+              fill="currentColor"
+            />
+          ) : null}
           {baseline != null ? (
             <line
               x1={PLOT_L}
@@ -1314,6 +1362,11 @@ function HrvCard({ days, selection, insights }: ChartProps & { insights: Persona
               swatch={<span className="w-3 border-t border-dotted border-on-surface-muted" aria-hidden="true" />}
             >
               30d HRV baseline
+            </LegendItem>
+          ) : null}
+          {hrvBand.swcMs != null && hrvBand.state !== 'locked' ? (
+            <LegendItem swatch={<span className="h-2 w-3 bg-on-surface/8" aria-hidden="true" />}>
+              SWC ±{fmt(hrvBand.swcMs, 1)} ms
             </LegendItem>
           ) : null}
         </Legend>
@@ -1418,8 +1471,11 @@ function SleepNeedStrip({ summary }: { summary: SleepNeedDecompositionSummary })
       : (
           [
             { key: 'baseline', label: 'Base', minutes: Math.max(0, latest.baselineMin), className: 'bg-sleep-indigo' },
-            { key: 'strain', label: 'Strain', minutes: Math.max(0, latest.strainMin), className: 'bg-sleep-indigo/65' },
-            { key: 'debt', label: 'Debt', minutes: Math.max(0, latest.debtMin), className: 'bg-sleep-indigo/40' },
+            { key: 'debt', label: 'Debt', minutes: Math.max(0, latest.debtMin), className: 'bg-sleep-indigo/70' },
+            { key: 'strain', label: 'Strain', minutes: Math.max(0, latest.strainMin), className: 'bg-sleep-indigo/50' },
+            ...(latest.napMin > 0
+              ? [{ key: 'nap', label: 'Nap', minutes: latest.napMin, className: 'bg-sleep-indigo/30' }]
+              : []),
           ] as const
         ).filter((segment) => segment.minutes > 0);
 
@@ -1435,7 +1491,7 @@ function SleepNeedStrip({ summary }: { summary: SleepNeedDecompositionSummary })
                 aria-label={`Sleep need parts: ${segments
                   .map((segment) => `${segment.label} ${formatMinutes(segment.minutes)}`)
                   .join(', ')}`}
-                className="flex h-2 w-full gap-0.5 overflow-hidden rounded-lg bg-surface"
+                className="flex h-2.5 w-full gap-0.5 overflow-hidden rounded-full bg-surface"
               >
                 {segments.map((segment) => (
                   <span
@@ -1455,7 +1511,7 @@ function SleepNeedStrip({ summary }: { summary: SleepNeedDecompositionSummary })
                       : signedNeedMinutes(segment.minutes)}
                   </li>
                 ))}
-                {Math.round(latest.napMin) !== 0 ? (
+                {latest.napMin < 0 && Math.round(latest.napMin) !== 0 ? (
                   <li className="text-sleep-indigo">Nap {signedNeedMinutes(latest.napMin)}</li>
                 ) : null}
               </ul>
@@ -1642,7 +1698,7 @@ function SleepBreakdown({
                   type="button"
                   aria-pressed={active}
                   onClick={() => selection.select(n.day_date)}
-                  className={`rounded-lg border px-2 py-1 font-mono text-[11px] leading-4 tabular-nums transition-colors duration-100 ${
+                    className={`min-h-11 rounded-lg border px-3 py-1 font-mono text-[11px] leading-4 tabular-nums transition-colors duration-100 ${FOCUS} ${
                     active
                       ? 'border-outline bg-surface-container-high text-on-surface'
                       : 'border-outline-subtle text-on-surface-muted hover:text-on-surface'
@@ -1898,7 +1954,7 @@ function HydrationRecordsCard({ data, selection }: { data: OSPayload; selection:
                   onPointerEnter={(event) => {
                     if (event.pointerType === 'mouse') selection.select(date);
                   }}
-                  className={`flex w-full flex-col items-center gap-1.5 rounded-lg border px-0.5 py-2 transition-colors duration-100 ${
+                  className={`flex min-h-11 w-full flex-col items-center gap-1.5 rounded-lg border px-0.5 py-2 transition-colors duration-100 ${FOCUS} ${
                     active ? 'border-outline bg-surface-container' : 'border-transparent hover:bg-surface-container'
                   }`}
                 >

@@ -72,7 +72,7 @@ type UndoBanner =
   | { kind: 'promote'; bullet: QuickNoteItem; previousMarkdown: string; promotedMarkdown: string };
 
 const AUTOSAVE_DELAY_MS = 1200;
-const EDITOR_MIN_HEIGHT = 200;
+const EDITOR_MIN_HEIGHT = 280;
 
 const TIME_OF_DAY_LABELS: Record<TimeOfDay, string> = {
   morning: 'Morning',
@@ -100,7 +100,7 @@ const PROMPT_TEMPLATES: Array<{ label: string; markdown: string }> = [
 ];
 
 const inputClass =
-  'min-h-11 w-full rounded-lg border border-outline-subtle bg-surface-container-low px-3 py-2 font-body text-[16px] sm:text-[14px] text-on-surface placeholder:text-on-surface-muted focus:border-outline';
+  'min-h-11 w-full rounded-lg border border-outline-subtle bg-surface-container-low px-3 py-2 font-body text-[16px] sm:text-[14px] text-on-surface placeholder:text-on-surface-muted focus:border-outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
 const quietButtonClass =
   'inline-flex min-h-11 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3.5 py-1.5 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface disabled:opacity-50';
 const textButtonClass =
@@ -110,9 +110,9 @@ const chevronButtonClass =
 const archivePillClass =
   'rounded-full bg-surface-container-high px-2 py-0.5 font-mono text-[11px] tabular-nums';
 const editorSurfaceClass =
-  'block w-full max-w-none min-h-[200px] rounded-xl border border-outline-subtle bg-surface-container-lowest/60 px-4 py-3 font-body text-[16px] sm:text-[14px] leading-[26px] text-on-surface';
+  'block w-full max-w-[68ch] min-h-[280px] rounded-xl border border-outline-subtle bg-surface-container-lowest px-5 py-4 font-body text-[16px] leading-[1.65] text-on-surface [text-wrap:pretty]';
 const inlineTagPillClass =
-  'inline-block rounded-full border border-outline-subtle bg-surface-container-low px-1.5 py-px font-mono text-[11px] text-on-surface-variant';
+  'inline-block rounded-full border border-outline-subtle bg-surface-container-low px-2 py-0.5 font-mono text-[11px] text-on-surface-variant';
 const viewToggleWrapClass =
   'inline-flex rounded-full border border-outline-subtle bg-surface-container-low p-0.5';
 
@@ -961,75 +961,61 @@ function JournalArchive({
 
   return (
     <div className="flex flex-col gap-4 pt-2">
-      <div className="flex flex-col gap-3 lg:hidden">
-        <div className="flex items-center justify-end gap-3">
-          <button
-            type="button"
-            aria-expanded={archiveOpen}
-            aria-controls={`${uid}-archive`}
-            onClick={() => setArchiveOpen((open) => !open)}
-            className={`${quietButtonClass} gap-1.5`}
-          >
-            Archive ({dayArchive.length})
-            <ChevronDown
-              className={`h-3.5 w-3.5 transition-transform duration-150 ${archiveOpen ? 'rotate-180' : ''}`}
-              aria-hidden="true"
-            />
+      <nav
+        aria-label="Journal day navigation"
+        className="flex min-h-11 items-center gap-2 rounded-2xl border border-outline-subtle bg-surface px-2 py-1.5"
+      >
+        <button
+          type="button"
+          aria-label="Previous day"
+          className={chevronButtonClass}
+          onClick={() => onSelectDate(shiftDay(selectedDate, -1))}
+        >
+          <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+        </button>
+        <DatePicker selectedDate={selectedDate} todayDate={todayDate} onSelectDate={onSelectDate} />
+        <button
+          type="button"
+          aria-label="Next day"
+          className={chevronButtonClass}
+          disabled={selectedDate >= todayDate}
+          onClick={() => onSelectDate(shiftDay(selectedDate, 1))}
+        >
+          <ChevronRight className="h-4 w-4" aria-hidden="true" />
+        </button>
+        {selectedDate < todayDate ? (
+          <button type="button" className={quietButtonClass} onClick={() => onSelectDate(todayDate)}>
+            Today
           </button>
-        </div>
-        <nav aria-label="Journal day navigation" className="flex items-center gap-2">
-          <button
-            type="button"
-            className={`${quietButtonClass} shrink-0`}
-            onClick={() => onSelectDate(shiftDay(selectedDate, -1))}
-          >
-            ← Prev
-          </button>
-          <DatePicker selectedDate={selectedDate} todayDate={todayDate} onSelectDate={onSelectDate} />
-          <button
-            type="button"
-            className={`${quietButtonClass} shrink-0`}
-            disabled={selectedDate >= todayDate}
-            onClick={() => onSelectDate(shiftDay(selectedDate, 1))}
-          >
-            Next →
-          </button>
-        </nav>
+        ) : null}
+      </nav>
+
+      <div className="flex items-center justify-end gap-3 lg:hidden">
+        <button
+          type="button"
+          aria-expanded={archiveOpen}
+          aria-controls={`${uid}-archive`}
+          onClick={() => setArchiveOpen((open) => !open)}
+          className={`${quietButtonClass} gap-1.5`}
+        >
+          Archive ({dayArchive.length})
+          <ChevronDown
+            className={`h-3.5 w-3.5 transition-transform duration-150 ${archiveOpen ? 'rotate-180' : ''}`}
+            aria-hidden="true"
+          />
+        </button>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         <aside
           id={`${uid}-archive`}
           aria-label="Day Archive"
-          className={`${archiveOpen ? 'flex' : 'hidden lg:flex'} min-w-0 flex-col gap-4 lg:sticky lg:top-24 lg:col-span-4`}
+          className={`${archiveOpen ? 'flex' : 'hidden lg:flex'} min-w-0 flex-col gap-4 lg:sticky lg:top-[calc(var(--app-chrome-h,87px)+0.75rem)] lg:col-span-4`}
         >
           <div className="hidden items-baseline justify-end gap-3 lg:flex">
             <span className="font-mono text-[12px] tabular-nums text-on-surface-variant">
               {dayArchive.length} {dayArchive.length === 1 ? 'day' : 'days'}
             </span>
-          </div>
-
-          <div className="hidden items-center gap-2 lg:flex">
-            <label htmlFor={`${uid}-date`} className="sr-only">
-              Jump to date
-            </label>
-            <input
-              id={`${uid}-date`}
-              type="date"
-              value={selectedDate}
-              max={todayDate}
-              onChange={(e) => onSelectDate(e.target.value)}
-              className="min-h-10 min-w-0 flex-1 rounded-lg border border-outline-subtle bg-surface-container-low px-3 py-2 font-mono text-[16px] sm:text-[14px] tabular-nums text-on-surface focus:border-outline"
-            />
-            {selectedDate < todayDate ? (
-              <button
-                type="button"
-                className={quietButtonClass}
-                onClick={() => onSelectDate(todayDate)}
-              >
-                Today
-              </button>
-            ) : null}
           </div>
 
           {showSearch ? (
@@ -1047,7 +1033,7 @@ function JournalArchive({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Filter notes, bullets, tags, or subjects"
-                className="min-h-10 w-full rounded-lg border border-outline-subtle bg-surface-container-low py-2 pr-3 pl-9 font-body text-[16px] sm:text-[14px] text-on-surface placeholder:text-on-surface-muted focus:border-outline"
+                className="min-h-11 w-full rounded-lg border border-outline-subtle bg-surface-container-low py-2 pr-3 pl-9 font-body text-[16px] sm:text-[14px] text-on-surface placeholder:text-on-surface-muted focus:border-outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface"
               />
             </search>
           ) : null}
@@ -1153,7 +1139,6 @@ function JournalArchive({
               data={data}
               day={day}
               selectedDate={selectedDate}
-              onSelectDate={onSelectDate}
               onSelectTag={selectTag}
               tagSuggestions={tagSuggestions}
             />
@@ -1188,7 +1173,7 @@ function ArchiveRow({
       type="button"
       onClick={onSelect}
       aria-current={active ? 'date' : undefined}
-      className={`flex min-h-11 w-full flex-col gap-2 rounded-xl border p-4 text-left transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface ${
+      className={`flex min-h-11 w-full flex-col gap-2 rounded-xl border p-3 text-left transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface ${
         active
           ? 'bg-surface-container border-outline'
           : 'bg-surface border-outline-subtle hover:bg-surface-container-low'
@@ -1205,7 +1190,7 @@ function ArchiveRow({
         </span>
       </span>
 
-      <span className="line-clamp-2 font-body text-[13px] leading-5 text-on-surface-variant">
+      <span className="line-clamp-2 font-body text-[13px] leading-5 text-pretty text-on-surface-variant">
         {dayPreview(day.entry)}
       </span>
 
@@ -1254,14 +1239,12 @@ function DayWorkspace({
   data,
   day,
   selectedDate,
-  onSelectDate,
   onSelectTag,
   tagSuggestions,
 }: {
   data: OSPayload;
   day: DaySummary;
   selectedDate: string;
-  onSelectDate: (day: string) => void;
   onSelectTag?: (tag: string) => void;
   tagSuggestions: string[];
 }) {
@@ -1890,26 +1873,9 @@ function DayWorkspace({
     >
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-subtle pb-4">
         <div className="flex min-w-0 items-center gap-2">
-          <button
-            type="button"
-            aria-label="Previous day"
-            className={chevronButtonClass}
-            onClick={() => onSelectDate(shiftDay(selectedDate, -1))}
-          >
-            <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-          </button>
-          <h2 className="min-w-0 truncate font-headline text-[20px] leading-7 text-on-surface">
+          <h2 className="min-w-0 truncate font-headline text-[20px] leading-7 text-balance text-on-surface">
             {formatDateLong(selectedDate)}
           </h2>
-          <button
-            type="button"
-            aria-label="Next day"
-            className={chevronButtonClass}
-            disabled={selectedDate >= todayDate}
-            onClick={() => onSelectDate(shiftDay(selectedDate, 1))}
-          >
-            <ChevronRight className="h-4 w-4" aria-hidden="true" />
-          </button>
           <button
             type="button"
             aria-pressed={draft.pinned}
@@ -1918,36 +1884,6 @@ function DayWorkspace({
           >
             {draft.pinned ? 'Pinned' : 'Pin'}
           </button>
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {draft.day_rating != null ? (
-            <span className={`${archivePillClass} text-on-surface-variant`}>
-              Rating {draft.day_rating}
-            </span>
-          ) : null}
-          {draft.mood ? (
-            <span className={`${archivePillClass} text-on-surface-variant`}>{draft.mood}</span>
-          ) : null}
-          {draft.energy_level != null ? (
-            <span className={`${archivePillClass} text-on-surface-variant`}>
-              Energy {draft.energy_level}
-            </span>
-          ) : (
-            <div role="group" aria-label="Energy 1–5" className="flex items-center gap-1">
-              <span className="font-body text-[11px] text-on-surface-muted">Energy</span>
-              {RATING_VALUES.map((value) => (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={draft.energy_level === value}
-                  onClick={() => update({ energy_level: value })}
-                  className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-2 font-mono text-[11px] tabular-nums text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface"
-                >
-                  {value}
-                </button>
-              ))}
-            </div>
-          )}
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <div role="group" aria-label="Day view" className={viewToggleWrapClass}>
@@ -1963,7 +1899,13 @@ function DayWorkspace({
               </button>
             ))}
           </div>
-          <span role="status" aria-live="polite" className="font-mono text-[11px] text-on-surface-muted">
+          <span
+            role="status"
+            aria-live="polite"
+            className={`font-mono text-[12px] tabular-nums ${
+              dirty && !saving ? 'text-on-surface' : 'text-on-surface-muted'
+            }`}
+          >
             {saveStatus}
           </span>
           {dirty && !saving ? (
@@ -1978,6 +1920,24 @@ function DayWorkspace({
           ) : null}
         </div>
       </header>
+
+      <div className="flex flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-low p-3">
+        <RatingSelector
+          label="Day rating"
+          value={draft.day_rating}
+          onChange={(day_rating) => update({ day_rating })}
+        />
+        <RatingSelector
+          label="Energy"
+          value={draft.energy_level}
+          onChange={(energy_level) => update({ energy_level })}
+        />
+        <RatingSelector
+          label="Focus"
+          value={draft.focus_level}
+          onChange={(focus_level) => update({ focus_level })}
+        />
+      </div>
 
       {saveError ? (
         <p
@@ -2079,7 +2039,9 @@ function DayWorkspace({
                 type="button"
                 aria-pressed={mode === m}
                 onClick={() => setMode(m)}
-                className={viewToggleButtonClass(mode === m)}
+                className={`min-h-11 rounded-full px-3.5 font-body text-[13px] transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface ${
+                  mode === m ? 'bg-surface-container-high text-on-surface' : 'text-on-surface-muted hover:text-on-surface'
+                }`}
               >
                 {m === 'write' ? 'Write' : 'Read'}
               </button>
@@ -2172,53 +2134,11 @@ function DayWorkspace({
           </div>
         ) : null}
 
-        <div className="w-full max-w-none">
-          {mode === 'write' ? (
-            <>
-              <label htmlFor={`${uid}-editor`} className="sr-only">
-                Journal entry for {formatDateLong(selectedDate)}
-              </label>
-              <textarea
-                id={`${uid}-editor`}
-                ref={editorRef}
-                value={draft.markdown}
-                maxLength={40000}
-                readOnly={locked}
-                rows={1}
-                onChange={(e) => update({ markdown: e.target.value })}
-                onKeyDown={onEditorKeyDown}
-                placeholder="Write about this day. Use # for headings and - for lists."
-                className={`${editorSurfaceClass} resize-none overflow-hidden placeholder:text-on-surface-muted focus:border-outline`}
-              />
-            </>
-          ) : (
-            <MarkdownPreview source={draft.markdown} />
-          )}
-        </div>
-
         <fieldset
           disabled={locked}
           className="flex min-w-0 flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-low p-3 sm:p-4"
         >
           <legend className="sr-only">Daily check-in</legend>
-          <div className="flex flex-wrap gap-x-6 gap-y-3">
-            <RatingSelector
-              label="Day Rating"
-              value={draft.day_rating}
-              onChange={(day_rating) => update({ day_rating })}
-            />
-            <RatingSelector
-              label="Energy"
-              value={draft.energy_level}
-              onChange={(energy_level) => update({ energy_level })}
-            />
-            <RatingSelector
-              label="Focus"
-              value={draft.focus_level}
-              onChange={(focus_level) => update({ focus_level })}
-            />
-          </div>
-
           <ControlRow label="Mood">
             {moods.map((mood) => (
               <button
@@ -2279,10 +2199,34 @@ function DayWorkspace({
             </datalist>
           </ControlRow>
         </fieldset>
+
+        <div className="mx-auto w-full max-w-[68ch]">
+          {mode === 'write' ? (
+            <>
+              <label htmlFor={`${uid}-editor`} className="sr-only">
+                Journal entry for {formatDateLong(selectedDate)}
+              </label>
+              <textarea
+                id={`${uid}-editor`}
+                ref={editorRef}
+                value={draft.markdown}
+                maxLength={40000}
+                readOnly={locked}
+                rows={1}
+                onChange={(e) => update({ markdown: e.target.value })}
+                onKeyDown={onEditorKeyDown}
+                placeholder="Write about this day. Use # for headings and - for lists."
+                className={`${editorSurfaceClass} resize-none overflow-hidden placeholder:text-on-surface-muted focus:border-outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface`}
+              />
+            </>
+          ) : (
+            <MarkdownPreview source={draft.markdown} />
+          )}
+        </div>
       </section>
 
       <section aria-label="Biometrics and hydration" className="flex flex-col gap-3 border-t border-outline-subtle pt-6">
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-5">
+        <dl className="grid grid-cols-2 gap-2 sm:grid-cols-5">
           <Metric label="Recovery" tone={getRecoveryColorClass(recovery)}>
             {recovery != null ? `${Math.round(recovery)}%` : '—'}
           </Metric>
@@ -2398,11 +2342,14 @@ function DayWorkspace({
               return (
                 <li
                   key={b.id}
-                  className="group flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2"
+                  className="group flex min-h-11 flex-wrap items-baseline gap-x-3 gap-y-1 py-2.5"
                 >
-                  <span aria-hidden="true" className="font-mono text-sm text-on-surface-muted">
-                    -
-                  </span>
+                  <time
+                    dateTime={b.created_at}
+                    className="w-12 shrink-0 font-mono text-[12px] tabular-nums text-on-surface-muted"
+                  >
+                    {formatTime24(b.created_at, data.timezone)}
+                  </time>
                   {editingId === b.id ? (
                     <form
                       className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
@@ -2441,18 +2388,12 @@ function DayWorkspace({
                   ) : (
                     <>
                       <div
-                        className={`min-w-0 flex-1 basis-40 break-words font-body text-sm leading-6 ${
+                        className={`min-w-0 flex-1 basis-40 break-words font-body text-[15px] leading-6 text-pretty ${
                           b.pending ? 'text-on-surface-variant' : 'text-on-surface'
                         }`}
                       >
                         <InlineNoteText text={b.text} onSelectTag={onSelectTag} />
                       </div>
-                      <time
-                        dateTime={b.created_at}
-                        className="ml-auto font-mono text-[11px] tabular-nums text-on-surface-muted"
-                      >
-                        {formatTime24(b.created_at, data.timezone)}
-                      </time>
                       <OverflowMenu
                         triggerLabel={`More actions for quick note: ${b.text}`}
                         items={[
@@ -2800,7 +2741,7 @@ function Metric({
   children: ReactNode;
 }) {
   return (
-    <div className="flex min-w-0 flex-col gap-0.5">
+    <div className="flex min-w-0 flex-col gap-0.5 rounded-xl border border-outline-subtle bg-surface-container-low px-3 py-2">
       <dt className="font-body text-[11px] text-on-surface-muted">{label}</dt>
       <dd className={`font-mono text-[13px] tabular-nums ${tone}`}>{children}</dd>
     </div>
@@ -2842,10 +2783,10 @@ function RatingSelector({
               aria-pressed={active}
               aria-label={`${label} ${n} of 5`}
               onClick={() => onChange(active ? null : n)}
-              className={`min-h-11 min-w-11 rounded-full border font-mono text-[11px] tabular-nums transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface ${
+              className={`inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border font-mono text-[13px] tabular-nums duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface ${
                 active
-                  ? 'border-primary bg-primary text-on-primary'
-                  : 'border-outline-subtle bg-surface-container text-on-surface-variant hover:text-on-surface'
+                  ? 'border-on-surface bg-on-surface text-background'
+                  : 'border-outline-subtle bg-surface text-on-surface-variant hover:border-outline'
               }`}
             >
               {n}
@@ -3007,27 +2948,27 @@ function MarkdownPreview({ source }: { source: string }) {
           if (block.kind === 'heading') {
             if (block.level === 1) {
               return (
-                <h4 key={i} className="font-headline text-[24px] leading-[30px] text-balance">
+                <h4 key={i} className="font-headline text-[24px] leading-[30px] text-balance text-pretty">
                   {renderInline(block.text)}
                 </h4>
               );
             }
             if (block.level === 2) {
               return (
-                <h4 key={i} className="font-headline text-[20px] leading-7 text-balance">
+                <h4 key={i} className="font-headline text-[20px] leading-7 text-balance text-pretty">
                   {renderInline(block.text)}
                 </h4>
               );
             }
             return (
-              <h5 key={i} className="font-body text-[15px] font-semibold text-on-surface-variant">
+              <h5 key={i} className="font-body text-[15px] font-semibold text-balance text-pretty text-on-surface-variant">
                 {renderInline(block.text)}
               </h5>
             );
           }
           if (block.kind === 'ul') {
             return (
-              <ul key={i} className="flex list-disc flex-col gap-1 pl-5 marker:text-on-surface-muted">
+              <ul key={i} className="flex list-disc flex-col gap-1 pl-5 leading-[1.65] marker:text-on-surface-muted">
                 {block.items.map((text, j) => (
                   <li key={j}>{renderInline(text)}</li>
                 ))}
@@ -3039,7 +2980,7 @@ function MarkdownPreview({ source }: { source: string }) {
               <ol
                 key={i}
                 start={block.start}
-                className="flex list-decimal flex-col gap-1 pl-5 marker:text-on-surface-muted"
+                className="flex list-decimal flex-col gap-1 pl-5 leading-[1.65] marker:text-on-surface-muted"
               >
                 {block.items.map((text, j) => (
                   <li key={j}>{renderInline(text)}</li>
@@ -3048,7 +2989,7 @@ function MarkdownPreview({ source }: { source: string }) {
             );
           }
           return (
-            <p key={i} className="text-pretty">
+            <p key={i} className="leading-[1.65] text-pretty">
               {block.lines.map((line, j) => (
                 <Fragment key={j}>
                   {j > 0 ? <br /> : null}

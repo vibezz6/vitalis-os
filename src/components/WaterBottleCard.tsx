@@ -4,6 +4,14 @@ import { useState } from 'react';
 import { Undo2 } from 'lucide-react';
 import { useOS } from '@/components/OSProvider';
 import {
+  CARD_CLASS,
+  FOCUS_CLASS,
+  MONO_CLASS,
+  PRIMARY_PILL_CLASS,
+  SECONDARY_PILL_CLASS,
+  TITLE_CLASS,
+} from '@/components/ui/tokens';
+import {
   formatBottleAmount,
   formatBottleCount,
   formatBottlesLabel,
@@ -99,7 +107,7 @@ export function WaterBottleCard({ dayDate, variant = 'card' }: WaterBottleCardPr
 
   if (variant === 'inline') {
     return (
-      <div className="flex flex-col gap-2.5 rounded-xl border border-outline-subtle bg-surface-container-low/60 p-3.5">
+      <div className="flex flex-col gap-2.5 rounded-xl border border-outline-subtle bg-surface-container-low p-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-col gap-0.5">
             <div className="flex items-baseline gap-2.5">
@@ -116,14 +124,14 @@ export function WaterBottleCard({ dayDate, variant = 'card' }: WaterBottleCardPr
             <button
               type="button"
               onClick={() => handleAdd(bottleSizeMl)}
-              className="inline-flex min-h-8 items-center justify-center rounded-full bg-surface-container-high border border-outline px-3 font-body text-[12px] font-medium text-on-surface transition-colors duration-100 hover:border-primary"
+              className={`${SECONDARY_PILL_CLASS} px-3`}
             >
               +1 Bottle
             </button>
             <button
               type="button"
               onClick={() => handleAdd(halfBottleMl)}
-              className="inline-flex min-h-8 items-center justify-center rounded-full border border-outline-subtle bg-surface px-2.5 font-mono text-[11px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface"
+              className={`${SECONDARY_PILL_CLASS} px-3 font-mono tabular-nums`}
             >
               +½
             </button>
@@ -132,7 +140,7 @@ export function WaterBottleCard({ dayDate, variant = 'card' }: WaterBottleCardPr
                 type="button"
                 onClick={handleUndo}
                 aria-label={`Undo ${formatBottleAmount(lastLog.amount_ml, bottleSizeMl)}`}
-                className="inline-flex min-h-8 items-center gap-1 rounded-full px-2 text-[11px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface"
+                className={`inline-flex min-h-11 items-center gap-1 rounded-full px-2 text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
               >
                 <Undo2 className="h-3 w-3" aria-hidden="true" />
                 <span>Undo</span>
@@ -185,22 +193,20 @@ export function WaterBottleCard({ dayDate, variant = 'card' }: WaterBottleCardPr
   const useCompactBar = goalBottles > 10;
 
   return (
-    <article className="rounded-2xl bg-surface/85 border border-outline-subtle p-6 flex flex-col gap-3.5">
+    <article className={CARD_CLASS}>
       <header className="flex min-h-6 items-center justify-between gap-2">
-        <h2 className="font-body text-[16px] font-semibold text-on-surface">Water</h2>
+        <h2 className={TITLE_CLASS}>Water</h2>
         {lastLog ? (
           <button
             type="button"
             onClick={handleUndo}
-            className="-my-2 inline-flex min-h-10 items-center gap-1.5 rounded-full px-2 text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface"
+            className={`-my-2 inline-flex min-h-11 items-center gap-1.5 rounded-full px-2 text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
           >
             <Undo2 className="h-3 w-3" aria-hidden="true" />
             <span>Undo {formatBottleAmount(lastLog.amount_ml, bottleSizeMl)}</span>
           </button>
         ) : (
-          <span className="font-mono text-[12px] text-on-surface-muted tabular-nums">
-            {bottleSizeMl}ml bottle
-          </span>
+          <span className={MONO_CLASS}>{bottleSizeMl}ml bottle</span>
         )}
       </header>
 
@@ -208,51 +214,85 @@ export function WaterBottleCard({ dayDate, variant = 'card' }: WaterBottleCardPr
         <p className="font-headline text-[28px] leading-[34px] text-on-surface tabular-nums">
           {formatBottlesLabel(dayMl, goalBottles, bottleSizeMl)}
         </p>
-        <p className="font-mono text-[12px] text-on-surface-muted tabular-nums">
+        <p className={MONO_CLASS}>
           {formatLiters(dayMl)} of {formatLiters(goalMl)}
         </p>
         {paceCue}
       </div>
 
-      {/* Visual Bottle Capsules Bar */}
-      <div
-        role="progressbar"
-        aria-label="Daily water bottles"
-        aria-valuemin={0}
-        aria-valuemax={goalBottles}
-        aria-valuenow={Math.min(goalBottles, Math.round(filledExact * 10) / 10)}
-        aria-valuetext={progressText}
-        className="flex items-center gap-2"
-      >
-        <div className="flex flex-1 items-center gap-1.5">
-          {segmentList.map((state, idx) => (
-            <div
-              key={idx}
-              className={`relative flex-1 overflow-hidden border border-outline-subtle bg-surface-container-high ${
-                useCompactBar ? 'h-3 rounded-sm' : 'h-8 rounded-md'
-              }`}
-            >
+      {useCompactBar ? (
+        <div
+          role="progressbar"
+          aria-label="Daily water bottles"
+          aria-valuemin={0}
+          aria-valuemax={goalBottles}
+          aria-valuenow={Math.min(goalBottles, Math.round(filledExact * 10) / 10)}
+          aria-valuetext={progressText}
+          className="flex items-center gap-2"
+        >
+          <div className="flex flex-1 items-center gap-1.5">
+            {segmentList.map((state, idx) => (
               <div
-                className="absolute inset-x-0 bottom-0 bg-water-cyan transition-[height] duration-150 ease-out"
-                style={{
-                  height: state === 'full' ? '100%' : state === 'half' ? '50%' : '0%',
-                }}
-              />
-            </div>
-          ))}
+                key={idx}
+                className="relative h-3 flex-1 overflow-hidden rounded-sm border border-outline-subtle bg-surface-container-high"
+              >
+                <div
+                  className="absolute inset-x-0 bottom-0 bg-water-cyan transition-[height] duration-150 ease-out"
+                  style={{
+                    height: state === 'full' ? '100%' : state === 'half' ? '50%' : '0%',
+                  }}
+                />
+              </div>
+            ))}
+          </div>
+          {overflowLabel ? (
+            <span className="shrink-0 font-mono text-[12px] text-water-cyan tabular-nums">
+              {overflowLabel}
+            </span>
+          ) : null}
         </div>
-        {overflowLabel ? (
-          <span className="shrink-0 font-mono text-[12px] text-water-cyan tabular-nums">
-            {overflowLabel}
-          </span>
-        ) : null}
-      </div>
+      ) : (
+        <div
+          role="progressbar"
+          aria-label="Daily water bottles"
+          aria-valuemin={0}
+          aria-valuemax={goalBottles}
+          aria-valuenow={Math.min(goalBottles, Math.round(filledExact * 10) / 10)}
+          aria-valuetext={progressText}
+          className="flex items-end gap-2"
+        >
+          <p className="sr-only" aria-live="polite">
+            {progressText}
+          </p>
+          <div className="flex flex-1 items-end gap-1.5">
+            {segmentList.map((state, idx) => (
+              <div
+                key={idx}
+                className={`relative h-11 flex-1 overflow-hidden rounded-md border bg-surface-container-high ${
+                  state === 'empty' ? 'border-outline-subtle' : 'border-water-cyan/40'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-0 bottom-0 bg-water-cyan shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] transition-[height] duration-150 ease-out"
+                  style={{ height: state === 'full' ? '100%' : state === 'half' ? '50%' : '0%' }}
+                />
+              </div>
+            ))}
+          </div>
+          {overflowLabel ? (
+            <span className="shrink-0 font-mono text-[12px] text-water-cyan tabular-nums">
+              {overflowLabel}
+            </span>
+          ) : null}
+        </div>
+      )}
 
       <footer className="flex items-center gap-2 pt-0.5">
         <button
           type="button"
           onClick={() => handleAdd(bottleSizeMl)}
-          className="inline-flex min-h-11 flex-[2] items-center justify-center rounded-full bg-primary px-4 font-body text-[14px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 active:opacity-80"
+          className={`${PRIMARY_PILL_CLASS} flex-[2]`}
         >
           +1 Bottle
         </button>
@@ -260,7 +300,7 @@ export function WaterBottleCard({ dayDate, variant = 'card' }: WaterBottleCardPr
           type="button"
           onClick={() => handleAdd(halfBottleMl)}
           aria-label={`Add half bottle (${halfBottleMl}ml)`}
-          className="inline-flex min-h-11 flex-1 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3 font-mono text-[13px] text-on-surface transition-colors duration-100 hover:border-outline hover:bg-surface-container-high"
+          className={`${SECONDARY_PILL_CLASS} flex-1 font-mono tabular-nums`}
         >
           +½
         </button>

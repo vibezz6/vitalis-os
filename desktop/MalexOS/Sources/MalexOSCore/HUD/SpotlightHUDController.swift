@@ -27,6 +27,7 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
     private var panel: KeyableSpotlightPanel?
     private var hostingController: NSHostingController<SpotlightHUDView>?
     private var resignObserver: NSObjectProtocol?
+    private var keyMonitor: Any?
     private var closeWorkItem: DispatchWorkItem?
     private var contextLoadTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
@@ -82,6 +83,7 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         observeResign(panel)
+        installKeyMonitor()
         loadFrontmostContext()
     }
 
@@ -96,6 +98,7 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
             NotificationCenter.default.removeObserver(resignObserver)
             self.resignObserver = nil
         }
+        removeKeyMonitor()
         panel?.orderOut(nil)
         model.isSaving = false
     }
@@ -145,7 +148,7 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
         hostingController = hosting
 
         let panel = KeyableSpotlightPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 196),
+            contentRect: NSRect(x: 0, y: 0, width: 580, height: 220),
             styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -171,12 +174,59 @@ public final class SpotlightHUDController: NSObject, SpotlightControlling, NSWin
     private func position(_ panel: NSPanel) {
         let screen = NSScreen.main ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let fitting = hostingController?.view.fittingSize ?? NSSize(width: 520, height: 196)
-        let width = max(fitting.width, 520)
-        let height = max(fitting.height, 168)
-        let x = visible.midX - width / 2
-        let y = visible.maxY - (visible.height / 3) - (height / 2)
+        let fitting = hostingController?.view.fittingSize ?? NSSize(width: 580, height: 220)
+        let width: CGFloat = 580
+        let height = max(fitting.height, 188)
+        let x = visible.midX - 290
+        let y = visible.maxY - visible.height * 0.28 - height / 2
         panel.setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
+    }
+
+    private func installKeyMonitor() {
+        removeKeyMonitor()
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.panel?.isKeyWindow == true else { return event }
+            return self.handleKeyEvent(event)
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+    }
+
+    private func handleKeyEvent(_ event: NSEvent) -> NSEvent? {
+        if event.keyCode == 48 {
+            let reverse = event.modifierFlags.contains(.shift)
+            changeMode(SpotlightHUDMode.cycled(from: model.mode, reverse: reverse))
+            return nil
+        }
+        if event.modifierFlags.contains(.command),
+           let chars = event.charactersIgnoringModifiers,
+           let digit = Int(chars),
+           let mode = SpotlightHUDMode.mode(forCommandDigit: digit) {
+            changeMode(mode)
+            return nil
+        }
+        if event.keyCode == 126, model.mode == .search {
+            model.moveSearchSelection(-1)
+            return nil
+        }
+        if event.keyCode == 125, model.mode == .search {
+            model.moveSearchSelection(1)
+            return nil
+        }
+        if event.keyCode == 36 {
+            submit()
+            return nil
+        }
+        if event.keyCode == 53 {
+            dismiss()
+            return nil
+        }
+        return event
     }
 
     private func observeResign(_ panel: NSPanel) {

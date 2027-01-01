@@ -10,9 +10,6 @@ const BALANCE_GROUPS: Array<{ group: MuscleGroup; label: string }> = [
   { group: 'legs', label: 'Legs' },
 ];
 
-const BAR_FILL = '#E5E2E1';
-const BAR_TRACK = '#2B2A2A';
-
 function recencyFor(
   recency: Record<MuscleGroup, MuscleRecency>,
   group: MuscleGroup,
@@ -30,6 +27,14 @@ function formatRecency(days: number | null | undefined): string {
   if (days == null || !Number.isFinite(days)) return '—';
   if (days <= 0) return 'Today';
   return `${days}d ago`;
+}
+
+function freshnessFill(days: number | null): string {
+  if (days == null) return 'bg-outline-subtle';
+  if (days <= 0) return 'bg-on-surface';
+  if (days === 1) return 'bg-on-surface/80';
+  if (days === 2) return 'bg-on-surface/55';
+  return 'bg-on-surface/35';
 }
 
 export function muscleBalanceHint(
@@ -67,7 +72,7 @@ export function MuscleBalanceStrip({ data }: { data: OSPayload }) {
   );
 
   return (
-    <section aria-label="Muscle recency and 7-day volume" className="mt-3 flex flex-col gap-2">
+    <section aria-label="Muscle recency and 7-day volume" className="mt-4 flex flex-col gap-3">
       {!data.whoop.connected ? (
         <p className="font-body text-[13px] text-on-surface-muted">WHOOP not connected</p>
       ) : null}
@@ -75,34 +80,39 @@ export function MuscleBalanceStrip({ data }: { data: OSPayload }) {
         {BALANCE_GROUPS.map(({ group, label }) => {
           const entry = recencyFor(recency, group);
           const sets7d = entry?.recentSets7d ?? 0;
+          const days = entry?.daysSinceTrained ?? null;
+          const rested = isRestedGroup(entry);
+          const fill = freshnessFill(days);
           const widthPct = maxSets > 0 ? Math.round((sets7d / maxSets) * 1000) / 10 : 0;
           return (
-            <div key={group} className="flex min-w-0 flex-col gap-1">
+            <div
+              key={group}
+              className={`flex min-h-11 min-w-0 flex-col gap-1.5 rounded-xl border px-3 py-2.5 ${
+                rested ? 'border-outline bg-surface-container-low' : 'border-outline-subtle bg-surface'
+              }`}
+            >
               <div className="flex items-baseline justify-between gap-2">
-                <span className="font-body text-[12px] text-on-surface">{label}</span>
+                <span className="font-body text-[13px] text-on-surface">{label}</span>
                 <span className="font-mono text-[11px] tabular-nums text-on-surface-muted">
-                  {formatRecency(entry?.daysSinceTrained)}
+                  {formatRecency(days)}
                 </span>
               </div>
               <div
                 aria-hidden="true"
-                className="h-1 w-full overflow-hidden rounded-full"
-                style={{ backgroundColor: BAR_TRACK }}
+                className="h-1.5 w-full overflow-hidden rounded-full bg-surface-container-high"
               >
-                <div
-                  className="h-1 rounded-full"
-                  style={{ width: `${widthPct}%`, backgroundColor: BAR_FILL }}
-                />
+                <div className={`h-full rounded-full ${fill}`} style={{ width: `${widthPct}%` }} />
               </div>
               <span className="font-mono text-[11px] tabular-nums text-on-surface-variant">
                 {sets7d} {sets7d === 1 ? 'set' : 'sets'}
+                {rested ? ' · ready' : ''}
               </span>
             </div>
           );
         })}
       </div>
       {hint ? (
-        <p className="font-body text-[13px] text-on-surface-variant">{hint}</p>
+        <p className="max-w-[65ch] font-body text-[13px] text-pretty text-on-surface-variant">{hint}</p>
       ) : null}
     </section>
   );

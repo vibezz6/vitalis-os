@@ -56,19 +56,16 @@ public final class EveningShutdownSheetController: NSObject, NSWindowDelegate {
         hostingController = hosting
 
         let panel = KeyableEveningPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 520),
-            styleMask: [.titled, .closable, .fullSizeContentView],
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 520),
+            styleMask: [.borderless, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        panel.title = "Close the Day"
-        panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
         panel.isFloatingPanel = true
         panel.level = .floating
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.isMovableByWindowBackground = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isReleasedWhenClosed = false
@@ -85,9 +82,10 @@ public final class EveningShutdownSheetController: NSObject, NSWindowDelegate {
     private func position(_ panel: NSPanel) {
         let screen = NSScreen.main ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let fitting = hostingController?.view.fittingSize ?? NSSize(width: 420, height: 520)
-        let width = max(fitting.width, 420)
-        let height = max(fitting.height, 420)
+        let fitting = hostingController?.view.fittingSize ?? NSSize(width: 640, height: 520)
+        let width: CGFloat = 640
+        let maxHeight = max(320, visible.height - 48)
+        let height = min(max(fitting.height, 420), maxHeight)
         let x = visible.midX - width / 2
         let y = visible.midY - height / 2
         panel.setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
@@ -228,111 +226,140 @@ struct EveningShutdownSheetView: View {
     var onCloseDay: () -> Void
     var onCancel: () -> Void
 
-    private let surface = Color(nsColor: HUDTitleFormatter.color(hex: "#141313"))
-    private let card = Color(nsColor: HUDTitleFormatter.color(hex: "#1C1B1C"))
-    private let hairline = Color(nsColor: HUDTitleFormatter.color(hex: "#2A292D"))
-    private let outline = Color(nsColor: HUDTitleFormatter.color(hex: "#47464B"))
-    private let onSurface = Color(nsColor: HUDTitleFormatter.color(hex: "#E5E2E1"))
-    private let muted = Color(nsColor: HUDTitleFormatter.color(hex: "#9A9695"))
-    private let amber = Color(nsColor: HUDTitleFormatter.color(hex: HUDTitleFormatter.recoveryAmberHex))
-
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Close the Day")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(onSurface)
-
-            field(placeholder: "Wins", text: $model.wins)
-            if model.todayMac != nil {
-                Button("Insert Mac summary", action: onInsertMacSummary)
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(onSurface)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .overlay(Capsule().stroke(hairline, lineWidth: 1))
+            header
+            HStack(alignment: .top, spacing: 12) {
+                leftColumn
+                rightColumn
             }
-
-            field(placeholder: "Open loops", text: $model.loops)
-
-            Text("Tomorrow MIT drafts")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(muted)
-            field(placeholder: "Draft 1", text: $model.draft1)
-            field(placeholder: "Draft 2", text: $model.draft2)
-            field(placeholder: "Draft 3", text: $model.draft3)
-
             ratingBlock(title: "Day", value: model.dayRating) { model.dayRating = $0 }
             ratingBlock(title: "Energy", value: model.energyLevel) { model.energyLevel = $0 }
-
-            if model.unloggedDeepWorkMin >= 25 {
-                Button("Harvest +\(model.unloggedDeepWorkMin)m Mac deep work", action: onHarvest)
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(onSurface)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .overlay(Capsule().stroke(outline, lineWidth: 1))
-                    .disabled(model.isSaving)
-            }
 
             if let feedback = model.feedback, !feedback.isEmpty {
                 Text(feedback)
                     .font(.system(size: 11))
-                    .foregroundStyle(model.feedbackIsError ? amber : muted)
+                    .foregroundStyle(model.feedbackIsError ? ObsidianTokens.recoveryAmber : ObsidianTokens.mutedText)
             }
 
             HStack {
+                ObsidianKeycap("Esc")
                 Button("Cancel", action: onCancel)
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(muted)
+                    .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
                 Spacer()
                 Button("Close the Day", action: onCloseDay)
-                    .buttonStyle(.plain)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(onSurface)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(outline, lineWidth: 1)
-                    )
+                    .buttonStyle(ObsidianPrimaryButtonStyle())
                     .disabled(model.isSaving)
             }
         }
         .padding(16)
-        .frame(width: 420, alignment: .topLeading)
-        .background(surface)
+        .frame(width: 640, alignment: .topLeading)
+        .background(ObsidianTokens.surface)
         .overlay(
             RoundedRectangle(cornerRadius: 16)
-                .stroke(outline, lineWidth: 1)
+                .stroke(ObsidianTokens.hairline, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .onExitCommand(perform: onCancel)
     }
 
-    private func field(placeholder: String, text: Binding<String>) -> some View {
-        TextField(placeholder, text: text)
-            .textFieldStyle(.plain)
+    private var header: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Close the Day")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(ObsidianTokens.primaryText)
+                if let mac = model.todayMac {
+                    Text(HUDTitleFormatter.macEveningSummary(todayMac: mac))
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(ObsidianTokens.mutedText)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+            if model.todayMac != nil {
+                Button("Insert Mac summary", action: onInsertMacSummary)
+                    .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
+            }
+            if model.unloggedDeepWorkMin >= 25 {
+                Button("+\(model.unloggedDeepWorkMin)m · Save", action: onHarvest)
+                    .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
+                    .disabled(model.isSaving)
+            }
+        }
+        .frame(height: 56)
+    }
+
+    private var leftColumn: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            editorCard(placeholder: "Wins", text: $model.wins)
+            editorCard(placeholder: "Open loops", text: $model.loops)
+        }
+        .frame(width: 300, alignment: .topLeading)
+    }
+
+    private var rightColumn: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            mitDraft(slot: "01", text: $model.draft1)
+            mitDraft(slot: "02", text: $model.draft2)
+            mitDraft(slot: "03", text: $model.draft3)
+        }
+        .frame(width: 300, alignment: .topLeading)
+    }
+
+    private func editorCard(placeholder: String, text: Binding<String>) -> some View {
+        TextEditor(text: text)
             .font(.system(size: 13))
-            .foregroundStyle(onSurface)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(card)
+            .foregroundStyle(ObsidianTokens.primaryText)
+            .scrollContentBackground(.hidden)
+            .padding(8)
+            .frame(height: 88)
+            .background(ObsidianTokens.surfaceLow)
             .overlay(
                 RoundedRectangle(cornerRadius: 8)
-                    .stroke(hairline, lineWidth: 1)
+                    .stroke(ObsidianTokens.hairlineSubtle, lineWidth: 1)
             )
             .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(alignment: .topLeading) {
+                if text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(placeholder)
+                        .font(.system(size: 13))
+                        .foregroundStyle(ObsidianTokens.mutedText)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 12)
+                        .allowsHitTesting(false)
+                }
+            }
             .disabled(model.isSaving)
+    }
+
+    private func mitDraft(slot: String, text: Binding<String>) -> some View {
+        HStack(spacing: 8) {
+            Text(slot)
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundStyle(ObsidianTokens.mutedText)
+                .frame(width: 18, alignment: .leading)
+            TextField("Tomorrow MIT", text: text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .foregroundStyle(ObsidianTokens.primaryText)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 36)
+        .background(ObsidianTokens.surfaceLow)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(ObsidianTokens.hairlineSubtle, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .disabled(model.isSaving)
     }
 
     private func ratingBlock(title: String, value: Int?, onSelect: @escaping (Int) -> Void) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(muted)
+                .foregroundStyle(ObsidianTokens.mutedText)
             HStack(spacing: 4) {
                 ForEach(1...5, id: \.self) { rating in
                     Button {
@@ -340,17 +367,18 @@ struct EveningShutdownSheetView: View {
                     } label: {
                         Text("\(rating)")
                             .font(.system(size: 12, weight: .medium, design: .monospaced))
-                            .foregroundStyle(onSurface)
+                            .foregroundStyle(value == rating ? ObsidianTokens.primaryText : ObsidianTokens.mutedText)
                             .monospacedDigit()
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                            .background(value == rating ? card : Color.clear)
+                            .frame(height: 32)
+                            .background(value == rating ? ObsidianTokens.surfaceContainer : Color.clear)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 6)
-                                    .stroke(value == rating ? outline : hairline, lineWidth: 1)
+                                    .stroke(value == rating ? ObsidianTokens.hairline : ObsidianTokens.hairlineSubtle, lineWidth: 1)
                             )
                     }
                     .buttonStyle(.plain)
+                    .modifier(ObsidianHoverFill())
                     .disabled(model.isSaving)
                 }
             }

@@ -17,11 +17,17 @@ const MODES: Array<{ id: HeatmapMode; label: string }> = [
   { id: 'focus', label: 'Focus' },
 ];
 
-const NO_DATA = '#1C1B1C';
+const NO_DATA = 'bg-surface-container-low';
 const RECOVERY_GREEN = '#1FD66C';
 const RECOVERY_AMBER = '#F59E0B';
 const RECOVERY_RED = '#EF4444';
-const MONO_STEPS = ['#1C1B1C', '#2B2A2A', '#47464B', '#9A9695', '#E5E2E1'] as const;
+const MONO_STEPS = [
+  'bg-surface-container-low',
+  'bg-surface-container-high',
+  'bg-outline',
+  'bg-on-surface-muted',
+  'bg-on-surface',
+] as const;
 
 const FOCUS =
   'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
@@ -66,35 +72,39 @@ function recoveryCopy(score: number | null): string {
   return score == null ? '—' : `${Math.round(score)}%`;
 }
 
-function recoveryFill(score: number | null): string {
-  if (score == null) return NO_DATA;
-  if (score >= 67) return RECOVERY_GREEN;
-  if (score >= 34) return RECOVERY_AMBER;
-  return RECOVERY_RED;
+function recoveryFill(score: number | null): { className: string; hex?: string } {
+  if (score == null) return { className: NO_DATA };
+  if (score >= 67) return { className: '', hex: RECOVERY_GREEN };
+  if (score >= 34) return { className: '', hex: RECOVERY_AMBER };
+  return { className: '', hex: RECOVERY_RED };
 }
 
-function protocolFill(day: DaySummary | undefined): string {
-  if (!day || day.habitLoggedCount <= 0 || day.habitCompletionRate == null) return NO_DATA;
+function protocolFill(day: DaySummary | undefined): { className: string } {
+  if (!day || day.habitLoggedCount <= 0 || day.habitCompletionRate == null) return { className: NO_DATA };
   const rate = day.habitCompletionRate;
-  if (rate <= 0) return MONO_STEPS[1];
-  if (rate < 0.34) return MONO_STEPS[1];
-  if (rate < 0.67) return MONO_STEPS[2];
-  if (rate < 1) return MONO_STEPS[3];
-  return MONO_STEPS[4];
+  if (rate <= 0) return { className: MONO_STEPS[1] };
+  if (rate < 0.34) return { className: MONO_STEPS[1] };
+  if (rate < 0.67) return { className: MONO_STEPS[2] };
+  if (rate < 1) return { className: MONO_STEPS[3] };
+  return { className: MONO_STEPS[4] };
 }
 
-function focusFill(day: DaySummary | undefined, peakFocus: number): string {
+function focusFill(day: DaySummary | undefined, peakFocus: number): { className: string } {
   const minutes = day?.focusMinutes ?? 0;
-  if (minutes <= 0) return NO_DATA;
+  if (minutes <= 0) return { className: NO_DATA };
   const scale = Math.max(peakFocus, 1);
   const t = minutes / scale;
-  if (t < 0.25) return MONO_STEPS[1];
-  if (t < 0.5) return MONO_STEPS[2];
-  if (t < 0.75) return MONO_STEPS[3];
-  return MONO_STEPS[4];
+  if (t < 0.25) return { className: MONO_STEPS[1] };
+  if (t < 0.5) return { className: MONO_STEPS[2] };
+  if (t < 0.75) return { className: MONO_STEPS[3] };
+  return { className: MONO_STEPS[4] };
 }
 
-function cellFill(mode: HeatmapMode, day: DaySummary | undefined, peakFocus: number): string {
+function cellFill(
+  mode: HeatmapMode,
+  day: DaySummary | undefined,
+  peakFocus: number,
+): { className: string; hex?: string } {
   if (mode === 'recovery') return recoveryFill(recoveryScore(day));
   if (mode === 'protocol') return protocolFill(day);
   return focusFill(day, peakFocus);
@@ -158,6 +168,7 @@ export function ConsistencyHeatmap({
   const summaryDate = previewDate ?? selectedDate ?? todayDate;
   const summaryDay = byDate.get(summaryDate);
   const modeLabel = MODES.find((item) => item.id === mode)?.label ?? 'Recovery';
+  const showTooltip = previewDate != null;
 
   return (
     <section aria-labelledby="consistency-heatmap" className={`${PANEL} flex flex-col gap-4 p-5 sm:p-6`}>
@@ -187,7 +198,7 @@ export function ConsistencyHeatmap({
         </div>
       </header>
 
-      <div className="-mx-1 overflow-x-auto px-1 pb-1">
+      <div className="relative -mx-1 overflow-x-auto px-1 pb-1">
         <div className="flex min-w-max gap-2">
           <div
             className="grid shrink-0 gap-1 font-mono text-[10px] leading-none text-on-surface-muted tabular-nums"
@@ -214,6 +225,7 @@ export function ConsistencyHeatmap({
               const day = byDate.get(date);
               const selected = selectedDate === date;
               const isToday = date === todayDate;
+              const fill = cellFill(mode, day, peakFocus);
               return (
                 <button
                   key={date}
@@ -229,13 +241,25 @@ export function ConsistencyHeatmap({
                   }
                   className={`min-h-11 min-w-11 rounded-[3px] transition-opacity duration-100 sm:h-3.5 sm:w-3.5 sm:min-h-0 sm:min-w-0 ${FOCUS} ${
                     selected ? 'ring-1 ring-on-surface ring-offset-1 ring-offset-surface-container-low' : ''
-                  } ${isToday && !selected ? 'ring-1 ring-outline' : ''}`}
-                  style={{ backgroundColor: cellFill(mode, day, peakFocus) }}
+                  } ${isToday && !selected ? 'ring-1 ring-outline' : ''} ${fill.className}`}
+                  style={fill.hex ? { backgroundColor: fill.hex } : undefined}
                 />
               );
             })}
           </div>
         </div>
+        {showTooltip ? (
+          <div
+            role="status"
+            className="pointer-events-none absolute bottom-0 left-8 z-20 min-w-[12rem] rounded-xl border border-outline bg-surface-container px-3 py-2 shadow-none"
+          >
+            <p className="font-mono text-[12px] tabular-nums text-on-surface">{formatDateLong(summaryDate)}</p>
+            <p className="font-mono text-[12px] tabular-nums text-on-surface-variant">
+              Recovery {recoveryCopy(recoveryScore(summaryDay))} · Protocol {protocolCopy(summaryDay)} · Focus{' '}
+              {focusCopy(summaryDay)}
+            </p>
+          </div>
+        ) : null}
       </div>
 
       <p aria-live="polite" className={`${METRIC_SM} text-on-surface-variant`}>

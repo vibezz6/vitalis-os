@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { formatLastSyncedCompact } from '@/lib/format';
 
 const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
-const CARD = 'flex scroll-mt-32 flex-col gap-5 rounded-2xl border border-outline-subtle bg-surface/85 p-5 sm:p-6';
+const CARD = 'flex scroll-mt-32 flex-col gap-5 rounded-2xl border border-outline-subtle bg-surface p-5 sm:p-6';
 const CARD_TITLE = 'font-headline text-[20px] leading-6 text-on-surface';
 const CARD_DESC = 'font-body text-[13px] leading-5 text-on-surface-muted';
 const BLOCK_TITLE = 'font-body text-[14px] leading-5 font-medium text-on-surface';
@@ -162,6 +162,7 @@ export function DesktopCompanionCard() {
         : lastSeenAt
           ? `Last seen ${formatLastSyncedCompact(lastSeenAt)}`
           : 'Last seen —';
+  const heartbeatDot = devices.length === 0 || error ? 'bg-outline' : 'bg-on-surface';
 
   return (
     <section id="malexos-desktop" aria-labelledby="malexos-desktop-title" className={CARD}>
@@ -172,8 +173,8 @@ export function DesktopCompanionCard() {
           </h2>
           <p className={CARD_DESC}>Pair a Mac to sync privacy-safe focus categories with WHOOP.</p>
         </div>
-        <span className="inline-flex items-center gap-2 rounded-full border border-outline-subtle bg-surface-container-low px-3 py-1 font-body text-[12px] leading-4 font-medium text-on-surface">
-          <span aria-hidden="true" className="h-2 w-2 rounded-full bg-on-surface" />
+        <span className="inline-flex min-h-11 items-center gap-2 rounded-full border border-outline-subtle bg-surface-container-low px-3 font-body text-[12px] leading-4 font-medium text-on-surface">
+          <span aria-hidden="true" className={`h-2 w-2 rounded-full ${heartbeatDot}`} />
           {heartbeat}
         </span>
       </header>
@@ -196,7 +197,7 @@ export function DesktopCompanionCard() {
           {devices.map((device) => {
             const busy = busyId === device.id;
             return (
-              <li key={device.id} className="flex flex-col gap-3 px-3.5 py-3">
+              <li key={device.id} className="flex min-h-11 flex-col gap-3 px-3.5 py-3">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="font-body text-[14px] text-on-surface">{device.label}</p>
@@ -271,21 +272,29 @@ export function DesktopCompanionCard() {
 
       <div className="flex flex-col gap-3">
         <h3 className={BLOCK_TITLE}>Set up MalexOS.app</h3>
-        <ol className="flex list-decimal flex-col gap-2 pl-5 font-body text-[13px] leading-5 text-on-surface-variant">
-          <li>
+        <ol className="flex flex-col gap-2">
+          <li className="rounded-xl border border-outline-subtle bg-surface-container-low p-4 font-body text-[13px] leading-5 text-on-surface-variant">
+            <span className="font-mono text-[12px] tabular-nums text-on-surface-muted">1 · </span>
             Build &amp; install <span className="font-mono text-[12px] text-on-surface">MalexOS.app</span>{' '}
             (<span className="font-mono text-[12px] text-on-surface">scripts/build-macos-app.sh</span> →{' '}
             <span className="font-mono text-[12px] text-on-surface">desktop/dist/Install MalexOS.command</span>)
           </li>
-          <li>Open MalexOS.app and sign in once — your Mac pairs automatically with zero token copy-paste</li>
-          <li>
+          <li className="rounded-xl border border-outline-subtle bg-surface-container-low p-4 font-body text-[13px] leading-5 text-on-surface-variant">
+            <span className="font-mono text-[12px] tabular-nums text-on-surface-muted">2 · </span>
+            Open MalexOS.app and sign in once — your Mac pairs automatically with zero token copy-paste
+          </li>
+          <li className="rounded-xl border border-outline-subtle bg-surface-container-low p-4 font-body text-[13px] leading-5 text-on-surface-variant">
+            <span className="font-mono text-[12px] tabular-nums text-on-surface-muted">3 · </span>
             Grant optional macOS Screen Recording (for on-demand ⌘⇧V Vision OCR) &amp; Notifications
           </li>
-          <li>Confirm Last seen updates right here and live WHOOP recovery appears in your Menu Bar</li>
+          <li className="rounded-xl border border-outline-subtle bg-surface-container-low p-4 font-body text-[13px] leading-5 text-on-surface-variant">
+            <span className="font-mono text-[12px] tabular-nums text-on-surface-muted">4 · </span>
+            Confirm Last seen updates right here and live WHOOP recovery appears in your Menu Bar
+          </li>
         </ol>
       </div>
 
-      <p className="font-body text-[13px] leading-5 text-on-surface-muted">
+      <p className="max-w-[65ch] font-body text-[13px] leading-5 text-pretty text-on-surface-muted">
         &ldquo;Stores privacy-safe 5-minute app categories only — never screenshots, passwords, or window titles.
         Password managers, banking, and private windows are automatically redacted.&rdquo;
       </p>

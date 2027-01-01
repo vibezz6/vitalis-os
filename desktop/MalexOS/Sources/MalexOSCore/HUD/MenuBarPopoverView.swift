@@ -46,151 +46,158 @@ struct MenuBarPopoverView: View {
     var onOpenPreferences: () -> Void
     var onQuit: () -> Void
 
-    @State private var showFocusRating = false
-
-    private let surface = Color(nsColor: HUDTitleFormatter.color(hex: "#141313"))
-    private let card = Color(nsColor: HUDTitleFormatter.color(hex: "#1C1B1C"))
-    private let hairline = Color(nsColor: HUDTitleFormatter.color(hex: "#2A292D"))
-    private let outline = Color(nsColor: HUDTitleFormatter.color(hex: "#47464B"))
-    private let onSurface = Color(nsColor: HUDTitleFormatter.color(hex: "#E5E2E1"))
-    private let muted = Color(nsColor: HUDTitleFormatter.color(hex: "#919095"))
-    private let water = Color(nsColor: HUDTitleFormatter.color(hex: HUDTitleFormatter.waterCyanHex))
-    private let amber = Color(nsColor: HUDTitleFormatter.color(hex: HUDTitleFormatter.recoveryAmberHex))
-    private let sleep = Color(nsColor: HUDTitleFormatter.color(hex: HUDTitleFormatter.sleepIndigoHex))
+    @State private var showAllHabits = false
+    @State private var hoveredMitID: String?
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 10) {
-                whoopStrip
-                if model.status?.vitals.illnessActive == true {
-                    illnessCallout
+        VStack(spacing: 0) {
+            pinnedHeader
+            Rectangle().fill(ObsidianTokens.hairlineSubtle).frame(height: 1)
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 10) {
+                    whoopHero
+                    if model.status?.vitals.illnessActive == true {
+                        illnessCallout
+                    }
+                    ritualBanner
+                    executionStack
+                    hydrationBar
+                    macHarvestPill
+                    captureRow
                 }
-                morningStrip
-                eveningStrip
-                macSummaryLine
-                focusCard
-                hydrationRow
-                habitsSection
-                mitPreview
-                quickActionGrid
-                footerRow
-                feedbackLine
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
             }
-            .padding(14)
+            Rectangle().fill(ObsidianTokens.hairlineSubtle).frame(height: 1)
+            pinnedChromeStrip
+            pinnedFooter
         }
-        .frame(width: 336, alignment: .topLeading)
-        .frame(maxHeight: 640, alignment: .topLeading)
-        .background(surface)
-        .overlay(
-            RoundedRectangle(cornerRadius: 0)
-                .stroke(hairline, lineWidth: 1)
-        )
-        .onChange(of: model.status?.focus.active?.id) { _, _ in
-            showFocusRating = false
-        }
+        .frame(width: 368)
+        .frame(maxHeight: 640, alignment: .top)
+        .background(ObsidianTokens.surface)
     }
 
-    private var whoopStrip: some View {
+    private var pinnedHeader: some View {
         let vitals = model.status?.vitals
         let score = vitals?.recoveryScore
         let zone = vitals?.recoveryZone ?? .unknown
-        let dot = Color(nsColor: HUDTitleFormatter.recoveryDotColor(zone: zone, recoveryScore: score))
+        let dots = HUDTitleFormatter.sparklineDots(from: model.status?.recentRecoveries)
 
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(dot)
-                    .frame(width: 8, height: 8)
-                Text(HUDTitleFormatter.recoveryText(score))
-                    .font(.system(size: 20, weight: .medium, design: .monospaced))
-                    .foregroundStyle(onSurface)
-                    .monospacedDigit()
-                Spacer(minLength: 0)
-                Text(whoopStatusLabel)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(muted)
+        return HStack(spacing: 8) {
+            Circle()
+                .fill(ObsidianTokens.recoveryColor(zone: zone, score: score))
+                .frame(width: 8, height: 8)
+            Text(HUDTitleFormatter.recoveryText(score))
+                .font(.system(size: 15, weight: .medium, design: .monospaced))
+                .foregroundStyle(ObsidianTokens.primaryText)
+                .monospacedDigit()
+            HStack(spacing: 4) {
+                ForEach(Array(dots.enumerated()), id: \.offset) { _, recovery in
+                    Circle()
+                        .fill(Color(nsColor: HUDTitleFormatter.color(
+                            hex: HUDTitleFormatter.dotHex(zone: recovery.zone, score: recovery.score)
+                        )))
+                        .frame(width: 6, height: 6)
+                        .help(sparklineTooltip(recovery))
+                }
             }
+            Spacer(minLength: 0)
+            Text(whoopStatusLabel)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(ObsidianTokens.mutedText)
+                .lineLimit(1)
+            Button("Sync", action: onSyncWhoop)
+                .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 52)
+    }
 
-            if let budget = HUDTitleFormatter.recoveryBlockBudgetCopy(zone: zone) {
-                HStack(spacing: 8) {
-                    Text(budget)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(muted)
-                    Spacer(minLength: 0)
-                    if zone == .red, (model.status?.tasks.openMitCount ?? 0) > 1 {
-                        Button {
-                            guard !model.isRitualActionInFlight else { return }
-                            onKeepMit1()
-                        } label: {
-                            Text("Keep MIT 1")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(onSurface)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .overlay(
-                                    Capsule().stroke(hairline, lineWidth: 1)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(model.isRitualActionInFlight)
+    private var whoopHero: some View {
+        let vitals = model.status?.vitals
+        let score = vitals?.recoveryScore
+        let zone = vitals?.recoveryZone ?? .unknown
+        let zoneColor = ObsidianTokens.recoveryColor(zone: zone, score: score)
+        let progress = CGFloat(min(100, max(0, score ?? 0)) / 100)
+
+        return ObsidianSectionCard {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 10) {
+                    ZStack {
+                        Circle()
+                            .stroke(ObsidianTokens.hairlineSubtle, lineWidth: 4)
+                        Circle()
+                            .trim(from: 0, to: score == nil ? 0 : progress)
+                            .stroke(zoneColor, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
                     }
+                    .frame(width: 44, height: 44)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(HUDTitleFormatter.recoveryText(score))
+                            .font(.system(size: 28, weight: .medium, design: .monospaced))
+                            .foregroundStyle(ObsidianTokens.primaryText)
+                            .monospacedDigit()
+                        if let budget = HUDTitleFormatter.recoveryBlockBudgetCopy(zone: zone) {
+                            HStack(spacing: 8) {
+                                Text(budget)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(ObsidianTokens.mutedText)
+                                if zone == .red, (model.status?.tasks.openMitCount ?? 0) > 1 {
+                                    Button("Keep MIT 1") {
+                                        guard !model.isRitualActionInFlight else { return }
+                                        onKeepMit1()
+                                    }
+                                    .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
+                                    .disabled(model.isRitualActionInFlight)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(minLength: 0)
                 }
-            }
 
-            recoverySparkline
+                recoverySparkline
 
-            HStack(spacing: 10) {
-                metric(label: "HRV", value: formatHRV(vitals?.hrvMs))
-                metric(label: "RHR", value: formatRHR(vitals?.rhrBpm))
-                metric(label: "Sleep", value: formatSleep(vitals?.sleepMin))
-            }
+                HStack(spacing: 10) {
+                    metric(label: "HRV", value: formatHRV(vitals?.hrvMs))
+                    metric(label: "RHR", value: formatRHR(vitals?.rhrBpm))
+                    metric(label: "Sleep", value: formatSleep(vitals?.sleepMin))
+                }
 
-            if let strainLine = strainLine {
-                Text(strainLine)
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(onSurface)
-                    .monospacedDigit()
-            }
+                if let strain = strainProgress {
+                    Text(strain.label)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(ObsidianTokens.primaryText)
+                        .monospacedDigit()
+                    ObsidianSegmentedBar(
+                        progress: strain.progress,
+                        segments: 10,
+                        fill: zoneColor
+                    )
+                }
 
-            if let sleepLine = sleepNeedLine {
-                Text(sleepLine)
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(sleep)
-                    .monospacedDigit()
-            }
-
-            if let debtLine = sleepDebtLine {
-                Text(debtLine)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(sleep)
-            }
-
-            HStack(spacing: 8) {
-                Text(syncedAgoLabel)
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(muted)
-                    .monospacedDigit()
-                Spacer(minLength: 0)
-                Button(action: onSyncWhoop) {
-                    Text("Sync")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(muted)
+                if let sleepLine = sleepNeedLine {
+                    Text(sleepLine)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(ObsidianTokens.sleepIndigo)
+                        .monospacedDigit()
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
+                        .padding(.vertical, 4)
+                        .background(ObsidianTokens.sleepIndigo.opacity(0.10))
                         .overlay(
-                            Capsule().stroke(hairline, lineWidth: 1)
+                            Capsule().stroke(ObsidianTokens.sleepIndigo.opacity(0.55), lineWidth: 1)
                         )
+                        .clipShape(Capsule())
                 }
-                .buttonStyle(.plain)
+
+                if let debtLine = sleepDebtLine {
+                    Text(debtLine)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(ObsidianTokens.sleepIndigo)
+                }
             }
         }
-        .padding(10)
-        .background(card)
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(hairline, lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     private var whoopStatusLabel: String {
@@ -198,25 +205,26 @@ struct MenuBarPopoverView: View {
             return HUDTitleFormatter.cachedOfflineLabel(cachedAt: model.cachedAt)
         }
         if model.status?.whoop.isStale == true {
-            return "WHOOP · stale"
+            return "stale"
         }
         return "WHOOP"
     }
 
-    private var strainLine: String? {
+    private var strainProgress: (label: String, progress: Double)? {
         guard let vitals = model.status?.vitals else { return nil }
         let live = vitals.strainLive ?? vitals.strain
         guard let live else { return nil }
         let locked = vitals.strainTargetState == "locked" || vitals.strainTarget == nil
         if locked {
-            return "Strain \(HUDTitleFormatter.formatStrain(live)) / 21"
+            return ("\(HUDTitleFormatter.formatStrain(live)) / 21", min(1, live / 21))
         }
         let target = vitals.strainTarget ?? 21
-        var line = "Strain \(HUDTitleFormatter.formatStrain(live)) / \(HUDTitleFormatter.formatStrain(target))"
+        var line = "\(HUDTitleFormatter.formatStrain(live)) / \(HUDTitleFormatter.formatStrain(target))"
         if let remaining = vitals.strainRemaining {
             line += " · \(HUDTitleFormatter.formatStrain(remaining)) left"
         }
-        return line
+        let progress = target > 0 ? min(1, live / target) : 0
+        return (line, progress)
     }
 
     private var sleepNeedLine: String? {
@@ -281,87 +289,54 @@ struct MenuBarPopoverView: View {
         return display.string(from: date)
     }
 
-    private var syncedAgoLabel: String {
-        guard let raw = model.status?.whoop.lastSyncedAt,
-              let date = HUDTitleFormatter.parseTimestamp(raw) else {
-            return "Synced —"
-        }
-        let minutes = max(0, Int(model.now.timeIntervalSince(date) / 60))
-        if minutes < 1 { return "Synced just now" }
-        return "Synced \(minutes)m ago"
-    }
-
     @ViewBuilder
-    private var morningStrip: some View {
+    private var ritualBanner: some View {
         let hour = model.status?.circadian.localHour ?? Calendar.current.component(.hour, from: model.now)
         if model.status != nil, hour < 13, model.status?.rituals?.morningDoneAt == nil {
-            let drafts = model.status?.rituals?.yesterdayTomorrowMitDrafts ?? []
-            VStack(alignment: .leading, spacing: 6) {
+            morningBanner
+        } else if model.status != nil, hour >= 18, model.status?.rituals?.eveningDoneAt == nil {
+            eveningBanner
+        }
+    }
+
+    private var morningBanner: some View {
+        let drafts = model.status?.rituals?.yesterdayTomorrowMitDrafts ?? []
+        return ObsidianSectionCard {
+            VStack(alignment: .leading, spacing: 8) {
                 Text("Morning plan unlocked")
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(onSurface)
+                    .foregroundStyle(ObsidianTokens.primaryText)
                 HStack(spacing: 8) {
-                    Button {
+                    Button("Lock Plan") {
                         guard !model.isRitualActionInFlight else { return }
                         onLockMorningPlan(false)
-                    } label: {
-                        Text("Lock Plan")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(onSurface)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .overlay(Capsule().stroke(outline, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ObsidianPrimaryButtonStyle())
                     .disabled(model.isRitualActionInFlight)
                     if !drafts.isEmpty {
-                        Button {
+                        Button("Promote \(drafts.count) drafts") {
                             guard !model.isRitualActionInFlight else { return }
                             onLockMorningPlan(true)
-                        } label: {
-                            Text("+ Promote \(drafts.count) drafts")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(onSurface)
-                                .lineLimit(1)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .overlay(Capsule().stroke(hairline, lineWidth: 1))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(ObsidianPillButtonStyle())
                         .disabled(model.isRitualActionInFlight)
                     }
                     Spacer(minLength: 0)
                 }
             }
-            .padding(10)
-            .background(card)
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(hairline, lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 8))
         }
     }
 
-    @ViewBuilder
-    private var eveningStrip: some View {
-        let hour = model.status?.circadian.localHour ?? Calendar.current.component(.hour, from: model.now)
-        if model.status != nil, hour >= 18, model.status?.rituals?.eveningDoneAt == nil {
+    private var eveningBanner: some View {
+        ObsidianSectionCard {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("Evening shutdown")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(onSurface)
+                        .foregroundStyle(ObsidianTokens.primaryText)
                     Spacer(minLength: 0)
-                    Button(action: onCloseDay) {
-                        Text("Close the Day")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(onSurface)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .overlay(Capsule().stroke(outline, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
+                    Button("Close the Day", action: onCloseDay)
+                        .buttonStyle(ObsidianPrimaryButtonStyle())
                 }
                 if model.status?.rituals?.dayRating == nil {
                     inlineRating(title: "Day") { rating in
@@ -374,13 +349,6 @@ struct MenuBarPopoverView: View {
                     }
                 }
             }
-            .padding(10)
-            .background(card)
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(hairline, lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 8))
         }
     }
 
@@ -388,7 +356,7 @@ struct MenuBarPopoverView: View {
         HStack(spacing: 4) {
             Text(title)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(muted)
+                .foregroundStyle(ObsidianTokens.mutedText)
                 .frame(width: 48, alignment: .leading)
             ForEach(1...5, id: \.self) { rating in
                 Button {
@@ -397,376 +365,378 @@ struct MenuBarPopoverView: View {
                 } label: {
                     Text("\(rating)")
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(onSurface)
+                        .foregroundStyle(ObsidianTokens.primaryText)
                         .monospacedDigit()
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 4)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(hairline, lineWidth: 1)
-                        )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
                 .disabled(model.isRitualActionInFlight)
             }
         }
     }
 
-    @ViewBuilder
-    private var macSummaryLine: some View {
-        if let status = model.status, let mac = status.todayMac, mac.activeMin > 0 {
-            let unlogged = HUDTitleFormatter.unloggedDeepWorkMinutes(status: status)
-            HStack(spacing: 8) {
-                Text("Mac · \(HUDTitleFormatter.formatMacDuration(minutes: mac.deepWorkMin)) deep work")
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(muted)
-                    .monospacedDigit()
-                Spacer(minLength: 0)
-                if unlogged >= 25 {
-                    Button {
-                        guard !model.isHarvestInFlight else { return }
-                        onHarvestUnlogged()
-                    } label: {
-                        Text("+\(unlogged)m unlogged · Save")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(onSurface)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .overlay(
-                                Capsule().stroke(hairline, lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(model.isHarvestInFlight)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+    private var executionStack: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            focusHero
+            mitPreview
+            habitsSection
         }
     }
 
-    private var illnessCallout: some View {
-        Text("Illness signal is active. Keep today lighter.")
-            .font(.system(size: 12))
-            .foregroundStyle(amber)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(amber.opacity(0.12))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(amber.opacity(0.45), lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-    }
-
-    private var focusCard: some View {
+    private var focusHero: some View {
         let active = model.status?.focus.active
-        return VStack(alignment: .leading, spacing: 8) {
-            Text("Focus")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(muted)
+        return ObsidianSectionCard {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Focus")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(ObsidianTokens.mutedText)
 
-            if let active {
-                Text(active.subject)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(onSurface)
-                    .lineLimit(1)
-                Text(liveFocusClock(active))
-                    .font(.system(size: 22, weight: .medium, design: .monospaced))
-                    .foregroundStyle(onSurface)
-                    .monospacedDigit()
-                HStack(spacing: 6) {
-                    actionButton(
-                        active.pausedAt == nil ? "Pause" : "Resume",
-                        emphasized: true,
-                        action: onPauseResumeFocus
-                    )
-                    actionButton("Finish + Rate (1–5)", emphasized: false) {
-                        showFocusRating.toggle()
+                if let active {
+                    Text(active.subject)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(ObsidianTokens.primaryText)
+                        .lineLimit(1)
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(ObsidianTokens.primaryText)
+                            .frame(width: 6, height: 6)
+                            .opacity(active.pausedAt == nil ? 0.95 : 0.35)
+                        Text(liveFocusClock(active))
+                            .font(.system(size: 28, weight: .medium, design: .monospaced))
+                            .foregroundStyle(ObsidianTokens.primaryText)
+                            .monospacedDigit()
                     }
-                }
-                if showFocusRating {
+                    HStack(spacing: 6) {
+                        Button(active.pausedAt == nil ? "Pause" : "Resume", action: onPauseResumeFocus)
+                            .buttonStyle(ObsidianPillButtonStyle())
+                        Button("Stop") {
+                            onStopFocusWithRating(nil)
+                        }
+                        .buttonStyle(ObsidianPillButtonStyle())
+                    }
                     ratingRow
-                }
-            } else {
-                Text("No session running")
-                    .font(.system(size: 13))
-                    .foregroundStyle(muted)
-                HStack(spacing: 6) {
-                    presetChip("25m") {
-                        onStartFocusPreset("Deep work", "pomodoro", 25)
-                    }
-                    presetChip("50m") {
-                        onStartFocusPreset("Deep work", "countdown", 50)
-                    }
-                    presetChip("Stopwatch") {
-                        onStartFocusPreset("Deep work", "stopwatch", nil)
+                } else {
+                    Text("No session running")
+                        .font(.system(size: 12))
+                        .foregroundStyle(ObsidianTokens.mutedText)
+                    HStack(spacing: 6) {
+                        Button("25m") { onStartFocusPreset("Deep work", "pomodoro", 25) }
+                            .buttonStyle(ObsidianPillButtonStyle())
+                        Button("50m") { onStartFocusPreset("Deep work", "countdown", 50) }
+                            .buttonStyle(ObsidianPillButtonStyle())
+                        Button("Open") { onStartFocusPreset("Deep work", "stopwatch", nil) }
+                            .buttonStyle(ObsidianPillButtonStyle())
                     }
                 }
             }
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(card)
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(hairline, lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     private var ratingRow: some View {
         HStack(spacing: 4) {
             ForEach(1...5, id: \.self) { rating in
                 Button {
-                    showFocusRating = false
                     onStopFocusWithRating(rating)
                 } label: {
                     Text("\(rating)")
                         .font(.system(size: 12, weight: .medium, design: .monospaced))
-                        .foregroundStyle(onSurface)
+                        .foregroundStyle(ObsidianTokens.primaryText)
                         .monospacedDigit()
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(outline, lineWidth: 1)
-                        )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
             }
-            Button {
-                showFocusRating = false
+            Button("Skip") {
                 onStopFocusWithRating(nil)
-            } label: {
-                Text("Skip")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(muted)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(hairline, lineWidth: 1)
-                    )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
         }
     }
 
-    private var hydrationRow: some View {
+    private var hydrationBar: some View {
         let today = model.status?.hydration.todayBottles
         let goal = model.status?.hydration.goalBottles
         let label: String = {
             guard let today, let goal else { return "—/—" }
             return "\(HUDTitleFormatter.formatBottles(today))/\(goal)"
         }()
+        let segments = max(goal ?? 8, 1)
         let progress: Double = {
             guard let today, let goal, goal > 0 else { return 0 }
             return min(1, today / Double(goal))
         }()
         let canUndo = (today ?? 0) > 0
 
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Hydration")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(muted)
-                Spacer()
-                Text(label)
-                    .font(.system(size: 13, weight: .medium, design: .monospaced))
-                    .foregroundStyle(water)
-                    .monospacedDigit()
-            }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(hairline)
-                    Capsule()
-                        .fill(water)
-                        .frame(width: max(4, geo.size.width * progress))
+        return ObsidianSectionCard {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Hydration")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(ObsidianTokens.mutedText)
+                    Spacer()
+                    Text(label)
+                        .font(.system(size: 13, weight: .medium, design: .monospaced))
+                        .foregroundStyle(ObsidianTokens.waterCyan)
+                        .monospacedDigit()
                 }
-            }
-            .frame(height: 4)
-            HStack(spacing: 6) {
-                actionButton("+½", emphasized: false, tint: water, action: onHydrateHalf)
-                actionButton("+1 Bottle", emphasized: false, tint: water, action: onHydrateBottle)
-                if canUndo {
-                    actionButton("Undo", emphasized: false, action: onHydrateUndo)
+                ObsidianSegmentedBar(
+                    progress: progress,
+                    segments: segments,
+                    fill: ObsidianTokens.waterCyan
+                )
+                HStack(spacing: 6) {
+                    Button("+½", action: onHydrateHalf)
+                        .buttonStyle(ObsidianPillButtonStyle(tint: ObsidianTokens.waterCyan))
+                    Button("+1 Bottle", action: onHydrateBottle)
+                        .buttonStyle(ObsidianPillButtonStyle(tint: ObsidianTokens.waterCyan))
+                    if canUndo {
+                        Button("Undo", action: onHydrateUndo)
+                            .buttonStyle(ObsidianPillButtonStyle(tint: ObsidianTokens.waterCyan))
+                    }
                 }
             }
         }
-        .padding(10)
-        .background(card)
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(hairline, lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     @ViewBuilder
     private var habitsSection: some View {
         let items = model.status?.habits.items ?? []
         let hour = model.status?.circadian.localHour ?? Calendar.current.component(.hour, from: model.now)
-        let groups = HUDTitleFormatter.groupedHabits(items, localHour: hour)
-        if !groups.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Today's Habits")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(muted)
-                    Spacer()
-                    if let remaining = model.status?.habits.remaining {
-                        Text("\(remaining) left")
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
-                            .foregroundStyle(muted)
-                            .monospacedDigit()
+        let window = HUDTitleFormatter.habitWindow(forHour: hour)
+        let currentItems = items.filter { HUDTitleFormatter.resolvedHabitWindow($0.timeOfDay) == window }
+        let remaining = currentItems.filter { !$0.completed }.count
+        let visibleCurrent = showAllHabits ? currentItems : Array(currentItems.prefix(4))
+        let otherGroups = HUDTitleFormatter.groupedHabits(items, localHour: hour).filter { $0.window != window }
+
+        if !items.isEmpty {
+            ObsidianSectionCard {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("\(window.title) · \(remaining) left")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(ObsidianTokens.mutedText)
+                        Spacer()
                     }
-                }
-                ForEach(groups, id: \.window) { group in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(group.window.title)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(muted)
-                        ForEach(group.items) { habit in
-                            Button {
-                                onToggleHabit(habit.id, !habit.completed)
-                            } label: {
-                                HStack(spacing: 8) {
-                                    RoundedRectangle(cornerRadius: 3)
-                                        .stroke(habit.completed ? muted : outline, lineWidth: 1)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 3)
-                                                .fill(habit.completed ? muted.opacity(0.35) : Color.clear)
-                                        )
-                                        .frame(width: 12, height: 12)
-                                    Text(habit.name)
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(habit.completed ? muted : onSurface)
-                                        .strikethrough(habit.completed, color: muted)
-                                        .lineLimit(1)
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(.vertical, 3)
+                    ForEach(visibleCurrent) { habit in
+                        habitRow(habit)
+                    }
+                    if showAllHabits {
+                        ForEach(otherGroups, id: \.window) { group in
+                            Text(group.window.title)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(ObsidianTokens.mutedText)
+                                .padding(.top, 4)
+                            ForEach(group.items) { habit in
+                                habitRow(habit)
                             }
-                            .buttonStyle(.plain)
                         }
+                    }
+                    if !otherGroups.isEmpty || currentItems.count > 4 {
+                        Button(showAllHabits ? "Show current window" : "Show all habits") {
+                            showAllHabits.toggle()
+                        }
+                        .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
                     }
                 }
             }
-            .padding(10)
-            .background(card)
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(hairline, lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 8))
         }
+    }
+
+    private func habitRow(_ habit: DesktopStatus.HabitItem) -> some View {
+        Button {
+            onToggleHabit(habit.id, !habit.completed)
+        } label: {
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 3)
+                    .stroke(habit.completed ? ObsidianTokens.mutedText : ObsidianTokens.hairline, lineWidth: 1)
+                    .background(
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(habit.completed ? ObsidianTokens.mutedText.opacity(0.35) : Color.clear)
+                    )
+                    .frame(width: 14, height: 14)
+                Text(habit.name)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(habit.completed ? ObsidianTokens.mutedText : ObsidianTokens.primaryText)
+                    .strikethrough(habit.completed, color: ObsidianTokens.mutedText)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .frame(height: 28)
+            .padding(.horizontal, 6)
+        }
+        .buttonStyle(ObsidianRowButtonStyle())
     }
 
     @ViewBuilder
     private var mitPreview: some View {
         let mits = Array((model.status?.tasks.resolvedOpenMits ?? []).prefix(3))
         if !mits.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Top MITs")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(muted)
-                ForEach(Array(mits.enumerated()), id: \.offset) { _, mit in
-                    HStack(spacing: 8) {
-                        if !mit.id.isEmpty {
-                            Button {
-                                onCompleteTask(mit.id)
-                            } label: {
-                                Text("○")
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(onSurface)
-                                    .frame(width: 18, height: 18)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Complete MIT")
-                        }
-                        Text(mit.title)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(onSurface)
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
-                        if !mit.id.isEmpty {
-                            Button {
-                                onStartMitFocus(mit.title, mit.id)
-                            } label: {
-                                Text("Focus")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(onSurface)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .overlay(
-                                        Capsule().stroke(outline, lineWidth: 1)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
+            ObsidianSectionCard {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Top MITs")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(ObsidianTokens.mutedText)
+                    ForEach(Array(mits.enumerated()), id: \.offset) { index, mit in
+                        mitRow(mit, index: index)
                     }
                 }
             }
-            .padding(10)
-            .background(card)
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(hairline, lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 8))
         }
     }
 
-    private var quickActionGrid: some View {
-        let pauseTitle = model.trackingPaused ? "Resume Tracking" : "Pause Tracking"
-        let hologramTitle = model.hologramVisible ? "Hide Hologram" : "Ambient Hologram"
-        let pillTitle = model.focusPillEnabled ? "Hide Focus Pill" : "Focus Pill"
-
-        return VStack(spacing: 6) {
-            HStack(spacing: 6) {
-                gridButton("Quick Capture", hint: "⌥Space", action: onOpenSpotlight)
-                gridButton(pauseTitle, hint: nil, action: onTogglePause)
+    private func mitRow(_ mit: DesktopStatus.OpenMitItem, index: Int) -> some View {
+        let slot = mit.slot ?? (index + 1)
+        let hoverKey = mit.id.isEmpty ? mit.title : mit.id
+        return HStack(spacing: 8) {
+            if !mit.id.isEmpty {
+                Button {
+                    onCompleteTask(mit.id)
+                } label: {
+                    Circle()
+                        .stroke(ObsidianTokens.hairline, lineWidth: 1)
+                        .frame(width: 16, height: 16)
+                }
+                .buttonStyle(.plain)
+                .help("Complete MIT")
+            } else {
+                Circle()
+                    .stroke(ObsidianTokens.hairline, lineWidth: 1)
+                    .frame(width: 16, height: 16)
             }
-            HStack(spacing: 6) {
-                gridButton("Screen Snap OCR", hint: "⌘⇧V", action: onScreenOCR)
-                gridButton("Region OCR (⌘⇧R)", hint: "⌘⇧R", action: onRegionOCR)
-            }
-            HStack(spacing: 6) {
-                gridButton(pillTitle, hint: nil, action: onToggleFocusPill)
-                gridButton(hologramTitle, hint: nil, action: onToggleHologram)
-            }
-        }
-    }
-
-    private var footerRow: some View {
-        HStack(spacing: 8) {
-            footerButton("Open MalexOS", action: onOpenMain)
-            footerButton("Preferences", action: onOpenPreferences)
+            Text(mit.title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(ObsidianTokens.primaryText)
+                .lineLimit(1)
             Spacer(minLength: 0)
-            footerButton("Quit", action: onQuit)
+            Text(String(format: "%02d", slot))
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundStyle(ObsidianTokens.mutedText)
+            if !mit.id.isEmpty, hoveredMitID == hoverKey {
+                Button("Focus") {
+                    onStartMitFocus(mit.title, mit.id)
+                }
+                .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
+            }
         }
-        .padding(.top, 2)
+        .padding(.horizontal, 8)
+        .frame(height: 36)
+        .background(hoveredMitID == hoverKey ? ObsidianTokens.surfaceContainer : Color.clear)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(ObsidianTokens.hairlineSubtle, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .onHover { hovering in
+            hoveredMitID = hovering ? hoverKey : (hoveredMitID == hoverKey ? nil : hoveredMitID)
+        }
     }
 
     @ViewBuilder
-    private var feedbackLine: some View {
-        if let feedback = model.feedback, !feedback.isEmpty {
-            Text(feedback)
-                .font(.system(size: 11))
-                .foregroundStyle(model.feedbackIsError ? amber : muted)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } else if model.offline {
-            Text(HUDTitleFormatter.cachedOfflineLabel(cachedAt: model.cachedAt))
-                .font(.system(size: 11))
-                .foregroundStyle(muted)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } else if let error = model.lastError, !error.isEmpty {
-            Text(error)
-                .font(.system(size: 11))
-                .foregroundStyle(muted)
-                .frame(maxWidth: .infinity, alignment: .leading)
+    private var macHarvestPill: some View {
+        if let status = model.status, let mac = status.todayMac, mac.activeMin > 0 {
+            let unlogged = HUDTitleFormatter.unloggedDeepWorkMinutes(status: status)
+            HStack(spacing: 8) {
+                Text("Mac · \(HUDTitleFormatter.formatMacDuration(minutes: mac.deepWorkMin)) deep work")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(ObsidianTokens.mutedText)
+                    .monospacedDigit()
+                Spacer(minLength: 0)
+                if unlogged >= 25 {
+                    Button("+\(unlogged)m · Save") {
+                        guard !model.isHarvestInFlight else { return }
+                        onHarvestUnlogged()
+                    }
+                    .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
+                    .disabled(model.isHarvestInFlight)
+                }
+            }
         }
+    }
+
+    private var captureRow: some View {
+        let pauseTitle = model.trackingPaused ? "Resume" : "Pause"
+        return VStack(spacing: 6) {
+            HStack(spacing: 6) {
+                capturePill("Capture", keycap: "⌥Space", action: onOpenSpotlight)
+                capturePill("Snap", keycap: "⌘⇧V", action: onScreenOCR)
+            }
+            HStack(spacing: 6) {
+                capturePill("Region", keycap: "⌘⇧R", action: onRegionOCR)
+                capturePill(pauseTitle, keycap: nil, action: onTogglePause)
+            }
+        }
+    }
+
+    private func capturePill(_ title: String, keycap: String?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(ObsidianTokens.primaryText)
+                Spacer(minLength: 0)
+                if let keycap {
+                    ObsidianKeycap(keycap)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 32)
+        }
+        .buttonStyle(ObsidianRowButtonStyle())
+    }
+
+    @ViewBuilder
+    private var pinnedChromeStrip: some View {
+        if let line = chromeStripText {
+            Text(line.text)
+                .font(.system(size: 11))
+                .foregroundStyle(line.isError ? ObsidianTokens.recoveryAmber : ObsidianTokens.mutedText)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+        }
+    }
+
+    private var chromeStripText: (text: String, isError: Bool)? {
+        if let feedback = model.feedback, !feedback.isEmpty {
+            return (feedback, model.feedbackIsError)
+        }
+        if model.offline {
+            return (HUDTitleFormatter.cachedOfflineLabel(cachedAt: model.cachedAt), false)
+        }
+        if let error = model.lastError, !error.isEmpty {
+            return (error, false)
+        }
+        return nil
+    }
+
+    private var pinnedFooter: some View {
+        HStack(spacing: 10) {
+            footerButton("Open MalexOS", action: onOpenMain)
+            footerButton("Preferences", action: onOpenPreferences)
+            footerButton(model.focusPillEnabled ? "Hide Pill" : "Focus Pill", action: onToggleFocusPill)
+            footerButton(model.hologramVisible ? "Hide Hologram" : "Hologram", action: onToggleHologram)
+            Spacer(minLength: 0)
+            footerButton("Quit", action: onQuit)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 36)
+    }
+
+    private var illnessCallout: some View {
+        Text("Illness signal is active. Keep today lighter.")
+            .font(.system(size: 12))
+            .foregroundStyle(ObsidianTokens.recoveryAmber)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(ObsidianTokens.recoveryAmber.opacity(0.12))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(ObsidianTokens.recoveryAmber.opacity(0.45), lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     private func liveFocusClock(_ active: DesktopStatus.ActiveFocus) -> String {
@@ -777,86 +747,17 @@ struct MenuBarPopoverView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label)
                 .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(muted)
+                .foregroundStyle(ObsidianTokens.mutedText)
             Text(value)
                 .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundStyle(onSurface)
+                .foregroundStyle(ObsidianTokens.primaryText)
                 .monospacedDigit()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func actionButton(
-        _ title: String,
-        emphasized: Bool,
-        tint: Color? = nil,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(tint ?? onSurface)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 7)
-                .background(emphasized ? Color(nsColor: HUDTitleFormatter.color(hex: "#201F20")) : Color.clear)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(tint ?? outline, lineWidth: 1)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func presetChip(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundStyle(onSurface)
-                .monospacedDigit()
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 7)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(outline, lineWidth: 1)
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func gridButton(_ title: String, hint: String?, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(onSurface)
-                    .lineLimit(1)
-                if let hint {
-                    Text(hint)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(muted)
-                }
-            }
-            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(card)
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(hairline, lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-        }
-        .buttonStyle(.plain)
-    }
-
     private func footerButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(muted)
-        }
-        .buttonStyle(.plain)
+        FooterHoverButton(title: title, action: action)
     }
 
     private func formatHRV(_ value: Double?) -> String {
@@ -876,5 +777,21 @@ struct MenuBarPopoverView: View {
         let mins = total % 60
         if hours > 0 { return "\(hours)h \(mins)m" }
         return "\(mins)m"
+    }
+}
+
+private struct FooterHoverButton: View {
+    let title: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(hovering ? ObsidianTokens.primaryText : ObsidianTokens.mutedText)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
     }
 }

@@ -26,11 +26,11 @@ import {
   computeHrPctOfMax,
   computeStrainBudget,
   computeWeeklyHrZones,
+  extractRawZoneMinutes,
   type RawHrZoneMinutes,
 } from '@/lib/analytics/physiology';
 import { useWakeLock } from '@/lib/hooks/useWakeLock';
 import {
-  extractZoneMinutes,
   formatDateInTimeZone,
   formatDateLong,
   formatDateRelative,
@@ -176,7 +176,7 @@ type PendingAction =
 
 type RecoveryStartMode = 'full' | 'amber' | 'red';
 
-const STRAIN_CIRCUMFERENCE = 144.51;
+const STRAIN_CIRCUMFERENCE = 2 * Math.PI * 26;
 const FEED_PAGE_SIZE = 6;
 const MAX_SETS_PER_EXERCISE = 20;
 const BENCHMARK_UNITS: BenchmarkUnit[] = ['reps', 'sec', 'min', 'lb', 'mi', 'km', 'm'];
@@ -524,7 +524,7 @@ function formatEst1rmCaption(traj: Exercise1RMTrajectory): string {
 }
 
 function warmupBadgeClass(): string {
-  return 'rounded-full border border-outline-subtle px-1.5 py-0.5 font-body text-[10px] text-on-surface-muted';
+  return 'rounded-full border border-outline-subtle px-2 py-0.5 font-body text-[11px] text-on-surface-muted';
 }
 
 function buildExercise(
@@ -1017,22 +1017,22 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
 
   return (
     <>
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-subtle pb-4">
-        <div className="flex flex-wrap items-baseline gap-3">
+      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-outline-subtle pb-5">
+        <div className="flex flex-col gap-1">
           <h1 className="font-headline text-[28px] leading-[34px] text-on-surface">Workout</h1>
-          <span className="font-body text-sm text-on-surface-variant">
+          <p className="font-mono text-[12px] tabular-nums text-on-surface-variant">
             {formatDateLong(data.todayDate)}
-          </span>
+          </p>
         </div>
         {recovery != null ? (
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1 font-mono text-[12px] tabular-nums">
-              <span
-                aria-hidden="true"
-                className={`inline-block h-2 w-2 rounded-full ${getRecoveryBgClass(recovery)}`}
-              />
-              <span className={getRecoveryColorClass(recovery)}>{Math.round(recovery)}% recovery</span>
-            </span>
+            <div className="inline-flex min-h-11 items-center gap-3 rounded-full border border-outline-subtle bg-surface px-4">
+              <span aria-hidden="true" className={`h-2.5 w-2.5 rounded-full ${getRecoveryBgClass(recovery)}`} />
+              <span className={`font-mono text-[20px] leading-6 tabular-nums ${getRecoveryColorClass(recovery)}`}>
+                {Math.round(recovery)}%
+              </span>
+              <span className="font-body text-[12px] text-on-surface-muted">recovery</span>
+            </div>
             {!draft && data.currentVitals.primary?.recovery_score != null ? (
               <p className="font-body text-[13px] text-on-surface-variant">
                 {recoveryTemplateCue(recovery)}
@@ -1049,21 +1049,28 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
       ) : null}
 
       {showStrainBudget && strainBudget.target != null && strainBudget.remaining != null ? (
-        <p
-          className="mt-3 font-mono text-[12px] leading-4 text-on-surface-muted tabular-nums"
-          title={strainBudget.copy ?? undefined}
-        >
-          Strain budget · {(strainBudget.liveStrain ?? 0).toFixed(1)} / {strainBudget.target.toFixed(1)} ·{' '}
-          {strainBudget.remaining.toFixed(1)} left
-          {strainBudget.state === 'provisional' ? ' · early' : ''}
-          {nearPersonalMedian ? ` · Near personal ${strainBudget.zone}-day median` : ''}
-        </p>
+        <div className="mt-4 flex flex-col gap-1.5" title={strainBudget.copy ?? undefined}>
+          <p className="font-mono text-[13px] tabular-nums text-on-surface">
+            Strain {(strainBudget.liveStrain ?? 0).toFixed(1)} / {strainBudget.target.toFixed(1)} ·{' '}
+            {strainBudget.remaining.toFixed(1)} left
+            {strainBudget.state === 'provisional' ? ' · early' : ''}
+            {nearPersonalMedian ? ` · Near personal ${strainBudget.zone}-day median` : ''}
+          </p>
+          <div className="h-1.5 overflow-hidden rounded-full bg-surface-container-high">
+            <div
+              className="h-full bg-on-surface"
+              style={{
+                width: `${Math.min(100, ((strainBudget.liveStrain ?? 0) / strainBudget.target) * 100)}%`,
+              }}
+            />
+          </div>
+        </div>
       ) : null}
 
       <MuscleBalanceStrip data={data} />
 
       <div className="mt-6 grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-        <div className="order-2 flex min-w-0 flex-col gap-4 lg:order-1">
+        <div className="order-2 flex min-w-0 flex-col gap-4 lg:order-2">
           <WhoopFeed
             data={data}
             whoopToSession={pairings.whoopToSession}
@@ -1073,7 +1080,9 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
         </div>
         <div
           ref={logRef}
-          className="order-1 flex min-w-0 scroll-mt-24 flex-col gap-6 lg:order-2"
+          className={`order-1 flex min-w-0 scroll-mt-24 flex-col gap-6 lg:order-1 ${
+            draft ? 'lg:sticky lg:top-[calc(var(--app-chrome-h,87px)+0.75rem)]' : ''
+          }`}
         >
           <TrainingLog
             key={draft?.sessionId ?? 'idle'}
@@ -1241,6 +1250,20 @@ function WhoopFeed({
   );
 }
 
+const WEEKLY_ZONE_SEGMENTS: Array<{
+  key: keyof Pick<RawHrZoneMinutes, 'z0' | 'z1' | 'z2' | 'z3' | 'z4' | 'z5'>;
+  label: string;
+  bar: string;
+  text: string;
+}> = [
+  { key: 'z0', label: 'Z0', bar: 'bg-surface-container-highest', text: 'text-on-surface-variant' },
+  { key: 'z1', label: 'Z1', bar: 'bg-outline', text: 'text-on-surface-variant' },
+  { key: 'z2', label: 'Z2', bar: 'bg-water-cyan', text: 'text-water-cyan' },
+  { key: 'z3', label: 'Z3', bar: 'bg-recovery-green', text: 'text-recovery-green' },
+  { key: 'z4', label: 'Z4', bar: 'bg-recovery-amber', text: 'text-recovery-amber' },
+  { key: 'z5', label: 'Z5', bar: 'bg-recovery-red', text: 'text-recovery-red' },
+];
+
 function WhoopWorkoutCard({
   workout: w,
   todayDate,
@@ -1283,14 +1306,14 @@ function WhoopWorkoutCard({
     distance,
   ].filter((part): part is string => Boolean(part));
 
-  const zones = extractZoneMinutes(w.zone_durations);
-  const zoneSegments = [
-    { label: 'Z1', minutes: zones.z1, bar: 'bg-on-surface-muted/35', text: 'text-on-surface-variant' },
-    { label: 'Z2', minutes: zones.z2, bar: 'bg-water-cyan', text: 'text-water-cyan' },
-    { label: 'Z3', minutes: zones.z3, bar: 'bg-recovery-green', text: 'text-recovery-green' },
-    { label: 'Z4', minutes: zones.z4, bar: 'bg-recovery-amber', text: 'text-recovery-amber' },
-    { label: 'Z5', minutes: zones.z5, bar: 'bg-recovery-red', text: 'text-recovery-red' },
-  ];
+  const zones = extractRawZoneMinutes(w.zone_durations);
+  const zoneSegments = WEEKLY_ZONE_SEGMENTS.map((zone) => ({
+    label: zone.label,
+    minutes: zones?.[zone.key] ?? 0,
+    bar: zone.bar,
+    text: zone.text,
+  }));
+  const zoneTotal = zones?.total ?? 0;
 
   const avgHr = toNumber(w.avg_hr);
   const maxHr = toNumber(w.max_hr);
@@ -1301,28 +1324,28 @@ function WhoopWorkoutCard({
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex min-w-0 items-center gap-4">
           <div
-            className="relative flex h-14 w-14 shrink-0 items-center justify-center"
+            className="relative flex h-16 w-16 shrink-0 items-center justify-center"
             role="img"
             aria-label={strain != null ? `Strain ${strain.toFixed(1)} of 21` : 'Strain unavailable'}
           >
-            <svg className="h-14 w-14 -rotate-90" viewBox="0 0 56 56" aria-hidden="true">
+            <svg className="h-16 w-16 -rotate-90" viewBox="0 0 64 64" aria-hidden="true">
               <circle
-                cx="28"
-                cy="28"
-                r="23"
+                cx="32"
+                cy="32"
+                r="26"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="3.5"
+                strokeWidth="4"
                 className="text-outline-subtle"
               />
               {progress > 0 ? (
                 <circle
-                  cx="28"
-                  cy="28"
-                  r="23"
+                  cx="32"
+                  cy="32"
+                  r="26"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="3.5"
+                  strokeWidth="4"
                   strokeDasharray={STRAIN_CIRCUMFERENCE}
                   strokeDashoffset={offset}
                   strokeLinecap="round"
@@ -1330,7 +1353,7 @@ function WhoopWorkoutCard({
                 />
               ) : null}
             </svg>
-            <span className="absolute font-mono text-[12px] tabular-nums text-on-surface">
+            <span className="absolute font-mono text-[14px] tabular-nums text-on-surface">
               {strain != null ? strain.toFixed(1) : '—'}
             </span>
           </div>
@@ -1356,16 +1379,9 @@ function WhoopWorkoutCard({
             <span className="font-mono text-[12px] tabular-nums text-on-surface-variant">
               {meta.join(' · ')}
             </span>
-            {avgHr != null || maxHr != null ? (
-              <span className="font-mono text-[12px] tabular-nums text-on-surface-variant">
-                {[
-                  avgHr != null ? `Avg ${Math.round(avgHr)}` : null,
-                  maxHr != null ? `Max ${Math.round(maxHr)}` : null,
-                ]
-                  .filter((part): part is string => part != null)
-                  .join(' · ')}{' '}
-                bpm
-                {pctMax != null ? ` (${pctMax}% max)` : ''}
+            {pctMax != null ? (
+              <span className="inline-flex min-h-6 items-center rounded-full border border-outline-subtle bg-surface px-2 font-mono text-[11px] tabular-nums text-on-surface">
+                {pctMax}% max
               </span>
             ) : null}
           </div>
@@ -1386,7 +1402,7 @@ function WhoopWorkoutCard({
         </dl>
       </header>
 
-      {zones.total > 0 ? (
+      {zoneTotal > 0 ? (
         <div className="flex flex-col gap-1.5">
           <div
             aria-hidden="true"
@@ -1403,16 +1419,20 @@ function WhoopWorkoutCard({
                 />
               ))}
           </div>
-          <p className="font-mono text-[11px] tabular-nums text-on-surface-muted">
-            {zoneSegments.map((z, i) => (
-              <span key={z.label}>
-                {i > 0 ? ' · ' : null}
-                <span className={z.minutes > 0 ? z.text : 'text-on-surface-muted'}>
+          <ul className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+            {zoneSegments.map((z) => (
+              <li key={z.label}>
+                <span
+                  className={`inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums ${
+                    z.minutes > 0 ? z.text : 'text-on-surface-muted'
+                  }`}
+                >
+                  <span className={`h-1.5 w-1.5 rounded-[2px] ${z.bar}`} aria-hidden="true" />
                   {z.label} {z.minutes}m
                 </span>
-              </span>
+              </li>
             ))}
-          </p>
+          </ul>
         </div>
       ) : (
         <p className="font-mono text-[11px] text-on-surface-muted">No heart-rate zone data recorded.</p>
@@ -1431,20 +1451,6 @@ function WhoopWorkoutCard({
   );
 }
 
-const WEEKLY_ZONE_SEGMENTS: Array<{
-  key: keyof Pick<RawHrZoneMinutes, 'z0' | 'z1' | 'z2' | 'z3' | 'z4' | 'z5'>;
-  label: string;
-  bar: string;
-  text: string;
-}> = [
-  { key: 'z0', label: 'Z0', bar: 'bg-surface-container-highest', text: 'text-on-surface-variant' },
-  { key: 'z1', label: 'Z1', bar: 'bg-outline', text: 'text-on-surface-variant' },
-  { key: 'z2', label: 'Z2', bar: 'bg-water-cyan', text: 'text-water-cyan' },
-  { key: 'z3', label: 'Z3', bar: 'bg-recovery-green', text: 'text-recovery-green' },
-  { key: 'z4', label: 'Z4', bar: 'bg-recovery-amber', text: 'text-recovery-amber' },
-  { key: 'z5', label: 'Z5', bar: 'bg-recovery-red', text: 'text-recovery-red' },
-];
-
 function WeeklyHrZonesPanel({ data }: { data: OSPayload }) {
   const weeklyZones = useMemo(
     () => computeWeeklyHrZones(data.whoopWorkouts, data.todayDate),
@@ -1457,7 +1463,7 @@ function WeeklyHrZonesPanel({ data }: { data: OSPayload }) {
       aria-labelledby="weekly-hr-zones-heading"
       className="flex min-w-0 flex-col gap-3 rounded-2xl border border-outline-subtle bg-surface px-4 py-3.5"
     >
-      <h2 id="weekly-hr-zones-heading" className="font-body text-[14px] font-medium text-on-surface">
+      <h2 id="weekly-hr-zones-heading" className="font-headline text-[20px] leading-7 text-on-surface">
         Weekly HR zones
       </h2>
       {weeklyZones.locked ? (
@@ -1471,7 +1477,7 @@ function WeeklyHrZonesPanel({ data }: { data: OSPayload }) {
             aria-label={`Weekly HR zones: ${WEEKLY_ZONE_SEGMENTS.map(
               (zone) => `${zone.label} ${weeklyZones.weekZones[zone.key]}m`,
             ).join(', ')}`}
-            className="flex h-2 w-full gap-0.5 overflow-hidden rounded-full bg-surface-container"
+            className="flex h-3 w-full gap-0.5 overflow-hidden rounded-full bg-surface-container"
           >
             {WEEKLY_ZONE_SEGMENTS.filter((zone) => weeklyZones.weekZones[zone.key] > 0).map((zone) => (
               <div
@@ -1482,17 +1488,17 @@ function WeeklyHrZonesPanel({ data }: { data: OSPayload }) {
               />
             ))}
           </div>
-          <dl className="grid grid-cols-3 gap-x-3 gap-y-1 sm:grid-cols-6">
+          <ul className="grid grid-cols-3 gap-2 sm:grid-cols-6">
             {WEEKLY_ZONE_SEGMENTS.map((zone) => (
-              <div key={zone.key} className="flex flex-col gap-0.5">
-                <dt className={`font-body text-[11px] ${zone.text}`}>{zone.label}</dt>
-                <dd className="font-mono text-[12px] tabular-nums text-on-surface">
-                  {weeklyZones.weekZones[zone.key]}m
-                </dd>
-              </div>
+              <li key={zone.key}>
+                <span className={`inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums ${zone.text}`}>
+                  <span className={`h-1.5 w-1.5 rounded-[2px] ${zone.bar}`} aria-hidden="true" />
+                  {zone.label} {weeklyZones.weekZones[zone.key]}m
+                </span>
+              </li>
             ))}
-          </dl>
-          <p className="font-mono text-[12px] leading-4 text-on-surface-variant tabular-nums">
+          </ul>
+          <p className="font-mono text-[13px] leading-4 text-on-surface-variant tabular-nums">
             Aerobic {weeklyZones.aerobicSharePct != null ? `${weeklyZones.aerobicSharePct}%` : '—'} (
             {formatMinutes(weeklyZones.aerobicMin)}) · Anaerobic {formatMinutes(weeklyZones.anaerobicMin)}
           </p>
@@ -1600,7 +1606,7 @@ function ElapsedTime({ startedAt }: { startedAt: string }) {
   return (
     <span
       aria-label={`Elapsed ${formatMinutes(minutes)}`}
-      className="shrink-0 font-mono text-[12px] tabular-nums text-on-surface-muted"
+      className="shrink-0 font-mono text-[16px] tabular-nums text-on-surface"
     >
       {formatMinutes(minutes)}
     </span>
@@ -2090,7 +2096,7 @@ function TrainingLog({
     if (busy === null) void createCustomExercise();
   }
 
-  const shellClass = 'flex flex-col gap-5 rounded-2xl border border-outline bg-surface p-4 sm:p-6';
+  const shellClass = 'flex flex-col gap-5 rounded-2xl border border-outline-subtle bg-surface p-4 sm:p-6';
 
   if (!draft) {
     if (summary) {
@@ -2528,7 +2534,7 @@ function TrainingLog({
         </form>
       </div>
 
-      <div className="sticky bottom-[74px] sm:bottom-4 z-20 flex flex-col gap-2.5 rounded-2xl border border-outline bg-surface-container p-3">
+      <div className="sticky bottom-[74px] z-20 flex flex-col gap-2.5 rounded-2xl border border-outline bg-surface-container p-3 sm:bottom-4 sm:p-4">
         {error ? (
           <p role="alert" className="font-body text-[13px] text-on-surface">
             {error}
@@ -2585,7 +2591,7 @@ function TrainingLog({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
             <p aria-live="polite" className="font-mono text-[12px] tabular-nums text-on-surface-variant">
-              {doneSets} sets · {weightedVolumeLb.toLocaleString()} lb weighted vol
+              {doneSets}/{allSets.length} sets · {weightedVolumeLb.toLocaleString()} lb
             </p>
           </div>
           <button
@@ -2754,28 +2760,27 @@ function ExerciseCard({
   }
 
   return (
-    <article className="flex flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-low p-3 sm:p-4">
+    <article className="flex flex-col gap-4 rounded-2xl border border-outline-subtle bg-surface-container-low p-4 sm:p-5">
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="font-body text-[15px] font-medium text-on-surface">{ex.name}</h3>
+            <h3 className="font-headline text-[20px] leading-7 text-balance text-on-surface">{ex.name}</h3>
             {workingPr && ex.sets.some((set) => !isWarmupSet(set)) ? (
-              <span className="inline-flex items-center rounded-full border border-outline bg-primary/10 px-2 py-0.5 font-mono text-[11px] tabular-nums text-on-surface">
+              <span className="inline-flex items-center rounded-full border border-outline bg-surface-container-high px-2 py-0.5 font-mono text-[11px] tabular-nums text-on-surface">
                 {prLabel(workingPr, ex.unit)}
               </span>
             ) : null}
           </div>
-          <p className="font-mono text-[11px] text-on-surface-muted">
+          <p className="font-mono text-[12px] tabular-nums text-on-surface-variant">
             {EQUIPMENT_LABELS[ex.equipment]} · {getLoadTypeUnitLabel(loadType)}
+            {ex.repRange ? ` · ${ex.repRange}` : ''}
           </p>
-          {ex.cue ? <p className="font-body text-xs leading-5 text-on-surface-muted">{ex.cue}</p> : null}
-          {ghost || trajectory ? (
-            <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 font-mono text-[12px] tabular-nums text-on-surface-variant">
-              {ghost ? <span>Last: {ghost.setsSummary}</span> : null}
-              {trajectory ? (
-                <span className="text-on-surface-muted">{formatEst1rmCaption(trajectory)}</span>
-              ) : null}
-            </p>
+          {ex.cue ? <p className="font-body text-xs leading-5 text-pretty text-on-surface-muted">{ex.cue}</p> : null}
+          {ghost ? (
+            <p className="font-mono text-[12px] tabular-nums text-on-surface-muted">Last · {ghost.setsSummary}</p>
+          ) : null}
+          {trajectory ? (
+            <p className="font-mono text-[12px] tabular-nums text-on-surface-muted">{formatEst1rmCaption(trajectory)}</p>
           ) : null}
         </div>
         <button
@@ -2789,9 +2794,9 @@ function ExerciseCard({
       </div>
 
       {overload ? (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-outline-subtle bg-surface px-3 py-2">
-          <p className="min-w-0 flex-1 font-body text-[13px] text-on-surface-variant">{overload.label}</p>
-          <button type="button" className={quietButtonClass} onClick={onApplyOverload}>
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-outline bg-surface px-3 py-2.5">
+          <p className="min-w-0 flex-1 font-body text-[13px] text-pretty text-on-surface-variant">{overload.label}</p>
+          <button type="button" className={primaryButtonClass} onClick={onApplyOverload}>
             Apply
           </button>
           <button type="button" className={textButtonClass} onClick={onDismissOverload}>
@@ -2836,34 +2841,89 @@ function ExerciseCard({
             const weightId = `${idPrefix}-${set.key}-weight`;
             const repsId = `${idPrefix}-${set.key}-reps`;
             const warmup = isWarmupSet(set);
+            const ghostSet = ghost?.lastSets[i];
+            const currentWeight = Number(set.weight);
+            const currentReps = Number(set.reps);
+            const currentVolume =
+              (Number.isFinite(currentWeight) ? currentWeight : 0) *
+              (Number.isFinite(currentReps) ? currentReps : 0);
+            const ghostVolume = ghostSet ? ghostSet.weightLb * ghostSet.reps : 0;
+            const beatsGhost = ghostSet != null && currentVolume > ghostVolume && currentVolume > 0;
             return (
               <div
                 key={set.key}
                 onKeyDown={handleSetRowKeyDown}
-                className={`${rowGrid} rounded-xl border p-2 transition-colors duration-100 ${
-                  set.done ? 'border-outline bg-surface-container-high' : 'border-transparent'
-                } ${warmup ? 'opacity-70' : ''}`}
+                className={`${rowGrid} rounded-xl border px-2 py-1.5 transition-colors duration-100 ${
+                  set.done
+                    ? 'border-on-surface bg-surface-container-high'
+                    : 'border-outline-subtle bg-surface'
+                } ${warmup ? 'bg-surface-container-lowest' : ''}`}
               >
                 <div className={inputRow}>
                   <span className="text-center font-mono text-[12px] tabular-nums text-on-surface-variant">
                     {i + 1}
                   </span>
                   {withWeight ? (
+                    <div className="flex min-w-0 flex-col">
+                      <input
+                        id={weightId}
+                        ref={(el) => registerWeightInput(set.key, el)}
+                        type="text"
+                        inputMode="decimal"
+                        autoComplete="off"
+                        aria-label={`${ex.name} set ${i + 1} weight (${getLoadTypeUnitLabel(loadType)})`}
+                        value={set.weight}
+                        placeholder={hints.weight}
+                        onFocus={selectOnFocus}
+                        onMouseUp={keepSelectionOnClick}
+                        onBlur={(e) => {
+                          delete e.currentTarget.dataset.justFocused;
+                        }}
+                        onChange={(e) => onWeight(set.key, sanitizeWeight(e.target.value))}
+                        onKeyDown={(e) => {
+                          if (isModEnter(e)) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            onAddSetAndFocus();
+                            return;
+                          }
+                          if (!isImeSafeEnter(e)) return;
+                          e.preventDefault();
+                          if (isValidFilledReps(set.reps) && !set.done) {
+                            onToggleSet(i);
+                            return;
+                          }
+                          const repsEl = document.getElementById(repsId);
+                          if (repsEl instanceof HTMLInputElement) {
+                            repsEl.focus();
+                            repsEl.select();
+                          }
+                        }}
+                        className={setInputClass}
+                      />
+                      {!set.weight && hints.weight ? (
+                        <span className="mt-1 text-center font-mono text-[10px] leading-3 tabular-nums text-on-surface-muted">
+                          {hints.weight}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  <div className="flex min-w-0 flex-col">
                     <input
-                      id={weightId}
-                      ref={(el) => registerWeightInput(set.key, el)}
+                      id={repsId}
+                      ref={(el) => registerRepsInput(set.key, el)}
                       type="text"
-                      inputMode="decimal"
+                      inputMode="numeric"
                       autoComplete="off"
-                      aria-label={`${ex.name} set ${i + 1} weight (${getLoadTypeUnitLabel(loadType)})`}
-                      value={set.weight}
-                      placeholder={hints.weight}
+                      aria-label={`${ex.name} set ${i + 1} ${amountLabel.toLowerCase()}`}
+                      value={set.reps}
+                      placeholder={hints.reps}
                       onFocus={selectOnFocus}
                       onMouseUp={keepSelectionOnClick}
                       onBlur={(e) => {
                         delete e.currentTarget.dataset.justFocused;
                       }}
-                      onChange={(e) => onWeight(set.key, sanitizeWeight(e.target.value))}
+                      onChange={(e) => onReps(set.key, sanitizeReps(e.target.value))}
                       onKeyDown={(e) => {
                         if (isModEnter(e)) {
                           e.preventDefault();
@@ -2871,50 +2931,19 @@ function ExerciseCard({
                           onAddSetAndFocus();
                           return;
                         }
-                        if (!isImeSafeEnter(e)) return;
-                        e.preventDefault();
-                        if (isValidFilledReps(set.reps) && !set.done) {
+                        if (isImeSafeEnter(e) && !set.done) {
+                          e.preventDefault();
                           onToggleSet(i);
-                          return;
-                        }
-                        const repsEl = document.getElementById(repsId);
-                        if (repsEl instanceof HTMLInputElement) {
-                          repsEl.focus();
-                          repsEl.select();
                         }
                       }}
                       className={setInputClass}
                     />
-                  ) : null}
-                  <input
-                    id={repsId}
-                    ref={(el) => registerRepsInput(set.key, el)}
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete="off"
-                    aria-label={`${ex.name} set ${i + 1} ${amountLabel.toLowerCase()}`}
-                    value={set.reps}
-                    placeholder={hints.reps}
-                    onFocus={selectOnFocus}
-                    onMouseUp={keepSelectionOnClick}
-                    onBlur={(e) => {
-                      delete e.currentTarget.dataset.justFocused;
-                    }}
-                    onChange={(e) => onReps(set.key, sanitizeReps(e.target.value))}
-                    onKeyDown={(e) => {
-                      if (isModEnter(e)) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        onAddSetAndFocus();
-                        return;
-                      }
-                      if (isImeSafeEnter(e) && !set.done) {
-                        e.preventDefault();
-                        onToggleSet(i);
-                      }
-                    }}
-                    className={setInputClass}
-                  />
+                    {!set.reps && hints.reps ? (
+                      <span className="mt-1 text-center font-mono text-[10px] leading-3 tabular-nums text-on-surface-muted">
+                        {hints.reps}
+                      </span>
+                    ) : null}
+                  </div>
                 </div>
                 <div className="flex items-center justify-end gap-1.5 sm:contents">
                   <button
@@ -2939,7 +2968,7 @@ function ExerciseCard({
                     onClick={() => onToggleSet(i)}
                     className={`inline-flex h-11 min-h-11 w-11 items-center justify-center rounded-lg border font-body text-[16px] transition-colors duration-100 ${FOCUS_CLASS} ${
                       set.done
-                        ? 'border-primary bg-primary text-on-primary'
+                        ? 'border-on-surface bg-on-surface text-background'
                         : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
                     }`}
                   >
@@ -2954,6 +2983,12 @@ function ExerciseCard({
                     <span aria-hidden="true">×</span>
                   </button>
                 </div>
+                {set.done ? (
+                  <p className="justify-self-end text-right font-mono text-[12px] tabular-nums text-on-surface-variant sm:col-span-full">
+                    {withWeight && set.weight ? `${set.weight} × ${set.reps || '—'}` : set.reps || '—'}
+                    {beatsGhost ? <span className="text-on-surface"> ↑</span> : null}
+                  </p>
+                ) : null}
                 {warmup ? (
                   <span className={`${warmupBadgeClass()} justify-self-start sm:col-span-full`}>
                     Warm-up
@@ -2971,7 +3006,7 @@ function ExerciseCard({
         onClick={onAddSet}
         disabled={ex.sets.length >= MAX_SETS_PER_EXERCISE}
         aria-label={`Add a set to ${ex.name}`}
-        className={`inline-flex min-h-11 w-full items-center justify-center rounded-lg border border-dashed border-outline-subtle font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-40 ${FOCUS_CLASS}`}
+        className={`inline-flex min-h-11 w-full items-center justify-center rounded-xl border border-dashed border-outline-subtle font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-40 ${FOCUS_CLASS}`}
       >
         + Add set
       </button>
@@ -3261,14 +3296,14 @@ function RecentSessions({
               >
                 <div className="flex flex-col gap-1.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="font-body text-sm font-medium text-on-surface">{session.title}</h3>
+                    <h3 className="font-body text-[15px] font-medium text-on-surface">{session.title}</h3>
                     {hasPr ? (
-                      <span className="rounded-full border border-outline bg-primary/10 px-2 py-0.5 font-mono text-[11px] text-on-surface">
+                      <span className="rounded-full border border-outline bg-surface-container-high px-2 py-0.5 font-mono text-[11px] text-on-surface">
                         PR
                       </span>
                     ) : null}
                     {pairedWhoop ? (
-                      <span className="rounded-full border border-outline-subtle bg-surface px-2 py-0.5 font-body text-[11px] text-on-surface-variant">
+                      <span className="rounded-full border border-outline-subtle bg-surface px-2 py-0.5 font-mono text-[11px] tabular-nums text-on-surface-variant">
                         WHOOP ·{' '}
                         {pairedStrain != null
                           ? `${pairedStrain.toFixed(1)} Strain`

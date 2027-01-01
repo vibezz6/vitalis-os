@@ -383,15 +383,7 @@ public enum HUDTitleFormatter {
     }
 
     public static func color(hex: String) -> NSColor {
-        var cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        if cleaned.hasPrefix("#") { cleaned.removeFirst() }
-        guard cleaned.count == 6, let value = UInt32(cleaned, radix: 16) else {
-            return NSColor.secondaryLabelColor
-        }
-        let r = CGFloat((value >> 16) & 0xFF) / 255.0
-        let g = CGFloat((value >> 8) & 0xFF) / 255.0
-        let b = CGFloat(value & 0xFF) / 255.0
-        return NSColor(srgbRed: r, green: g, blue: b, alpha: 1)
+        ObsidianTokens.nsColor(hex)
     }
 
     public static func habitWindow(forHour hour: Int) -> HabitTimeWindow {

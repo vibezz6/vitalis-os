@@ -336,75 +336,8 @@ function dashPercent(value: number | null): string {
   return value != null ? `${Math.round(value)}%` : '—';
 }
 
-function sleepVitalsCopy(whoop: DayTelemetryWhoop): string {
-  const parts = [
-    `Deep ${dashMinutes(whoop.deepMin)}`,
-    `REM ${dashMinutes(whoop.remMin)}`,
-    `Eff ${dashPercent(whoop.sleepEfficiency)}`,
-    `Perf ${dashPercent(whoop.sleepPerformance)}`,
-    `Debt ${dashMinutes(whoop.sleepDebtMin)}`,
-    `Need ${dashMinutes(whoop.sleepNeedMin)}`,
-  ];
-  if (whoop.napTotalMin != null && whoop.napTotalMin > 0) {
-    parts.push(`Nap ${formatMinutes(whoop.napTotalMin)}`);
-  }
-  parts.push(
-    `Resp ${whoop.respiratoryRate != null ? `${whoop.respiratoryRate.toFixed(1)} rpm` : '—'}`,
-    `SpO₂ ${whoop.spo2 != null ? `${whoop.spo2.toFixed(1)}%` : '—'}`,
-    `Skin ${whoop.skinTemp != null ? `${whoop.skinTemp.toFixed(1)}°C` : '—'}`,
-  );
-  return parts.join(' · ');
-}
-
-function cardioCopy(whoop: DayTelemetryWhoop): string {
-  const hrParts = [
-    whoop.avgHr != null ? `Avg ${Math.round(whoop.avgHr)}` : null,
-    whoop.maxHr != null ? `Max ${Math.round(whoop.maxHr)}` : null,
-  ].filter((part): part is string => part != null);
-  const parts: string[] = [];
-  if (hrParts.length > 0) {
-    parts.push(
-      `${hrParts.join(' · ')} bpm${whoop.maxHrPct != null ? ` (${whoop.maxHrPct}% max)` : ''}`,
-    );
-  } else if (whoop.maxHrPct != null) {
-    parts.push(`${whoop.maxHrPct}% max`);
-  }
-  if (whoop.stepCount != null) {
-    parts.push(`${Math.round(whoop.stepCount).toLocaleString()} steps`);
-  }
-  if (whoop.dayZones) {
-    parts.push(
-      `Z0 ${whoop.dayZones.z0}m`,
-      `Z1 ${whoop.dayZones.z1}m`,
-      `Z2 ${whoop.dayZones.z2}m`,
-      `Z3 ${whoop.dayZones.z3}m`,
-      `Z4 ${whoop.dayZones.z4}m`,
-      `Z5 ${whoop.dayZones.z5}m`,
-    );
-  }
-  return parts.join(' · ');
-}
-
 function formatSwitchRate(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
-}
-
-function macRowCopy(mac: DesktopDayRollup | null): string {
-  if (mac == null) return 'Mac · No desktop telemetry';
-  const apps = mac.topApps
-    .slice(0, 3)
-    .map((app) => app.appName)
-    .filter(Boolean)
-    .join(', ');
-  const parts = [
-    `Deep work ${formatMinutes(mac.deepWorkMin)}`,
-    `Late-night ${formatMinutes(mac.lateNightScreenMin)}`,
-  ];
-  if (mac.contextSwitchesPerHour != null) {
-    parts.push(`${formatSwitchRate(mac.contextSwitchesPerHour)} switches/hr`);
-  }
-  if (apps) parts.push(apps);
-  return parts.join(' · ');
 }
 
 function workoutCopy(workout: DayTelemetryWorkout): string {
@@ -412,6 +345,79 @@ function workoutCopy(workout: DayTelemetryWorkout): string {
   if (workout.durationMin != null) bits.push(formatMinutes(workout.durationMin));
   if (workout.strain != null) bits.push(`strain ${workout.strain.toFixed(1)}`);
   return bits.join(' · ');
+}
+
+const ZONE_SEGMENTS: Array<{
+  key: keyof Pick<RawHrZoneMinutes, 'z0' | 'z1' | 'z2' | 'z3' | 'z4' | 'z5'>;
+  label: string;
+  bar: string;
+  text: string;
+}> = [
+  { key: 'z0', label: 'Z0', bar: 'bg-surface-container-highest', text: 'text-on-surface-variant' },
+  { key: 'z1', label: 'Z1', bar: 'bg-outline', text: 'text-on-surface-variant' },
+  { key: 'z2', label: 'Z2', bar: 'bg-water-cyan', text: 'text-water-cyan' },
+  { key: 'z3', label: 'Z3', bar: 'bg-recovery-green', text: 'text-recovery-green' },
+  { key: 'z4', label: 'Z4', bar: 'bg-recovery-amber', text: 'text-recovery-amber' },
+  { key: 'z5', label: 'Z5', bar: 'bg-recovery-red', text: 'text-recovery-red' },
+];
+
+function Metric({
+  label,
+  tone = 'text-on-surface',
+  children,
+}: {
+  label: string;
+  tone?: string;
+  children: string;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1 rounded-xl border border-outline-subtle bg-surface-container-low px-3 py-2">
+      <dt className={LABEL}>{label}</dt>
+      <dd className={`font-mono text-[16px] leading-5 tabular-nums ${tone}`}>{children}</dd>
+    </div>
+  );
+}
+
+function SleepNeedMiniBar({ parts }: { parts: SleepNeedParts }) {
+  const segments = [
+    { key: 'baseline', label: 'Base', minutes: Math.max(0, parts.baselineMin), className: 'bg-sleep-indigo' },
+    { key: 'debt', label: 'Debt', minutes: Math.max(0, parts.debtMin), className: 'bg-sleep-indigo/70' },
+    { key: 'strain', label: 'Strain', minutes: Math.max(0, parts.strainMin), className: 'bg-sleep-indigo/50' },
+    ...(parts.napMin > 0
+      ? [{ key: 'nap', label: 'Nap', minutes: parts.napMin, className: 'bg-sleep-indigo/30' }]
+      : []),
+  ].filter((segment) => segment.minutes > 0);
+
+  return (
+    <div className="flex flex-col gap-2">
+      <p className={`${METRIC_SM} text-sleep-indigo`}>{sleepNeedPartsCopy(parts)}</p>
+      {segments.length > 0 ? (
+        <div
+          role="img"
+          aria-label={`Sleep need parts: ${segments
+            .map((segment) => `${segment.label} ${formatMinutes(segment.minutes)}`)
+            .join(', ')}`}
+          className="flex h-2.5 w-full gap-0.5 overflow-hidden rounded-full bg-surface-container"
+        >
+          {segments.map((segment) => (
+            <span
+              key={segment.key}
+              className={`h-full ${segment.className}`}
+              style={{ flexGrow: segment.minutes, flexBasis: 0 }}
+            />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function awakeMinFromData(data: OSPayload, selectedDate: string): number | null {
+  const archiveDay = data.dayArchive.find((day) => day.dayDate === selectedDate) ?? null;
+  const historyMetric =
+    data.allHistoryMetrics.find((metric) => metric.day_date === selectedDate) ?? null;
+  const metric = archiveDay?.whoop ?? historyMetric;
+  return toNum(metric?.awake_min);
 }
 
 export function DayTelemetryDrawer({
@@ -436,12 +442,20 @@ export function DayTelemetryDrawer({
   const showSleepVitals = whoopHasSleepVitals(model.whoop);
   const showSleepNeedParts = model.sleepNeedParts != null;
   const showCardio = whoopHasCardio(model.whoop);
+  const awakeMin = awakeMinFromData(data, selectedDate);
+  const whoop = model.whoop;
+  const topApps =
+    model.mac?.topApps
+      .slice(0, 3)
+      .map((app) => app.appName)
+      .filter(Boolean)
+      .join(', ') ?? '';
 
   return (
     <section
       id="charts-day-telemetry-drawer"
       aria-labelledby="charts-day-telemetry-heading"
-      className="flex flex-col gap-4 rounded-2xl border border-outline-subtle bg-surface px-4 py-4 sm:px-5"
+      className="flex flex-col gap-5 rounded-2xl border border-outline-subtle bg-surface px-4 py-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] sm:px-6"
     >
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="flex items-center gap-2">
@@ -477,61 +491,124 @@ export function DayTelemetryDrawer({
         </Link>
       </div>
 
-      <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div className="flex flex-col gap-1">
-          <dt className={LABEL}>WHOOP</dt>
-          <dd className={`${METRIC_SM} flex flex-wrap items-baseline gap-x-3 gap-y-1 text-on-surface`}>
-            {whoopHasScore(model.whoop) ? (
-              <>
-                {model.whoop.recovery != null ? (
-                  <span className={getRecoveryColorClass(model.whoop.recovery)}>
-                    Rec {Math.round(model.whoop.recovery)}%
-                  </span>
-                ) : null}
-                {model.whoop.hrv != null ? <span>HRV {Math.round(model.whoop.hrv)} ms</span> : null}
-                {model.whoop.rhr != null ? (
-                  <span className="text-on-surface-variant">RHR {Math.round(model.whoop.rhr)} bpm</span>
-                ) : null}
-                {model.whoop.sleepMin != null ? (
-                  <span className="text-sleep-indigo">Sleep {formatMinutes(model.whoop.sleepMin)}</span>
-                ) : null}
-                {model.whoop.strain != null ? (
-                  <span className="text-on-surface-variant">Strain {model.whoop.strain.toFixed(1)}</span>
-                ) : null}
-              </>
-            ) : (
-              <span className="text-on-surface-muted">No WHOOP score</span>
-            )}
-          </dd>
-        </div>
+      {whoopHasScore(whoop) ? (
+        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+          <Metric
+            label="Recovery"
+            tone={whoop.recovery != null ? getRecoveryColorClass(whoop.recovery) : 'text-on-surface-muted'}
+          >
+            {whoop.recovery != null ? `${Math.round(whoop.recovery)}%` : '—'}
+          </Metric>
+          <Metric label="HRV">{whoop.hrv != null ? `${Math.round(whoop.hrv)} ms` : '—'}</Metric>
+          <Metric label="RHR">{whoop.rhr != null ? `${Math.round(whoop.rhr)} bpm` : '—'}</Metric>
+          <Metric label="Sleep" tone={whoop.sleepMin != null ? 'text-sleep-indigo' : 'text-on-surface-muted'}>
+            {whoop.sleepMin != null ? formatMinutes(whoop.sleepMin) : '—'}
+          </Metric>
+          <Metric label="Strain">{whoop.strain != null ? whoop.strain.toFixed(1) : '—'}</Metric>
+        </dl>
+      ) : (
+        <p className={`${METRIC_SM} text-on-surface-muted`}>No WHOOP score</p>
+      )}
 
-        <div className="flex flex-col gap-1">
-          <dt className={LABEL}>Mac</dt>
-          <dd className={`${METRIC_SM} text-on-surface-variant`}>{macRowCopy(model.mac)}</dd>
-        </div>
-
-        {showSleepVitals || showSleepNeedParts ? (
-          <div className="flex flex-col gap-1 sm:col-span-2">
-            <dt className={LABEL}>Sleep & vitals</dt>
-            {showSleepVitals ? (
-              <dd className={`${METRIC_SM} text-on-surface-variant`}>{sleepVitalsCopy(model.whoop)}</dd>
+      {showSleepVitals || showSleepNeedParts ? (
+        <div className="flex flex-col gap-3">
+          <p className={LABEL}>Sleep architecture & vitals</p>
+          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <Metric label="Deep" tone="text-sleep-indigo">
+              {dashMinutes(whoop.deepMin)}
+            </Metric>
+            <Metric label="REM" tone="text-sleep-indigo">
+              {dashMinutes(whoop.remMin)}
+            </Metric>
+            <Metric label="Light" tone="text-sleep-indigo">
+              {dashMinutes(whoop.lightMin)}
+            </Metric>
+            <Metric label="Awake">{dashMinutes(awakeMin)}</Metric>
+            <Metric label="Efficiency">{dashPercent(whoop.sleepEfficiency)}</Metric>
+            <Metric label="Performance">{dashPercent(whoop.sleepPerformance)}</Metric>
+            <Metric label="Debt">{dashMinutes(whoop.sleepDebtMin)}</Metric>
+            <Metric label="Need">{dashMinutes(whoop.sleepNeedMin)}</Metric>
+            <Metric label="Resp">
+              {whoop.respiratoryRate != null ? `${whoop.respiratoryRate.toFixed(1)} rpm` : '—'}
+            </Metric>
+            <Metric label="SpO₂">{whoop.spo2 != null ? `${whoop.spo2.toFixed(1)}%` : '—'}</Metric>
+            <Metric label="Skin">{whoop.skinTemp != null ? `${whoop.skinTemp.toFixed(1)}°C` : '—'}</Metric>
+            {whoop.napTotalMin != null && whoop.napTotalMin > 0 ? (
+              <Metric label="Nap">{formatMinutes(whoop.napTotalMin)}</Metric>
             ) : null}
-            {model.sleepNeedParts != null ? (
-              <dd className={`${METRIC_SM} text-sleep-indigo`}>{sleepNeedPartsCopy(model.sleepNeedParts)}</dd>
+          </dl>
+          {model.sleepNeedParts ? <SleepNeedMiniBar parts={model.sleepNeedParts} /> : null}
+        </div>
+      ) : null}
+
+      {showCardio ? (
+        <div className="flex flex-col gap-3">
+          <p className={LABEL}>Cardio & HR zones</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="font-mono text-[13px] tabular-nums text-on-surface">
+              {whoop.avgHr != null ? `Avg ${Math.round(whoop.avgHr)}` : 'Avg —'}
+              {' · '}
+              {whoop.maxHr != null ? `Max ${Math.round(whoop.maxHr)} bpm` : 'Max —'}
+            </p>
+            {whoop.maxHrPct != null ? (
+              <span className="inline-flex min-h-6 items-center rounded-full border border-outline-subtle bg-surface px-2 font-mono text-[11px] tabular-nums text-on-surface">
+                {whoop.maxHrPct}% max
+              </span>
+            ) : null}
+            {whoop.stepCount != null ? (
+              <span className={`${METRIC_SM} text-on-surface-variant`}>
+                {Math.round(whoop.stepCount).toLocaleString()} steps
+              </span>
             ) : null}
           </div>
-        ) : null}
+          {whoop.dayZones ? (
+            <>
+              <div className="flex h-2.5 w-full gap-0.5 overflow-hidden rounded-full bg-surface-container">
+                {ZONE_SEGMENTS.filter((zone) => (whoop.dayZones?.[zone.key] ?? 0) > 0).map((zone) => (
+                  <span
+                    key={zone.key}
+                    className={`h-full ${zone.bar}`}
+                    style={{ flexGrow: whoop.dayZones?.[zone.key] ?? 0, flexBasis: 0 }}
+                  />
+                ))}
+              </div>
+              <ul className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+                {ZONE_SEGMENTS.map((zone) => (
+                  <li key={zone.key}>
+                    <span className={`inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums ${zone.text}`}>
+                      <span className={`h-1.5 w-1.5 rounded-[2px] ${zone.bar}`} aria-hidden="true" />
+                      {zone.label} {whoop.dayZones?.[zone.key] ?? 0}m
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : null}
+        </div>
+      ) : null}
 
-        {showCardio ? (
-          <div className="flex flex-col gap-1 sm:col-span-2">
-            <dt className={LABEL}>Cardio & zones</dt>
-            <dd className={`${METRIC_SM} text-on-surface-variant`}>{cardioCopy(model.whoop)}</dd>
-          </div>
-        ) : null}
+      <div className="flex flex-col gap-3">
+        <p className={LABEL}>Mac</p>
+        {model.mac == null ? (
+          <p className={`${METRIC_SM} text-on-surface-muted`}>No desktop telemetry</p>
+        ) : (
+          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <Metric label="Deep work">{formatMinutes(model.mac.deepWorkMin)}</Metric>
+            <Metric label="Late-night">{formatMinutes(model.mac.lateNightScreenMin)}</Metric>
+            <Metric label="Switches/hr">
+              {model.mac.contextSwitchesPerHour != null
+                ? formatSwitchRate(model.mac.contextSwitchesPerHour)
+                : '—'}
+            </Metric>
+            <Metric label="Top apps">{topApps || '—'}</Metric>
+          </dl>
+        )}
+      </div>
 
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="flex flex-col gap-1">
-          <dt className={LABEL}>Hydration</dt>
-          <dd
+          <p className={LABEL}>Hydration</p>
+          <p
             className={`${METRIC_SM} ${
               showWater && (model.hydrationMl ?? 0) > 0 ? 'text-water-cyan' : 'text-on-surface-muted'
             }`}
@@ -539,34 +616,42 @@ export function DayTelemetryDrawer({
             {model.hydrationMl == null
               ? '—'
               : formatBottlesLabel(model.hydrationMl, goalBottles, bottleSizeMl)}
-          </dd>
+          </p>
         </div>
-
         <div className="flex flex-col gap-1">
-          <dt className={LABEL}>Habits</dt>
-          <dd className={`${METRIC_SM} text-on-surface-variant`}>
+          <p className={LABEL}>Habits</p>
+          <p className={`${METRIC_SM} text-on-surface-variant`}>
             {model.habitsLogged == null || model.habitsCompleted == null
               ? '—'
               : `${model.habitsCompleted}/${model.habitsLogged}`}
-          </dd>
+          </p>
         </div>
+      </div>
 
-        <div className="flex flex-col gap-1 sm:col-span-2">
-          <dt className={LABEL}>Workouts</dt>
-          <dd className={`${METRIC_SM} text-on-surface-variant`}>
-            {model.workouts.length === 0
-              ? 'None logged'
-              : model.workouts.map((workout) => workoutCopy(workout)).join(' · ')}
-          </dd>
-        </div>
+      <div className="flex flex-col gap-2">
+        <p className={LABEL}>Workouts</p>
+        {model.workouts.length === 0 ? (
+          <p className={`${METRIC_SM} text-on-surface-muted`}>None logged</p>
+        ) : (
+          <ul className="flex flex-wrap gap-1.5">
+            {model.workouts.map((workout) => (
+              <li
+                key={`${workout.source}-${workout.id}`}
+                className="rounded-full border border-outline-subtle bg-surface-container-low px-2.5 py-1 font-mono text-[11px] tabular-nums text-on-surface-variant"
+              >
+                {workoutCopy(workout)}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
 
-        <div className="flex flex-col gap-1 sm:col-span-2">
-          <dt className={LABEL}>Journal</dt>
-          <dd className="font-body text-[13px] leading-5 text-on-surface-variant">
-            {model.journalPreview ?? 'No journal yet'}
-          </dd>
-        </div>
-      </dl>
+      <div className="flex flex-col gap-1">
+        <p className={LABEL}>Journal</p>
+        <p className="max-w-[65ch] font-body text-[13px] leading-5 text-pretty text-on-surface-variant">
+          {model.journalPreview ?? 'No journal yet'}
+        </p>
+      </div>
     </section>
   );
 }

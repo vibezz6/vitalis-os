@@ -18,7 +18,13 @@ import {
 import { Mic, X } from 'lucide-react';
 import { computeElapsedMs, formatFocusClock, useLiveNowMs } from '@/components/AmbientTabController';
 import { useOS } from '@/components/OSProvider';
-import { FOCUS_CLASS } from '@/components/ui/tokens';
+import {
+  FOCUS_CLASS,
+  INPUT_CLASS,
+  KEYCAP_CLASS,
+  PRIMARY_PILL_CLASS,
+  SEGMENTED_WRAP_CLASS,
+} from '@/components/ui/tokens';
 import { formatDateShort, getClientTodayDate } from '@/lib/format';
 import { buildSearchIndex, querySearchIndex, type OSSearchResult } from '@/lib/os/search';
 import type { Goal, Task, VaultKind } from '@/types/os';
@@ -50,6 +56,69 @@ type PaletteCommand = {
 type PaletteRow =
   | { id: string; type: 'command'; command: PaletteCommand }
   | { id: string; type: 'result'; result: OSSearchResult };
+
+const SEARCH_GROUP_ORDER = [
+  'Commands',
+  'Tasks',
+  'Journal',
+  'Vault',
+  'Focus',
+  'Workout',
+  'Horizons',
+  'Protocol',
+  'Lab',
+  'Decisions',
+  'Commitments',
+] as const;
+
+function searchGroupLabel(row: PaletteRow): string {
+  if (row.type === 'command') return 'Commands';
+  switch (row.result.kind) {
+    case 'task':
+      return 'Tasks';
+    case 'journal':
+    case 'review':
+      return 'Journal';
+    case 'vault':
+      return 'Vault';
+    case 'study':
+      return 'Focus';
+    case 'workout':
+      return 'Workout';
+    case 'horizon':
+      return 'Horizons';
+    case 'habit':
+      return 'Protocol';
+    case 'experiment':
+    case 'benchmark':
+      return 'Lab';
+    case 'decision':
+      return 'Decisions';
+    case 'commitment':
+      return 'Commitments';
+    default:
+      return 'Vault';
+  }
+}
+
+function groupSearchRows(rows: PaletteRow[]): PaletteRow[] {
+  const buckets = new Map<string, PaletteRow[]>();
+  for (const row of rows) {
+    const label = searchGroupLabel(row);
+    const bucket = buckets.get(label);
+    if (bucket) bucket.push(row);
+    else buckets.set(label, [row]);
+  }
+  const grouped: PaletteRow[] = [];
+  for (const label of SEARCH_GROUP_ORDER) {
+    const bucket = buckets.get(label);
+    if (bucket) grouped.push(...bucket);
+  }
+  for (const [label, bucket] of buckets) {
+    if (!(SEARCH_GROUP_ORDER as readonly string[]).includes(label)) grouped.push(...bucket);
+  }
+  return grouped;
+}
 
 function nextFreeMitSlot(tasks: Task[], todayDate: string): 1 | 2 | 3 | null {
   const used = new Set(
@@ -419,7 +488,7 @@ export function QuickCapturePalette({
         rows.push({ id: result.id, type: 'result', result });
       }
     }
-    return rows;
+    return groupSearchRows(rows);
   }, [commands, deferredSearchQuery, searchIndex]);
 
   const searchQueryKey = `${searchQuery}::${searchRows.length}`;
@@ -808,12 +877,12 @@ export function QuickCapturePalette({
         resetCaptureUi();
         onOpenChange(false);
       }}
-      className="m-auto mt-[12vh] max-h-[min(40rem,calc(100dvh-2rem))] w-[calc(100%-1.5rem)] max-w-lg overflow-y-auto rounded-2xl border border-outline bg-surface p-0 text-on-surface"
+      className="m-auto mt-[12vh] max-h-[min(40rem,calc(100dvh-2rem))] w-[calc(100%-1.5rem)] max-w-[36rem] overflow-hidden rounded-2xl border border-outline-subtle bg-surface p-0 text-on-surface shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
     >
-      <div className="flex flex-col">
+      <div className="flex max-h-[inherit] flex-col">
         <header className="flex items-start justify-between gap-3 border-b border-outline-subtle px-4 py-3.5">
           <div className="min-w-0">
-            <h1 id={titleId} className="font-headline text-[18px] text-on-surface">
+            <h1 id={titleId} className="font-headline text-[18px] text-on-surface text-balance">
               Quick Capture
             </h1>
             {todayDate ? (
@@ -824,20 +893,23 @@ export function QuickCapturePalette({
               <p className="mt-0.5 font-mono text-[11px] text-on-surface-muted">Loading today…</p>
             )}
           </div>
-          <button
-            type="button"
-            onClick={close}
-            aria-label="Close quick capture"
-            className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-on-surface-muted transition-colors duration-100 hover:bg-surface-container hover:text-on-surface ${FOCUS_CLASS}`}
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            <kbd className={KEYCAP_CLASS}>esc</kbd>
+            <button
+              type="button"
+              onClick={close}
+              aria-label="Close quick capture"
+              className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-on-surface-muted transition-colors duration-100 hover:bg-surface-container hover:text-on-surface ${FOCUS_CLASS}`}
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
         </header>
 
         <div
           role="tablist"
           aria-label="Capture mode"
-          className="flex items-center gap-1 border-b border-outline-subtle px-4 py-2"
+          className={`${SEGMENTED_WRAP_CLASS} mx-4 mt-3 max-w-full overflow-x-auto`}
         >
           {(
             [
@@ -866,9 +938,9 @@ export function QuickCapturePalette({
                   setCommandError(null);
                   focusModeInput(tab.id);
                 }}
-                className={`inline-flex min-h-11 items-center justify-center rounded-full px-3 font-body text-[12px] font-medium transition-colors duration-100 ${FOCUS_CLASS} ${
+                className={`inline-flex min-h-11 items-center justify-center rounded-full px-3.5 font-body text-[12px] font-medium transition-colors duration-100 ${FOCUS_CLASS} ${
                   selected
-                    ? 'bg-primary text-on-primary'
+                    ? 'bg-surface-container-high text-on-surface'
                     : 'text-on-surface-muted hover:text-on-surface'
                 }`}
               >
@@ -878,7 +950,7 @@ export function QuickCapturePalette({
           })}
         </div>
 
-        <div className="flex flex-col gap-3 px-4 py-3.5">
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3.5">
           <section className="flex flex-col gap-2">
             {mode === 'search' ? (
               <form onSubmit={handleSubmit} className="flex flex-col gap-2">
@@ -898,7 +970,7 @@ export function QuickCapturePalette({
                     if (commandError) setCommandError(null);
                   }}
                   onKeyDown={handleSearchKeyDown}
-                  className={`min-h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-low px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline disabled:opacity-60 sm:text-[14px] ${FOCUS_CLASS}`}
+                  className={`${INPUT_CLASS} min-h-12 text-[16px] sm:text-[15px]`}
                 />
                 <div className="flex max-h-80 flex-col gap-1 overflow-y-auto" role="listbox" aria-label="Search results">
                   {searchRows.length === 0 ? (
@@ -909,52 +981,44 @@ export function QuickCapturePalette({
                     searchRows.map((row, index) => {
                       const selected = index === selectedRowIndex;
                       const title = row.type === 'command' ? row.command.label : row.result.title;
-                      const subtitle =
+                      const group = searchGroupLabel(row);
+                      const prevGroup = index > 0 ? searchGroupLabel(searchRows[index - 1]!) : null;
+                      const badge =
                         row.type === 'command'
                           ? 'Command'
-                          : [row.result.subtitle, row.result.badge].filter(Boolean).join(' · ');
+                          : row.result.badge || searchGroupLabel(row);
                       return (
-                        <button
-                          key={row.id}
-                          ref={selected ? selectedRowRef : undefined}
-                          type="button"
-                          role="option"
-                          aria-selected={selected}
-                          onMouseEnter={() => setSelectedRowIndex(index)}
-                          onClick={() => {
-                            setSelectedRowIndex(index);
-                            if (row.type === 'command') row.command.run();
-                            else {
-                              router.push(row.result.href);
-                              close();
-                            }
-                          }}
-                          className={`flex min-h-11 w-full flex-col items-start justify-center rounded-xl border px-3 py-2 text-left transition-colors duration-100 ${FOCUS_CLASS} ${
-                            selected
-                              ? 'border-outline bg-surface-container text-on-surface'
-                              : 'border-transparent bg-surface text-on-surface-variant hover:border-outline-subtle hover:bg-surface-container-low hover:text-on-surface'
-                          }`}
-                        >
-                          <span className="flex w-full items-center gap-2">
-                            <span className="min-w-0 flex-1 truncate font-body text-[13px] text-on-surface">
-                              {title}
-                            </span>
-                            {row.type === 'result' && row.result.badge ? (
-                              <span className="shrink-0 rounded-full border border-outline-subtle px-2 py-0.5 font-mono text-[10px] text-on-surface-muted">
-                                {row.result.badge}
-                              </span>
-                            ) : (
-                              <span className="shrink-0 font-mono text-[10px] text-on-surface-muted">
-                                {row.type === 'command' ? 'Command' : row.result.kind}
-                              </span>
-                            )}
-                          </span>
-                          {row.type === 'result' ? (
-                            <span className="mt-0.5 w-full truncate font-body text-[12px] text-on-surface-muted">
-                              {subtitle}
-                            </span>
+                        <div key={row.id}>
+                          {group !== prevGroup ? (
+                            <p className="px-2 pt-2 pb-1 font-body text-[11px] font-medium tracking-wide text-on-surface-muted">
+                              {group}
+                            </p>
                           ) : null}
-                        </button>
+                          <button
+                            ref={selected ? selectedRowRef : undefined}
+                            type="button"
+                            role="option"
+                            aria-selected={selected}
+                            onMouseEnter={() => setSelectedRowIndex(index)}
+                            onClick={() => {
+                              setSelectedRowIndex(index);
+                              if (row.type === 'command') row.command.run();
+                              else {
+                                router.push(row.result.href);
+                                close();
+                              }
+                            }}
+                            className={`flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition-colors duration-100 ${FOCUS_CLASS} ${
+                              selected
+                                ? 'bg-surface-container-high text-on-surface'
+                                : 'text-on-surface-variant hover:bg-surface-container-low'
+                            }`}
+                          >
+                            <span className="min-w-0 flex-1 truncate font-body text-[14px]">{title}</span>
+                            <span className={KEYCAP_CLASS}>{badge}</span>
+                            {selected ? <kbd className={KEYCAP_CLASS}>↵</kbd> : null}
+                          </button>
+                        </div>
                       );
                     })
                   )}
@@ -986,12 +1050,12 @@ export function QuickCapturePalette({
                       if (linkSaved) setLinkSaved(false);
                     }}
                     onKeyDown={handleInputKeyDown}
-                    className={`min-h-11 w-full min-w-0 flex-1 rounded-lg border border-outline-subtle bg-surface-container-low px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline disabled:opacity-60 sm:text-[14px] ${FOCUS_CLASS}`}
+                    className={`${INPUT_CLASS} flex-1`}
                   />
                   <button
                     type="submit"
                     disabled={!canSave}
-                    className={`inline-flex min-h-11 shrink-0 items-center justify-center rounded-full bg-primary px-4 text-[13px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`}
+                    className={PRIMARY_PILL_CLASS}
                   >
                     Save
                   </button>
@@ -1027,7 +1091,7 @@ export function QuickCapturePalette({
                     if (linkSaved) setLinkSaved(false);
                   }}
                   onKeyDown={handleInputKeyDown}
-                  className={`min-h-11 w-full rounded-lg border border-outline-subtle bg-surface-container-low px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline disabled:opacity-60 sm:text-[14px] ${FOCUS_CLASS}`}
+                  className={INPUT_CLASS}
                 />
                 <div className="flex flex-wrap items-center gap-1.5">
                   {VAULT_KINDS.map((kind) => {
@@ -1087,7 +1151,7 @@ export function QuickCapturePalette({
                   }}
                   onPaste={handleCapturePaste}
                   onKeyDown={handleInputKeyDown}
-                  className={`min-h-11 w-full min-w-0 flex-1 rounded-lg border border-outline-subtle bg-surface-container-low px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline disabled:opacity-60 sm:text-[14px] ${FOCUS_CLASS}`}
+                  className={`${INPUT_CLASS} flex-1`}
                 />
                 {speechSupported && (mode === 'note' || mode === 'task') ? (
                   <button
@@ -1107,7 +1171,7 @@ export function QuickCapturePalette({
                 <button
                   type="submit"
                   disabled={!canSave}
-                  className={`inline-flex min-h-11 shrink-0 items-center justify-center rounded-full bg-primary px-4 text-[13px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`}
+                  className={PRIMARY_PILL_CLASS}
                 >
                   Save
                 </button>
@@ -1159,7 +1223,7 @@ export function QuickCapturePalette({
                 <Link
                   href={`/journal?date=${todayDate}`}
                   onClick={close}
-                  className={`text-on-surface underline-offset-2 hover:underline ${FOCUS_CLASS}`}
+                  className={`inline-flex min-h-11 items-center text-on-surface underline-offset-2 hover:underline ${FOCUS_CLASS}`}
                 >
                   Open today →
                 </Link>
@@ -1171,7 +1235,7 @@ export function QuickCapturePalette({
                 <Link
                   href="/today"
                   onClick={close}
-                  className={`text-on-surface underline-offset-2 hover:underline ${FOCUS_CLASS}`}
+                  className={`inline-flex min-h-11 items-center text-on-surface underline-offset-2 hover:underline ${FOCUS_CLASS}`}
                 >
                   Open Today →
                 </Link>
@@ -1183,7 +1247,7 @@ export function QuickCapturePalette({
                 <Link
                   href="/today?view=vault"
                   onClick={close}
-                  className={`text-on-surface underline-offset-2 hover:underline ${FOCUS_CLASS}`}
+                  className={`inline-flex min-h-11 items-center text-on-surface underline-offset-2 hover:underline ${FOCUS_CLASS}`}
                 >
                   Open Vault →
                 </Link>
@@ -1300,10 +1364,14 @@ export function QuickCapturePalette({
           ) : null}
         </div>
 
-        <footer className="hidden border-t border-outline-subtle px-4 py-2.5 sm:flex">
-          <p className="font-mono text-[11px] text-on-surface-muted">
-            Esc to close · / to search · #tag inline notes
+        <footer className="hidden items-center justify-between border-t border-outline-subtle px-4 py-2.5 sm:flex">
+          <p className="flex items-center gap-2 font-body text-[12px] text-on-surface-muted">
+            <kbd className={KEYCAP_CLASS}>↑</kbd>
+            <kbd className={KEYCAP_CLASS}>↓</kbd> Move
+            <kbd className={KEYCAP_CLASS}>↵</kbd> Run
+            <kbd className={KEYCAP_CLASS}>esc</kbd> Close
           </p>
+          <p className="font-mono text-[11px] text-on-surface-muted">/ search · #tag notes</p>
         </footer>
       </div>
     </dialog>

@@ -37,9 +37,9 @@ const LABEL = 'font-body text-[12px] leading-4 text-on-surface-muted';
 const METRIC = 'font-mono text-[18px] leading-6 tabular-nums text-on-surface';
 const DETAIL = 'font-mono text-[11px] leading-4 tabular-nums text-on-surface-muted';
 const INPUT =
-  'min-h-11 w-full rounded-lg border border-outline-subtle bg-surface-container-low px-3 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted focus:border-outline sm:text-[14px]';
+  `min-h-11 w-full max-w-[65ch] rounded-lg border border-outline-subtle bg-surface-container-low px-3 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted focus:border-outline sm:text-[14px] ${FOCUS_CLASS}`;
 const TEXTAREA =
-  'min-h-[5.5rem] w-full resize-y rounded-lg border border-outline-subtle bg-surface-container-low px-3 py-2 font-body text-[16px] leading-6 text-on-surface placeholder:text-on-surface-muted focus:border-outline sm:text-[14px]';
+  `min-h-[5.5rem] w-full max-w-[65ch] resize-y rounded-lg border border-outline-subtle bg-surface-container-low px-3 py-2 font-body text-[16px] leading-[1.65] text-pretty text-on-surface placeholder:text-on-surface-muted focus:border-outline sm:text-[14px] ${FOCUS_CLASS}`;
 const QUIET_BUTTON =
   `inline-flex min-h-11 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3.5 py-1.5 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-40 ${FOCUS_CLASS}`;
 const PILL =
@@ -295,7 +295,7 @@ function MetricCell({
   tone?: string;
 }) {
   return (
-    <div className="flex min-w-0 flex-col gap-1">
+    <div className="flex min-w-0 flex-col gap-1 rounded-xl border border-outline-subtle bg-surface px-3 py-2.5">
       <dt className={LABEL}>{label}</dt>
       <dd className={`${METRIC} ${tone}`}>{value}</dd>
       {detail ? <p className={DETAIL}>{detail}</p> : null}
@@ -382,7 +382,7 @@ function TelemetryDigestStrip({
         </p>
       </div>
       {cells.length > 0 ? (
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-4 sm:grid-cols-4">
+        <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {cells.map((cell) => (
             <MetricCell
               key={cell.key}
@@ -417,7 +417,7 @@ function MetricsGrid({ metrics }: { metrics: WeeklyReviewMetrics }) {
 
   return (
     <div className="flex flex-col gap-4">
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-4">
+      <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <MetricCell
           label="Avg Recovery"
           value={recovery != null ? `${Math.round(recovery)}%` : '—'}
@@ -482,7 +482,7 @@ function MetricsGrid({ metrics }: { metrics: WeeklyReviewMetrics }) {
 
 function RangeMetricsGrid({ rollup }: { rollup: RangeRollup }) {
   return (
-    <dl className="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-4">
+    <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
       <MetricCell
         label="Avg Recovery"
         value={rollup.avgRecovery != null ? `${Math.round(rollup.avgRecovery)}%` : '—'}
@@ -563,7 +563,7 @@ function CompoundedList({
           <p className="font-mono text-[11px] tabular-nums text-on-surface-muted">
             {formatDateShort(item.week)} · {item.kind}
           </p>
-          <p className="font-body text-[14px] leading-6 text-on-surface">{item.text}</p>
+          <p className="max-w-[65ch] font-body text-[14px] leading-[1.65] text-pretty text-on-surface">{item.text}</p>
         </li>
       ))}
     </ul>
@@ -969,7 +969,7 @@ export function WeeklyReviewPanel() {
       <header className="flex flex-col gap-3">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h2 className="font-headline text-[28px] leading-[34px] text-on-surface">
+            <h2 className="font-headline text-[20px] leading-7 text-balance text-on-surface">
               {scope === 'week' ? 'Weekly Review' : scope === 'month' ? 'Month Review' : 'Quarter Review'}
             </h2>
             <p className="mt-1 font-body text-[13px] text-on-surface-muted">
@@ -984,7 +984,10 @@ export function WeeklyReviewPanel() {
         </div>
 
         {scope === 'week' ? (
-          <nav aria-label="Review week" className="flex flex-wrap items-center gap-2">
+          <nav
+            aria-label="Review week"
+            className="flex min-h-11 items-center gap-2 rounded-2xl border border-outline-subtle bg-surface px-2 py-1.5"
+          >
             <button
               type="button"
               className={QUIET_BUTTON}
@@ -1007,7 +1010,10 @@ export function WeeklyReviewPanel() {
         ) : null}
 
         {scope === 'month' ? (
-          <nav aria-label="Review month" className="flex flex-wrap items-center gap-2">
+          <nav
+            aria-label="Review month"
+            className="flex min-h-11 items-center gap-2 rounded-2xl border border-outline-subtle bg-surface px-2 py-1.5"
+          >
             <button
               type="button"
               className={QUIET_BUTTON}
@@ -1030,7 +1036,10 @@ export function WeeklyReviewPanel() {
         ) : null}
 
         {scope === 'quarter' ? (
-          <nav aria-label="Review quarter" className="flex flex-wrap items-center gap-2">
+          <nav
+            aria-label="Review quarter"
+            className="flex min-h-11 items-center gap-2 rounded-2xl border border-outline-subtle bg-surface px-2 py-1.5"
+          >
             <button
               type="button"
               className={QUIET_BUTTON}
@@ -1078,7 +1087,7 @@ export function WeeklyReviewPanel() {
                         type="button"
                         onClick={() => setSelectedWeekStart(review.week_start_date)}
                         aria-current={active ? 'true' : undefined}
-                        className={`flex min-h-11 w-full flex-col gap-2 rounded-xl border p-4 text-left transition-colors duration-100 ${FOCUS_CLASS} ${
+                        className={`flex min-h-11 w-full flex-col gap-2 rounded-2xl border p-4 text-left transition-colors duration-100 ${FOCUS_CLASS} ${
                           active
                             ? 'border-outline bg-surface-container'
                             : 'border-outline-subtle bg-surface hover:bg-surface-container-low'
@@ -1103,7 +1112,7 @@ export function WeeklyReviewPanel() {
                           ) : null}
                         </span>
                         {preview ? (
-                          <span className="line-clamp-2 font-body text-[13px] leading-5 text-on-surface-variant">
+                          <span className="line-clamp-2 max-w-[65ch] font-body text-[13px] leading-5 text-pretty text-on-surface-variant">
                             {preview}
                           </span>
                         ) : null}

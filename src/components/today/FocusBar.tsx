@@ -11,17 +11,21 @@ import {
 } from 'react';
 import { formatFocusClock, useLiveNowMs } from '@/components/AmbientTabController';
 import { useOS } from '@/components/OSProvider';
+import {
+  CARD_CLASS,
+  FOCUS_CLASS,
+  INSET_CLASS,
+  INPUT_CLASS,
+  PRIMARY_PILL_CLASS,
+  QUIET_PILL_CLASS,
+  SECONDARY_PILL_CLASS,
+  SEGMENTED_WRAP_CLASS,
+} from '@/components/ui/tokens';
 import { formatMinutes } from '@/lib/format';
 import { useWakeLock } from '@/lib/hooks/useWakeLock';
 import type { ActiveFocusSession, FocusKind, FocusMode, Goal, OSPayload, Task } from '@/types/os';
 
-const FOCUS_CLASS =
-  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
-const INPUT_CLASS = `min-h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline sm:text-[14px] ${FOCUS_CLASS}`;
-const CHIP_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full border px-3.5 font-body text-[13px] transition-colors duration-100 ${FOCUS_CLASS}`;
-const PRIMARY_PILL_CLASS = `inline-flex min-h-11 shrink-0 items-center justify-center rounded-full bg-primary px-4 text-[14px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`;
-const SECONDARY_PILL_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-4 text-[13px] font-medium text-on-surface transition-colors duration-100 hover:border-outline hover:bg-surface-container-high disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`;
-const QUIET_PILL_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full px-3 font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:opacity-50 ${FOCUS_CLASS}`;
+const CHIP_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full px-3.5 font-body text-[13px] transition-colors duration-100 ${FOCUS_CLASS}`;
 
 const KIND_OPTIONS: ReadonlyArray<{ value: FocusKind; label: string }> = [
   { value: 'deep_work', label: 'Deep work' },
@@ -113,8 +117,8 @@ function clockLabel(session: ActiveFocusSession, now: number): string {
 
 function chipTone(selected: boolean): string {
   return selected
-    ? 'border-outline bg-surface-container-high text-on-surface'
-    : 'border-outline-subtle bg-surface-container-low text-on-surface-variant hover:border-outline hover:text-on-surface';
+    ? 'bg-surface-container-high text-on-surface'
+    : 'text-on-surface-muted hover:text-on-surface';
 }
 
 function openTodayMits(tasks: Task[], todayDate: string): Task[] {
@@ -200,7 +204,7 @@ function mountPipDocument(pip: Window, liveRef: { current: PipLiveState }) {
 
   const clock = doc.createElement('div');
   clock.id = 'pip-clock';
-  clock.style.cssText = 'font-variant-numeric:tabular-nums;font-size:28px;line-height:1.1;';
+  clock.style.cssText = 'font-variant-numeric:tabular-nums;font-size:32px;line-height:1.1;';
 
   const subject = doc.createElement('div');
   subject.id = 'pip-subject';
@@ -325,7 +329,7 @@ export function FocusBar() {
   const [taskId, setTaskId] = useState<string>('');
   const [goalId, setGoalId] = useState<string>('');
   const [optionsOpen, setOptionsOpen] = useState(false);
-  const [blocksOpen, setBlocksOpen] = useState(false);
+  const [blocksOpen, setBlocksOpen] = useState(true);
   const now = useLiveNowMs(Boolean(activeFocus && !activeFocus.pausedAt));
   const [finishOpen, setFinishOpen] = useState(false);
   const [rating, setRating] = useState<number | null>(null);
@@ -564,14 +568,14 @@ export function FocusBar() {
     return (
       <section
         aria-label="Active focus session"
-        className="rounded-2xl border border-outline bg-surface-container p-5 sm:p-6"
+        className="rounded-2xl border border-outline-subtle bg-surface-container p-5 sm:p-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
       >
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
-            <p className="font-mono text-[28px] tabular-nums text-on-surface sm:text-[32px]">
+            <p className="font-mono text-[40px] leading-none tabular-nums text-on-surface sm:text-[48px]">
               {clockLabel(activeFocus, now)}
             </p>
-            <p className="mt-1 truncate font-body text-[15px] text-on-surface">
+            <p className="mt-2 truncate font-body text-[16px] text-on-surface">
               {activeFocus.subject}
             </p>
             <p className="mt-1 flex flex-wrap items-center gap-2 font-body text-[13px] text-on-surface-muted">
@@ -629,7 +633,7 @@ export function FocusBar() {
             Discard this session without logging?{' '}
             <button
               type="button"
-              className={`underline decoration-outline underline-offset-2 ${FOCUS_CLASS}`}
+              className={`inline-flex min-h-11 items-center underline decoration-outline underline-offset-2 ${FOCUS_CLASS}`}
               onClick={() => setDiscardConfirm(false)}
             >
               Keep going
@@ -638,7 +642,7 @@ export function FocusBar() {
         ) : null}
 
         {finishOpen ? (
-          <div className="mt-4 rounded-xl border border-outline-subtle bg-surface-container-low p-3 sm:p-4">
+          <div className={`mt-4 ${INSET_CLASS} p-3 sm:p-4`}>
             <p className="font-body text-[13px] text-on-surface-variant">Focus rating (optional)</p>
             <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Focus rating">
               {[1, 2, 3, 4, 5].map((value) => (
@@ -740,9 +744,9 @@ export function FocusBar() {
   return (
     <section
       aria-label="Focus"
-      className="rounded-2xl border border-outline-subtle bg-surface/85 p-5 sm:p-6"
+      className={`${CARD_CLASS} gap-3`}
     >
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-col gap-3 @min-[520px]:flex-row @min-[520px]:items-center">
         <label htmlFor={subjectId} className="sr-only">
           Subject
         </label>
@@ -758,7 +762,7 @@ export function FocusBar() {
           placeholder="What are you focusing on?"
           className={`${INPUT_CLASS} min-w-[160px] flex-1`}
         />
-        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Duration">
+        <div className={SEGMENTED_WRAP_CLASS} role="group" aria-label="Duration">
           {idlePresets.map((item) => (
             <button
               key={item.id}
@@ -936,17 +940,9 @@ export function FocusBar() {
               {todaySessions.slice(0, 6).map((session) => (
                 <span
                   key={session.id}
-                  className="inline-flex max-w-full items-center gap-1 truncate rounded-full border border-outline-subtle bg-surface-container-low px-2 py-0.5 font-mono text-[11px] tabular-nums text-on-surface-muted"
+                  className="inline-flex max-w-full items-center truncate rounded-full border border-outline-subtle bg-surface-container-low px-2 py-0.5 font-mono text-[11px] tabular-nums text-on-surface-muted"
                 >
                   {session.subject} · {formatMinutes(session.duration_min)}
-                  <button
-                    type="button"
-                    aria-label={`Remove ${session.subject}`}
-                    className={`inline-flex h-4 w-4 items-center justify-center text-[16px] leading-none text-on-surface-muted hover:text-on-surface ${FOCUS_CLASS}`}
-                    onClick={() => void handleDeleteSession(session.id)}
-                  >
-                    ×
-                  </button>
                 </span>
               ))}
             </div>

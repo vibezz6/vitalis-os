@@ -28,7 +28,9 @@ colors:
   surface-container-highest: "#353435"
   on-surface: "#E5E2E1"
   on-surface-variant: "#C8C5CB"
-  outline: "#919095"
+  on-surface-muted: "#9A9695"
+  outline: "#47464B"
+  outline-subtle: "#2A292D"
   outline-variant: "#47464B"
 ```
 

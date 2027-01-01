@@ -25,13 +25,9 @@ const TEXT_LINK =
 const VIEW_TOGGLE_WRAP =
   'inline-flex rounded-full border border-outline-subtle bg-surface-container-low p-0.5';
 
-const MAC_SURFACE = '#141313';
-const MAC_SURFACE_LOW = '#1C1B1C';
-const MAC_INK = '#E5E5E7';
-const MAC_MUTED = '#8E8D92';
-const MAC_HAIRLINE = '#2A292D';
 const PEAK_HOUR_START = 6;
 const PEAK_HOUR_END = 23;
+const PEAK_TICKS = new Set([6, 9, 12, 15, 18, 21, 23]);
 
 type SplitWindow = 'today' | '7d' | '14d';
 
@@ -73,7 +69,7 @@ interface SplitTotals {
 
 function readinessLabel(state: InsightReadiness): string {
   if (state === 'ready') return 'Ready';
-  if (state === 'provisional') return 'Early signal';
+  if (state === 'provisional') return 'Provisional';
   return 'Locked';
 }
 
@@ -324,21 +320,12 @@ function RhythmPill({
   delta?: string | null;
 }) {
   return (
-    <div
-      className="flex min-w-0 flex-col gap-1 rounded-lg border px-3 py-2.5"
-      style={{ borderColor: MAC_HAIRLINE, backgroundColor: MAC_SURFACE }}
-    >
-      <dt className="font-body text-[12px] leading-4" style={{ color: MAC_MUTED }}>
-        {label}
-      </dt>
+    <div className="flex min-w-0 flex-col gap-1 rounded-lg border border-outline-subtle bg-surface px-3 py-2.5">
+      <dt className="font-body text-[12px] leading-4 text-on-surface-muted">{label}</dt>
       <dd className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-        <span className="font-mono text-[12px] leading-4 tabular-nums" style={{ color: MAC_INK }}>
-          {value}
-        </span>
+        <span className="font-mono text-[12px] leading-4 tabular-nums text-on-surface">{value}</span>
         {delta ? (
-          <span className="font-mono text-[11px] leading-4 tabular-nums" style={{ color: MAC_MUTED }}>
-            {delta}
-          </span>
+          <span className="font-mono text-[11px] leading-4 tabular-nums text-on-surface-muted">{delta}</span>
         ) : null}
       </dd>
     </div>
@@ -352,10 +339,8 @@ function RhythmStrip({ trends }: { trends: DesktopTrendSummary | undefined }) {
     trends?.lateNightDeltaMin != null ? `${signedMinutes(trends.lateNightDeltaMin)} vs prior 7d` : null;
 
   return (
-    <div className="flex flex-col gap-3 border-t pt-4" style={{ borderColor: MAC_HAIRLINE }}>
-      <h3 className="font-body text-[14px] font-medium" style={{ color: MAC_INK }}>
-        7-Day Rhythm Strip
-      </h3>
+    <div className="flex flex-col gap-3 border-t border-outline-subtle pt-4">
+      <h3 className="font-body text-[14px] font-medium text-on-surface">7-Day Rhythm Strip</h3>
       <dl className="grid grid-cols-2 gap-2 lg:grid-cols-4">
         <RhythmPill
           label="7d avg deep work"
@@ -375,9 +360,9 @@ function RhythmStrip({ trends }: { trends: DesktopTrendSummary | undefined }) {
 }
 
 function hourBarFill(deepWorkMin: number, isPeak: boolean): string {
-  if (isPeak) return MAC_INK;
-  if (deepWorkMin <= 0) return MAC_HAIRLINE;
-  return MAC_MUTED;
+  if (isPeak) return 'bg-on-surface';
+  if (deepWorkMin <= 0) return 'bg-outline-subtle';
+  return 'bg-on-surface-muted';
 }
 
 function PeakDeepWorkHours({
@@ -387,18 +372,20 @@ function PeakDeepWorkHours({
   hourlyDeepWork: DesktopHourlyFocusBucket[] | undefined;
   peakHour: number | null | undefined;
 }) {
+  const [previewHour, setPreviewHour] = useState<number | null>(null);
   const buckets = (hourlyDeepWork ?? []).filter(
     (bucket) => bucket.hour >= PEAK_HOUR_START && bucket.hour <= PEAK_HOUR_END,
   );
   const maxDeepWorkMin = buckets.reduce((max, bucket) => Math.max(max, bucket.deepWorkMin), 0);
+  const preview = buckets.find((bucket) => bucket.hour === previewHour) ?? null;
 
   return (
-    <div className="flex flex-col gap-3 border-t pt-4" style={{ borderColor: MAC_HAIRLINE }}>
-      <h3 className="font-body text-[14px] font-medium" style={{ color: MAC_INK }}>
+    <div className="relative flex flex-col gap-3 border-t border-outline-subtle pt-4">
+      <h3 className="font-body text-[14px] font-medium text-on-surface">
         Peak Deep Work Hours (06:00–23:00)
       </h3>
       {buckets.length === 0 ? (
-        <p className="font-body text-[12px] leading-4" style={{ color: MAC_MUTED }}>
+        <p className="font-body text-[12px] leading-4 text-on-surface-muted">
           No hourly Mac deep work in this range.
         </p>
       ) : (
@@ -406,6 +393,7 @@ function PeakDeepWorkHours({
           className="grid grid-cols-[repeat(18,minmax(0,1fr))] items-end gap-1"
           role="group"
           aria-label="Mac deep work density from 06:00 to 23:00"
+          onMouseLeave={() => setPreviewHour(null)}
         >
           {buckets.map((bucket) => {
             const isPeak = peakHour != null && bucket.hour === peakHour;
@@ -414,36 +402,44 @@ function PeakDeepWorkHours({
             const label = `${formatHourClock(bucket.hour)} · ${formatMinutes(bucket.deepWorkMin)} deep work · ${bucket.sharePct}% of active`;
             return (
               <div key={bucket.hour} className="flex min-w-0 flex-col items-center gap-1">
-                <div
-                  className="flex h-16 w-full items-end rounded-sm"
-                  style={{ backgroundColor: MAC_SURFACE_LOW }}
-                  title={label}
+                <button
+                  type="button"
                   aria-label={label}
+                  onMouseEnter={() => setPreviewHour(bucket.hour)}
+                  onFocus={() => setPreviewHour(bucket.hour)}
+                  onBlur={() => setPreviewHour((current) => (current === bucket.hour ? null : current))}
+                  className={`flex h-20 w-full items-end rounded-sm bg-surface-container-low ${FOCUS}`}
                 >
                   <span
-                    className="block w-full rounded-sm"
-                    style={{
-                      height: `${bucket.deepWorkMin > 0 ? heightPct : 4}%`,
-                      backgroundColor: hourBarFill(bucket.deepWorkMin, isPeak),
-                    }}
+                    className={`block w-full rounded-sm ${hourBarFill(bucket.deepWorkMin, isPeak)}`}
+                    style={{ height: `${bucket.deepWorkMin > 0 ? heightPct : 4}%` }}
                   />
-                </div>
+                </button>
                 <span
-                  className="font-mono text-[9px] leading-3 tabular-nums"
-                  style={{ color: isPeak ? MAC_INK : MAC_MUTED }}
+                  className={`font-mono text-[10px] leading-3 tabular-nums ${
+                    isPeak ? 'text-on-surface' : 'text-on-surface-muted'
+                  }`}
                 >
-                  {bucket.hour === PEAK_HOUR_START ||
-                  bucket.hour === 12 ||
-                  bucket.hour === 18 ||
-                  bucket.hour === PEAK_HOUR_END
-                    ? String(bucket.hour).padStart(2, '0')
-                    : ''}
+                  {PEAK_TICKS.has(bucket.hour) ? String(bucket.hour).padStart(2, '0') : ''}
                 </span>
               </div>
             );
           })}
         </div>
       )}
+      {preview ? (
+        <div
+          role="status"
+          className="pointer-events-none absolute bottom-0 left-0 z-20 min-w-[12rem] rounded-xl border border-outline bg-surface-container px-3 py-2 shadow-none"
+        >
+          <p className="font-mono text-[12px] tabular-nums text-on-surface">
+            {formatHourClock(preview.hour)}
+          </p>
+          <p className="font-mono text-[12px] tabular-nums text-on-surface-variant">
+            {formatMinutes(preview.deepWorkMin)} deep work · {preview.sharePct}% of active
+          </p>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -126,8 +126,8 @@ function ToastViewport({
       }}
       className="fixed inset-x-0 bottom-20 z-40 flex justify-center px-4 sm:bottom-6"
     >
-      <div className="inline-flex min-h-11 max-w-[min(28rem,calc(100vw-2rem))] items-center gap-1 rounded-full border border-outline-subtle bg-surface py-1 pr-1 pl-3">
-        <p className="min-w-0 truncate font-body text-[12px] text-on-surface">{toast.message}</p>
+      <div className="inline-flex min-h-11 max-w-[min(28rem,calc(100vw-2rem))] items-center gap-1 rounded-full border border-outline-subtle bg-surface py-1 pr-1 pl-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
+        <p className="min-w-0 truncate font-body text-[13px] text-on-surface text-pretty">{toast.message}</p>
         {toast.action ? (
           <button
             type="button"
@@ -135,7 +135,7 @@ function ToastViewport({
               toast.action?.onClick();
               onDismiss();
             }}
-            className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-2.5 font-body text-[12px] font-medium text-on-surface transition-colors duration-100 hover:bg-surface-container ${FOCUS_CLASS}`}
+            className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-2.5 font-body text-[12px] font-medium text-on-surface transition-[background-color,transform] duration-100 hover:bg-surface-container active:scale-[0.985] motion-reduce:active:scale-100 ${FOCUS_CLASS}`}
           >
             {toast.action.label}
           </button>

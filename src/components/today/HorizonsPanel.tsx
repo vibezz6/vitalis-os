@@ -2,15 +2,21 @@
 
 import { useMemo, useState, type KeyboardEvent } from 'react';
 import { useOS } from '@/components/OSProvider';
+import {
+  CARD_CLASS,
+  FOCUS_CLASS,
+  HEADLINE_MD_CLASS,
+  INSET_CLASS,
+  INPUT_CLASS,
+  MONO_CLASS,
+  PRIMARY_PILL_CLASS,
+  QUIET_PILL_CLASS,
+  SEGMENTED_WRAP_CLASS,
+} from '@/components/ui/tokens';
 import { computeHorizonExecution } from '@/lib/analytics/insights';
 import { formatDateShort, formatMinutes } from '@/lib/format';
 import type { Goal, GoalDomain, GoalMilestone, HorizonExecutionSummary } from '@/types/os';
 
-const FOCUS_CLASS =
-  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
-const INPUT_CLASS = `min-h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline sm:text-[14px] ${FOCUS_CLASS}`;
-const PRIMARY_PILL_CLASS = `inline-flex min-h-11 shrink-0 items-center justify-center rounded-full bg-primary px-4 text-[14px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`;
-const QUIET_PILL_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full px-2.5 font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:opacity-50 ${FOCUS_CLASS}`;
 const CHIP_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3.5 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`;
 const CHECK_CLASS = `inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg ${FOCUS_CLASS}`;
 
@@ -77,12 +83,12 @@ function CheckMark({ checked }: { checked: boolean }) {
   return (
     <span
       aria-hidden="true"
-      className={`flex h-4 w-4 items-center justify-center rounded-[3px] border ${
+      className={`flex h-5 w-5 items-center justify-center rounded-[4px] border ${
         checked ? 'border-on-surface bg-on-surface' : 'border-outline bg-transparent'
       }`}
     >
       {checked ? (
-        <svg viewBox="0 0 12 12" className="h-2.5 w-2.5 text-surface" fill="none" aria-hidden="true">
+        <svg viewBox="0 0 12 12" className="h-3 w-3 text-surface" fill="none" aria-hidden="true">
           <path
             d="M2.5 6.2 4.8 8.5 9.5 3.5"
             stroke="currentColor"
@@ -146,7 +152,7 @@ function GoalForm({
   }
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className={`flex flex-col gap-3 ${INSET_CLASS} p-3`}>
       <input
         value={title}
         onChange={(event) => setTitle(event.target.value)}
@@ -425,17 +431,17 @@ export function HorizonsPanel() {
     .sort()[0];
 
   return (
-    <section className="rounded-2xl border border-outline-subtle bg-surface/85 p-5 sm:p-6">
+    <section className={CARD_CLASS}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-baseline gap-2">
-          <h2 className="font-headline text-[20px] leading-6 text-on-surface">Horizons</h2>
+          <h2 className={HEADLINE_MD_CLASS}>Horizons</h2>
           <span className="font-mono text-[12px] tabular-nums text-on-surface-muted">
             {activeGoals.length}
           </span>
         </div>
         <div className="flex items-center gap-2">
           <div
-            className="inline-flex rounded-full border border-outline-subtle bg-surface-container-low p-0.5"
+            className={SEGMENTED_WRAP_CLASS}
             role="group"
             aria-label="Horizons view"
           >
@@ -501,7 +507,7 @@ export function HorizonsPanel() {
           </div>
         </div>
       ) : addOpen ? (
-        <div className="mt-4 rounded-xl border border-outline-subtle bg-surface-container-low p-3">
+        <div className="mt-4">
           <GoalForm onCreate={handleCreate} />
         </div>
       ) : null}
@@ -525,7 +531,7 @@ export function HorizonsPanel() {
                   return (
                     <li
                       key={goal.id}
-                      className="rounded-xl border border-outline-subtle bg-surface-container-low px-3 py-2.5"
+                      className={`${INSET_CLASS} px-3 py-2.5`}
                     >
                       <div className="flex flex-wrap items-baseline justify-between gap-2">
                         <p className="min-w-0 font-body text-[14px] text-on-surface">{goal.title}</p>
@@ -543,7 +549,7 @@ export function HorizonsPanel() {
                           aria-valuemin={0}
                           aria-valuemax={100}
                           aria-valuenow={Math.round(progress)}
-                          className="mt-2 h-1 w-full overflow-hidden rounded-full bg-surface-container-high"
+                          className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-container-high"
                         >
                           <div
                             className="h-full rounded-full bg-on-surface"
@@ -601,7 +607,7 @@ export function HorizonsPanel() {
             return (
               <li
                 key={goal.id}
-                className="rounded-xl border border-outline-subtle bg-surface-container-low p-3"
+                className={`${INSET_CLASS} p-3`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
@@ -665,7 +671,7 @@ export function HorizonsPanel() {
                         <button
                           type="button"
                           aria-expanded={expanded}
-                          className={`text-left font-body text-[15px] text-on-surface ${FOCUS_CLASS}`}
+                          className={`inline-flex min-h-11 max-w-full items-center text-left font-body text-[15px] text-on-surface ${FOCUS_CLASS}`}
                           onClick={() => toggleExpanded(goal.id)}
                         >
                           {goal.title}
@@ -699,7 +705,7 @@ export function HorizonsPanel() {
                   </button>
                 </div>
 
-                <p className="mt-2 font-body text-[12px] text-on-surface-muted">
+                <p className={`mt-2 ${MONO_CLASS}`}>
                   {compoundingCopy(exec)}
                 </p>
 
@@ -711,7 +717,7 @@ export function HorizonsPanel() {
                       aria-valuemin={0}
                       aria-valuemax={100}
                       aria-valuenow={Math.round(progress)}
-                      className="h-1 w-full overflow-hidden rounded-full bg-surface-container-high"
+                      className="h-1.5 w-full overflow-hidden rounded-full bg-surface-container-high"
                     >
                       <div
                         className="h-full rounded-full bg-on-surface"
@@ -747,13 +753,19 @@ export function HorizonsPanel() {
                 ) : null}
 
                 {expanded ? (
-                  <div className="mt-3 flex flex-col gap-3 border-t border-outline-subtle pt-3">
-                    <div>
-                      <h3 className="font-body text-[12px] text-on-surface-muted">Milestones</h3>
+                  <div className="mt-3 flex flex-col">
+                    <div className="border-t border-outline-subtle py-3">
+                      <h3 className="flex items-baseline justify-between gap-2 font-body text-[12px] text-on-surface-muted">
+                        <span>Milestones</span>
+                        <span className={MONO_CLASS}>{milestones.length}</span>
+                      </h3>
                       {milestones.length > 0 ? (
                         <ul className="mt-1 flex flex-col">
                           {milestones.map((milestone) => (
-                            <li key={milestone.id} className="flex items-center gap-1">
+                            <li
+                              key={milestone.id}
+                              className="flex min-h-11 items-center gap-1 rounded-lg hover:bg-surface-container"
+                            >
                               <button
                                 type="button"
                                 role="checkbox"
@@ -787,7 +799,7 @@ export function HorizonsPanel() {
                               ) : (
                                 <button
                                   type="button"
-                                  className={`min-w-0 flex-1 truncate text-left font-body text-[13px] ${FOCUS_CLASS} ${
+                                  className={`inline-flex min-h-11 min-w-0 flex-1 items-center truncate text-left font-body text-[13px] ${FOCUS_CLASS} ${
                                     milestone.done
                                       ? 'text-on-surface-muted line-through'
                                       : 'text-on-surface'
@@ -836,8 +848,11 @@ export function HorizonsPanel() {
                       ) : null}
                     </div>
 
-                    <div>
-                      <h3 className="font-body text-[12px] text-on-surface-muted">Linked tasks</h3>
+                    <div className="border-t border-outline-subtle py-3">
+                      <h3 className="flex items-baseline justify-between gap-2 font-body text-[12px] text-on-surface-muted">
+                        <span>Linked tasks</span>
+                        <span className={MONO_CLASS}>{linkedTasks.length}</span>
+                      </h3>
                       {openTasks.length === 0 && recentDoneTasks.length === 0 ? (
                         <p className="mt-1 font-body text-[13px] text-on-surface-muted">
                           No linked tasks.
@@ -864,8 +879,11 @@ export function HorizonsPanel() {
                       )}
                     </div>
 
-                    <div>
-                      <h3 className="font-body text-[12px] text-on-surface-muted">Vault</h3>
+                    <div className="border-t border-outline-subtle py-3">
+                      <h3 className="flex items-baseline justify-between gap-2 font-body text-[12px] text-on-surface-muted">
+                        <span>Vault</span>
+                        <span className={MONO_CLASS}>{linkedVault.length}</span>
+                      </h3>
                       {linkedVault.length === 0 ? (
                         <p className="mt-1 font-body text-[13px] text-on-surface-muted">
                           No linked vault items.
@@ -887,8 +905,11 @@ export function HorizonsPanel() {
                       )}
                     </div>
 
-                    <div>
-                      <h3 className="font-body text-[12px] text-on-surface-muted">Decisions</h3>
+                    <div className="border-t border-outline-subtle py-3">
+                      <h3 className="flex items-baseline justify-between gap-2 font-body text-[12px] text-on-surface-muted">
+                        <span>Decisions</span>
+                        <span className={MONO_CLASS}>{linkedDecisions.length}</span>
+                      </h3>
                       {linkedDecisions.length === 0 ? (
                         <p className="mt-1 font-body text-[13px] text-on-surface-muted">
                           No linked decisions.
@@ -910,14 +931,14 @@ export function HorizonsPanel() {
                       )}
                     </div>
 
-                    <p className="font-body text-[12px] text-on-surface-muted">
+                    <p className={`border-t border-outline-subtle py-3 ${MONO_CLASS}`}>
                       Focus · {formatMinutes(exec?.focusMinutes ?? 0)}
                       {exec?.focusSessions
                         ? ` · ${exec.focusSessions} ${exec.focusSessions === 1 ? 'session' : 'sessions'}`
                         : ''}
                     </p>
 
-                    <div className="flex flex-wrap gap-1">
+                    <div className="flex flex-wrap gap-1 border-t border-outline-subtle pt-3">
                       <button
                         type="button"
                         className={QUIET_PILL_CLASS}

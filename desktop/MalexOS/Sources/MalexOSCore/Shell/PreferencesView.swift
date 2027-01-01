@@ -34,11 +34,12 @@ public final class PreferencesViewModel: ObservableObject {
     }
 }
 
-private enum PreferencesTab: String, CaseIterable, Identifiable {
+private enum PreferencesPane: String, CaseIterable, Identifiable {
     case general = "General"
-    case shortcuts = "Shortcuts"
-    case categoryRules = "Category Rules"
-    case diagnostics = "Diagnostics"
+    case menuBar = "Menu Bar & HUD"
+    case shortcuts = "Shortcuts & OCR"
+    case focus = "Focus & Privacy"
+    case diagnostics = "Diagnostics & Resources"
 
     var id: String { rawValue }
 }
@@ -62,7 +63,7 @@ public struct PreferencesView: View {
     var onMenuBarStyleChanged: () -> Void
     var onHotKeysChanged: () -> [String]
 
-    @State private var selectedTab: PreferencesTab = .general
+    @State private var selectedPane: PreferencesPane = .general
     @State private var rulePattern: String = ""
     @State private var ruleCategory: DesktopActivityCategory = .deepWork
     @State private var hotKeyWarnings: [String] = []
@@ -108,40 +109,69 @@ public struct PreferencesView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            header
-            Picker("Section", selection: $selectedTab) {
-                ForEach(PreferencesTab.allCases) { tab in
-                    Text(tab.rawValue).tag(tab)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-
+        HStack(spacing: 0) {
+            sidebar
+            Rectangle()
+                .fill(ObsidianTokens.hairlineSubtle)
+                .frame(width: 1)
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    switch selectedTab {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(selectedPane.rawValue)
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(ObsidianTokens.primaryText)
+                    switch selectedPane {
                     case .general:
-                        generalTab
+                        generalPane
+                    case .menuBar:
+                        menuBarPane
                     case .shortcuts:
-                        shortcutsTab
-                    case .categoryRules:
-                        categoryRulesTab
+                        shortcutsPane
+                    case .focus:
+                        focusPane
                     case .diagnostics:
-                        diagnosticsTab
+                        diagnosticsPane
                     }
                 }
-                .padding(.bottom, 8)
+                .padding(20)
             }
         }
-        .padding(24)
-        .frame(minWidth: 600, minHeight: 760)
+        .frame(minWidth: 720, minHeight: 520)
         .background(ObsidianTokens.background)
         .foregroundStyle(ObsidianTokens.primaryText)
     }
 
-    private var generalTab: some View {
-        VStack(alignment: .leading, spacing: 18) {
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Settings")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(ObsidianTokens.mutedText)
+                .padding(.horizontal, 12)
+                .padding(.top, 16)
+                .padding(.bottom, 8)
+            ForEach(PreferencesPane.allCases) { pane in
+                Button {
+                    selectedPane = pane
+                } label: {
+                    Text(pane.rawValue)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(
+                            selectedPane == pane ? ObsidianTokens.primaryText : ObsidianTokens.secondaryText
+                        )
+                        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .background(selectedPane == pane ? ObsidianTokens.surfaceContainer : Color.clear)
+                }
+                .buttonStyle(ObsidianRowButtonStyle())
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 8)
+        .frame(width: 200)
+        .background(ObsidianTokens.surface)
+    }
+
+    private var generalPane: some View {
+        VStack(alignment: .leading, spacing: 16) {
             section("Connection") {
                 labeled("Base URL") {
                     HStack(spacing: 8) {
@@ -150,9 +180,9 @@ public struct PreferencesView: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 7)
                             .background(ObsidianTokens.surfaceLow)
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(ObsidianTokens.hairline, lineWidth: 1))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(ObsidianTokens.hairlineSubtle, lineWidth: 1))
                         Button("Reload", action: onReload)
-                            .buttonStyle(ObsidianButtonStyle())
+                            .buttonStyle(ObsidianPillButtonStyle())
                     }
                 }
 
@@ -162,15 +192,16 @@ public struct PreferencesView: View {
 
                 HStack(spacing: 8) {
                     Button("Pair Now", action: onPairNow)
-                        .buttonStyle(ObsidianButtonStyle())
+                        .buttonStyle(ObsidianPillButtonStyle())
                     Button("Disconnect / Clear Keychain", action: onDisconnect)
-                        .buttonStyle(ObsidianButtonStyle(destructive: true))
+                        .buttonStyle(ObsidianPillButtonStyle())
                 }
             }
 
             section("System") {
                 Toggle("Launch at Login", isOn: $config.launchAtLogin)
                     .toggleStyle(.switch)
+                    .tint(ObsidianTokens.primaryText)
                 Toggle("24/7 Activity Tracking", isOn: Binding(
                     get: { config.trackingEnabled },
                     set: { newValue in
@@ -179,46 +210,18 @@ public struct PreferencesView: View {
                     }
                 ))
                 .toggleStyle(.switch)
+                .tint(ObsidianTokens.primaryText)
 
                 HStack {
                     Text("Idle threshold")
-                        .foregroundStyle(ObsidianTokens.primaryText)
+                        .font(.system(size: 13))
+                        .foregroundStyle(ObsidianTokens.secondaryText)
                     Spacer()
                     Stepper(value: $config.idleThresholdSec, in: 60...900, step: 15) {
                         Text("\(config.idleThresholdSec)s")
                             .font(.system(size: 13, design: .monospaced))
                             .foregroundStyle(ObsidianTokens.primaryText)
                     }
-                }
-
-                Toggle("WHOOP Circadian Guard & Nudges", isOn: $config.circadianEnabled)
-                    .toggleStyle(.switch)
-                Toggle("Floating Focus Pill", isOn: Binding(
-                    get: { config.focusPillEnabled },
-                    set: { newValue in
-                        config.focusPillEnabled = newValue
-                        onFocusPillChanged(newValue)
-                    }
-                ))
-                .toggleStyle(.switch)
-                Toggle("Ambient Hologram Widget", isOn: Binding(
-                    get: { config.hologramVisible },
-                    set: { newValue in
-                        config.hologramVisible = newValue
-                        onHologramChanged(newValue)
-                    }
-                ))
-                .toggleStyle(.switch)
-            }
-
-            section("Focus") {
-                labeled("Focus Mode Shortcut Name") {
-                    TextField("Shortcut name", text: $config.focusShortcutName)
-                        .textFieldStyle(.plain)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(ObsidianTokens.surfaceLow)
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(ObsidianTokens.hairline, lineWidth: 1))
                 }
             }
 
@@ -228,51 +231,64 @@ public struct PreferencesView: View {
                     .foregroundStyle(ObsidianTokens.mutedText)
                     .lineLimit(2)
                 Button("Choose Folder…", action: onChooseMirrorFolder)
-                    .buttonStyle(ObsidianButtonStyle())
+                    .buttonStyle(ObsidianPillButtonStyle())
             }
 
             section("Permissions") {
                 Button("Permissions Checklist…", action: onPermissions)
-                    .buttonStyle(ObsidianButtonStyle())
+                    .buttonStyle(ObsidianPillButtonStyle())
             }
         }
     }
 
-    private var shortcutsTab: some View {
-        VStack(alignment: .leading, spacing: 18) {
+    private var menuBarPane: some View {
+        VStack(alignment: .leading, spacing: 16) {
             section("Menu Bar Density") {
-                Picker("Menu Bar Density", selection: Binding(
-                    get: { config.menuBarStyle },
-                    set: { newValue in
-                        config.menuBarStyle = newValue
-                        onMenuBarStyleChanged()
-                    }
-                )) {
-                    Text("Full").tag(MenuBarStyle.full)
-                    Text("Compact").tag(MenuBarStyle.compact)
-                    Text("Minimal").tag(MenuBarStyle.minimal)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                ObsidianSegmentedPills(
+                    options: [
+                        (MenuBarStyle.full, "Full"),
+                        (MenuBarStyle.compact, "Compact"),
+                        (MenuBarStyle.minimal, "Minimal")
+                    ],
+                    selection: Binding(
+                        get: { config.menuBarStyle },
+                        set: { newValue in
+                            config.menuBarStyle = newValue
+                            onMenuBarStyleChanged()
+                        }
+                    )
+                )
 
                 Toggle("Show strain, bedtime & counts in Full menu bar", isOn: $config.menuBarShowExtras)
                     .toggleStyle(.switch)
+                    .tint(ObsidianTokens.primaryText)
             }
 
-            section("Focus Automation") {
-                Toggle("Auto-pause Focus on Screen Lock", isOn: $config.autoPauseFocusOnLock)
-                    .toggleStyle(.switch)
-                Toggle("Resume Focus automatically on Unlock", isOn: $config.autoResumeFocusOnUnlock)
-                    .toggleStyle(.switch)
-                    .disabled(!config.autoPauseFocusOnLock)
-                Toggle("Auto-pause Focus on idle", isOn: $config.autoPauseFocusOnIdle)
-                    .toggleStyle(.switch)
-                Toggle("Chime when planned focus ends", isOn: $config.focusChimeEnabled)
-                    .toggleStyle(.switch)
-                Toggle("In-the-Zone 15m Focus Nudge", isOn: $config.autoFocusNudgeEnabled)
-                    .toggleStyle(.switch)
+            section("HUD") {
+                Toggle("Floating Focus Pill", isOn: Binding(
+                    get: { config.focusPillEnabled },
+                    set: { newValue in
+                        config.focusPillEnabled = newValue
+                        onFocusPillChanged(newValue)
+                    }
+                ))
+                .toggleStyle(.switch)
+                .tint(ObsidianTokens.primaryText)
+                Toggle("Ambient Hologram Widget", isOn: Binding(
+                    get: { config.hologramVisible },
+                    set: { newValue in
+                        config.hologramVisible = newValue
+                        onHologramChanged(newValue)
+                    }
+                ))
+                .toggleStyle(.switch)
+                .tint(ObsidianTokens.primaryText)
             }
+        }
+    }
 
+    private var shortcutsPane: some View {
+        VStack(alignment: .leading, spacing: 16) {
             section("Global Hotkeys") {
                 Toggle("Enable Global Hotkeys", isOn: Binding(
                     get: { config.hotkeysEnabled },
@@ -282,56 +298,43 @@ public struct PreferencesView: View {
                     }
                 ))
                 .toggleStyle(.switch)
+                .tint(ObsidianTokens.primaryText)
 
-                Toggle("⌥Space · Spotlight", isOn: Binding(
+                hotkeyToggle("Spotlight", keycap: "⌥Space", isOn: Binding(
                     get: { config.hotkeySpotlightEnabled },
                     set: { newValue in
                         config.hotkeySpotlightEnabled = newValue
                         refreshHotKeyWarnings()
                     }
                 ))
-                .toggleStyle(.switch)
-                .disabled(!config.hotkeysEnabled)
-
-                Toggle("⌘⇧V · Screen Snap OCR", isOn: Binding(
+                hotkeyToggle("Screen Snap OCR", keycap: "⌘⇧V", isOn: Binding(
                     get: { config.hotkeyOCREnabled },
                     set: { newValue in
                         config.hotkeyOCREnabled = newValue
                         refreshHotKeyWarnings()
                     }
                 ))
-                .toggleStyle(.switch)
-                .disabled(!config.hotkeysEnabled)
-
-                Toggle("⌘⇧R · Region OCR", isOn: Binding(
+                hotkeyToggle("Region OCR", keycap: "⌘⇧R", isOn: Binding(
                     get: { config.hotKeyRegionOCR },
                     set: { newValue in
                         config.hotKeyRegionOCR = newValue
                         refreshHotKeyWarnings()
                     }
                 ))
-                .toggleStyle(.switch)
-                .disabled(!config.hotkeysEnabled)
-
-                Toggle("⌘⇧B · +1 Bottle", isOn: Binding(
+                hotkeyToggle("+1 Bottle", keycap: "⌘⇧B", isOn: Binding(
                     get: { config.hotkeyBottleEnabled },
                     set: { newValue in
                         config.hotkeyBottleEnabled = newValue
                         refreshHotKeyWarnings()
                     }
                 ))
-                .toggleStyle(.switch)
-                .disabled(!config.hotkeysEnabled)
-
-                Toggle("⌘⇧F · Focus Start/Pause/Resume", isOn: Binding(
+                hotkeyToggle("Focus Start/Pause/Resume", keycap: "⌘⇧F", isOn: Binding(
                     get: { config.hotkeyFocusEnabled },
                     set: { newValue in
                         config.hotkeyFocusEnabled = newValue
                         refreshHotKeyWarnings()
                     }
                 ))
-                .toggleStyle(.switch)
-                .disabled(!config.hotkeysEnabled)
 
                 if !hotKeyWarnings.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
@@ -345,13 +348,10 @@ public struct PreferencesView: View {
             }
 
             section("OCR Destination") {
-                Picker("OCR Default Destination", selection: $config.ocrDefaultDestination) {
-                    ForEach(OCRDestinationChoice.allCases, id: \.self) { choice in
-                        Text(choice.title).tag(choice)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                ObsidianSegmentedPills(
+                    options: OCRDestinationChoice.allCases.map { ($0, $0.title) },
+                    selection: $config.ocrDefaultDestination
+                )
                 Text("Ask every time shows Vault, Journal, or Task after on-device OCR. Pixels never leave this Mac.")
                     .font(.system(size: 12))
                     .foregroundStyle(ObsidianTokens.mutedText)
@@ -359,8 +359,41 @@ public struct PreferencesView: View {
         }
     }
 
-    private var categoryRulesTab: some View {
-        VStack(alignment: .leading, spacing: 18) {
+    private var focusPane: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            section("Circadian") {
+                Toggle("WHOOP Circadian Guard & Nudges", isOn: $config.circadianEnabled)
+                    .toggleStyle(.switch)
+                    .tint(ObsidianTokens.primaryText)
+                labeled("Focus Mode Shortcut Name") {
+                    TextField("Shortcut name", text: $config.focusShortcutName)
+                        .textFieldStyle(.plain)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(ObsidianTokens.surfaceLow)
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(ObsidianTokens.hairlineSubtle, lineWidth: 1))
+                }
+            }
+
+            section("Focus Automation") {
+                Toggle("Auto-pause Focus on Screen Lock", isOn: $config.autoPauseFocusOnLock)
+                    .toggleStyle(.switch)
+                    .tint(ObsidianTokens.primaryText)
+                Toggle("Resume Focus automatically on Unlock", isOn: $config.autoResumeFocusOnUnlock)
+                    .toggleStyle(.switch)
+                    .tint(ObsidianTokens.primaryText)
+                    .disabled(!config.autoPauseFocusOnLock)
+                Toggle("Auto-pause Focus on idle", isOn: $config.autoPauseFocusOnIdle)
+                    .toggleStyle(.switch)
+                    .tint(ObsidianTokens.primaryText)
+                Toggle("Chime when planned focus ends", isOn: $config.focusChimeEnabled)
+                    .toggleStyle(.switch)
+                    .tint(ObsidianTokens.primaryText)
+                Toggle("In-the-Zone 15m Focus Nudge", isOn: $config.autoFocusNudgeEnabled)
+                    .toggleStyle(.switch)
+                    .tint(ObsidianTokens.primaryText)
+            }
+
             section("Add Rule") {
                 labeled("App or domain pattern") {
                     TextField("e.g. youtube.com, Blender, notion.so", text: $rulePattern)
@@ -368,24 +401,21 @@ public struct PreferencesView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
                         .background(ObsidianTokens.surfaceLow)
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(ObsidianTokens.hairline, lineWidth: 1))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(ObsidianTokens.hairlineSubtle, lineWidth: 1))
                 }
 
                 labeled("Category") {
-                    Picker("Category", selection: $ruleCategory) {
-                        ForEach(ruleCategories, id: \.self) { category in
-                            Text(categoryLabel(category)).tag(category)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .labelsHidden()
+                    ObsidianSegmentedPills(
+                        options: ruleCategories.map { ($0, categoryLabel($0)) },
+                        selection: $ruleCategory
+                    )
                 }
 
                 Button("Add") {
                     config.addCustomRule(pattern: rulePattern, category: ruleCategory)
                     rulePattern = ""
                 }
-                .buttonStyle(ObsidianButtonStyle())
+                .buttonStyle(ObsidianPillButtonStyle())
                 .disabled(rulePattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
@@ -409,7 +439,7 @@ public struct PreferencesView: View {
                             Button("Remove") {
                                 config.removeCustomRule(id: rule.id)
                             }
-                            .buttonStyle(ObsidianButtonStyle(destructive: true))
+                            .buttonStyle(ObsidianPillButtonStyle())
                         }
                     }
                 }
@@ -417,9 +447,9 @@ public struct PreferencesView: View {
         }
     }
 
-    private var diagnosticsTab: some View {
+    private var diagnosticsPane: some View {
         let snapshot = model.diagnostics
-        return VStack(alignment: .leading, spacing: 18) {
+        return VStack(alignment: .leading, spacing: 16) {
             section("Pairing") {
                 diagnosticRow("State", snapshot.paired ? "Paired" : "Not paired")
                 labeled("Device ID") {
@@ -432,7 +462,7 @@ public struct PreferencesView: View {
                         Button("Copy") {
                             copyDeviceId(snapshot.deviceId)
                         }
-                        .buttonStyle(ObsidianButtonStyle())
+                        .buttonStyle(ObsidianPillButtonStyle())
                         .disabled(snapshot.deviceId.isEmpty)
                     }
                 }
@@ -465,21 +495,21 @@ public struct PreferencesView: View {
             section("Actions") {
                 HStack(spacing: 8) {
                     Button("Flush Queue Now", action: onFlushQueue)
-                        .buttonStyle(ObsidianButtonStyle())
+                        .buttonStyle(ObsidianPillButtonStyle())
                     Button("Sync WHOOP Now", action: onSyncWhoopNow)
-                        .buttonStyle(ObsidianButtonStyle())
+                        .buttonStyle(ObsidianPillButtonStyle())
                 }
                 HStack(spacing: 8) {
                     Button("Re-Pair Now", action: onPairNow)
-                        .buttonStyle(ObsidianButtonStyle())
+                        .buttonStyle(ObsidianPillButtonStyle())
                     Button("Send Test Notification", action: onTestNotification)
-                        .buttonStyle(ObsidianButtonStyle())
+                        .buttonStyle(ObsidianPillButtonStyle())
                     Button("Refresh", action: onRefreshDiagnostics)
-                        .buttonStyle(ObsidianButtonStyle())
+                        .buttonStyle(ObsidianPillButtonStyle())
                     Button("Hibernate Window") {
                         NotificationCenter.default.post(name: .malexHibernateWindow, object: nil)
                     }
-                    .buttonStyle(ObsidianButtonStyle())
+                    .buttonStyle(ObsidianPillButtonStyle())
                 }
                 if !model.diagnosticsMessage.isEmpty {
                     Text(model.diagnosticsMessage)
@@ -490,30 +520,16 @@ public struct PreferencesView: View {
         }
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Preferences")
-                .font(.system(size: 22, weight: .medium))
-                .foregroundStyle(ObsidianTokens.primaryText)
-            Text("Desktop companion settings stay on this Mac.")
-                .font(.system(size: 13))
-                .foregroundStyle(ObsidianTokens.mutedText)
-        }
-    }
-
     private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             Text(title)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(ObsidianTokens.mutedText)
-                .textCase(.uppercase)
-            VStack(alignment: .leading, spacing: 12) {
-                content()
+            ObsidianSectionCard {
+                VStack(alignment: .leading, spacing: 12) {
+                    content()
+                }
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ObsidianTokens.surface)
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(ObsidianTokens.hairlineSubtle, lineWidth: 1))
         }
     }
 
@@ -521,43 +537,85 @@ public struct PreferencesView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(.system(size: 13))
-                .foregroundStyle(ObsidianTokens.mutedText)
+                .foregroundStyle(ObsidianTokens.secondaryText)
             content()
         }
     }
 
-    private func resourceMonitorCard(_ resources: DesktopResourceDiagnostics?) -> some View {
-        section("MacBook Resource Monitor") {
-            diagnosticRow("Native RAM", memoryText(resources?.hostMemoryMB))
-            diagnosticRow("WebKit children RAM", webKitMemoryText(resources))
-            diagnosticRow("Web lifecycle", resources?.webLifecycleState ?? "—")
-            diagnosticRow("App Nap", appNapText(resources))
-            diagnosticRow("Low Power Mode", boolText(resources?.lowPowerMode))
-            diagnosticRow("Thermal state", resources?.thermalState ?? "—")
-            diagnosticRow("Poll cadence", pollCadenceText(resources))
-            diagnosticRow("Sensor cadence", resources?.sensorModeLabel ?? "—")
-            diagnosticRow("Last hibernation", timestampText(resources?.lastHibernatedAt))
-            diagnosticRow("Last auth wake", timestampText(resources?.lastAuthWakeAt))
-            diagnosticRow("Last token renew", tokenRenewText(resources))
+    private func hotkeyToggle(_ title: String, keycap: String, isOn: Binding<Bool>) -> some View {
+        HStack {
+            ObsidianKeycap(keycap)
+            Toggle(title, isOn: isOn)
+                .toggleStyle(.switch)
+                .tint(ObsidianTokens.primaryText)
+                .disabled(!config.hotkeysEnabled)
+        }
+    }
 
-            labeled("Auto-hibernate delay") {
-                Picker("Auto-hibernate delay", selection: $config.webHibernateDelaySec) {
-                    Text("2 min").tag(120)
-                    Text("5 min").tag(300)
-                    Text("10 min").tag(600)
-                    Text("Never").tag(0)
+    private func resourceMonitorCard(_ resources: DesktopResourceDiagnostics?) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("MacBook Resource Monitor")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(ObsidianTokens.mutedText)
+            ObsidianSectionCard {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(alignment: .top, spacing: 16) {
+                        heroMetric("Native RAM", memoryText(resources?.hostMemoryMB))
+                        heroMetric("WebKit RAM", webKitMemoryText(resources))
+                        heroMetric("App Nap", appNapText(resources))
+                    }
+
+                    HStack(alignment: .top, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            diagnosticRow("Web lifecycle", resources?.webLifecycleState ?? "—")
+                            diagnosticRow("Low Power Mode", boolText(resources?.lowPowerMode))
+                            diagnosticRow("Poll cadence", pollCadenceText(resources))
+                            diagnosticRow("Last hibernation", timestampText(resources?.lastHibernatedAt))
+                            diagnosticRow("Last token renew", tokenRenewText(resources))
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            diagnosticRow("WebKit processes", processCountText(resources))
+                            diagnosticRow("Thermal state", resources?.thermalState ?? "—")
+                            diagnosticRow("Sensor cadence", resources?.sensorModeLabel ?? "—")
+                            diagnosticRow("Last auth wake", timestampText(resources?.lastAuthWakeAt))
+                        }
+                    }
+
+                    labeled("Auto-hibernate delay") {
+                        ObsidianSegmentedPills(
+                            options: [
+                                (120, "2 min"),
+                                (300, "5 min"),
+                                (600, "10 min"),
+                                (0, "Never")
+                            ],
+                            selection: $config.webHibernateDelaySec
+                        )
+                    }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
             }
         }
+    }
+
+    private func heroMetric(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(ObsidianTokens.mutedText)
+            Text(value)
+                .font(.system(size: 20, weight: .medium, design: .monospaced))
+                .foregroundStyle(ObsidianTokens.primaryText)
+                .monospacedDigit()
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func diagnosticRow(_ title: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(title)
                 .font(.system(size: 13))
-                .foregroundStyle(ObsidianTokens.mutedText)
+                .foregroundStyle(ObsidianTokens.secondaryText)
             Spacer()
             Text(value)
                 .font(.system(size: 13, design: .monospaced))
@@ -618,9 +676,17 @@ public struct PreferencesView: View {
     private func webKitMemoryText(_ resources: DesktopResourceDiagnostics?) -> String {
         guard let resources else { return "—" }
         if resources.webLifecycleState == WebShellLifecycleState.hibernated.rawValue {
-            return "0 MB · Hibernated"
+            return "0 MB"
         }
-        return String(format: "%.1f MB · %d proc", resources.webkitMemoryMB, resources.webkitProcessCount)
+        return String(format: "%.1f MB", resources.webkitMemoryMB)
+    }
+
+    private func processCountText(_ resources: DesktopResourceDiagnostics?) -> String {
+        guard let resources else { return "—" }
+        if resources.webLifecycleState == WebShellLifecycleState.hibernated.rawValue {
+            return "0 · Hibernated"
+        }
+        return "\(resources.webkitProcessCount)"
     }
 
     private func appNapText(_ resources: DesktopResourceDiagnostics?) -> String {
@@ -664,18 +730,4 @@ public struct PreferencesView: View {
         formatter.timeStyle = .medium
         return formatter
     }()
-}
-
-private struct ObsidianButtonStyle: ButtonStyle {
-    var destructive: Bool = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(destructive ? ObsidianTokens.primaryText : ObsidianTokens.primaryText)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(configuration.isPressed ? ObsidianTokens.surfaceContainer : ObsidianTokens.surfaceLow)
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(ObsidianTokens.hairline, lineWidth: 1))
-    }
 }

@@ -29,23 +29,27 @@ import {
   computeStrainBudget,
   computeTotalSleepNeedMin,
 } from '@/lib/analytics/physiology';
+import {
+  CARD_CLASS,
+  FOCUS_CLASS,
+  INSET_CLASS,
+  INPUT_CLASS,
+  METRIC_TILE_CLASS,
+  MONO_CLASS,
+  PRIMARY_PILL_CLASS,
+  SECONDARY_PILL_CLASS,
+  TITLE_CLASS,
+} from '@/components/ui/tokens';
 import type { DailyEntry, OSPayload, PersonalInsights, QuickNoteItem } from '@/types/os';
 
 const GRID_CLASS = 'grid grid-cols-1 lg:grid-cols-12 gap-6 items-start pt-2';
-const CARD_CLASS = 'rounded-2xl bg-surface/85 border border-outline-subtle p-5 sm:p-6 flex flex-col gap-3.5';
-const TITLE_CLASS = 'font-body text-[16px] font-semibold text-on-surface';
-const MONO_CLASS = 'font-mono text-[12px] text-on-surface-muted tabular-nums';
-const HEADLINE_CLASS = 'font-headline text-[28px] leading-[34px] tabular-nums text-on-surface';
+const HEADLINE_CLASS = 'font-headline text-[28px] leading-[34px] tabular-nums text-on-surface text-balance';
 const CHIP_CLASS =
   'inline-flex items-center rounded-full border border-outline-subtle bg-surface-container-low px-2 py-0.5 font-mono text-[11px] leading-4 text-on-surface-muted tabular-nums';
-const FOCUS_CLASS =
-  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
-const INPUT_CLASS = `min-h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline sm:text-[14px] ${FOCUS_CLASS}`;
-const PRIMARY_PILL_CLASS = `inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-full bg-primary px-4 text-[14px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`;
-const SECONDARY_PILL_CLASS = `inline-flex min-h-10 items-center justify-center gap-2 rounded-full border border-outline-subtle bg-surface-container-low px-4 text-[13px] font-medium text-on-surface transition-colors duration-100 hover:border-outline hover:bg-surface-container-high disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`;
 const INLINE_TAG_PILL_CLASS =
   'inline-block rounded-full border border-outline-subtle bg-surface-container-low px-1.5 py-px font-mono text-[11px] text-on-surface-variant';
 const DELTA_CLASS = 'font-mono text-[11px] text-on-surface-muted tabular-nums';
+const OPEN_LINK_CLASS = `-my-2 inline-flex min-h-11 items-center rounded-full px-2 text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`;
 
 function toNumber(value: number | null | undefined): number | null {
   if (value == null) return null;
@@ -188,7 +192,7 @@ function ProgressBar({ value, fillClass, label }: { value: number; fillClass: st
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(width)}
-      className="h-1 w-full overflow-hidden rounded-full bg-surface-container-high"
+      className="h-1.5 w-full overflow-hidden rounded-full bg-surface-container-high"
     >
       <div
         className={`h-full rounded-full transition-[width] duration-200 ease-out ${fillClass}`}
@@ -198,15 +202,9 @@ function ProgressBar({ value, fillClass, label }: { value: number; fillClass: st
   );
 }
 
-function SecondaryLine({ parts }: { parts: Array<string | null> }) {
-  const visible = parts.filter((part): part is string => Boolean(part));
-  if (visible.length === 0) return null;
-  return <p className={MONO_CLASS}>{visible.join(' · ')}</p>;
-}
-
 function QuietDetails({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <details className="group">
+    <details className="group obsidian-disclosure">
       <summary
         className={`flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 font-body text-[12px] text-on-surface-muted marker:hidden ${FOCUS_CLASS}`}
       >
@@ -273,7 +271,7 @@ function WhoopStatus({ data }: { data: OSPayload }) {
       {pendingCycle ? (
         <p
           role="status"
-          className="flex items-center gap-2 rounded-xl border border-outline-subtle bg-surface-container-low/60 px-3.5 py-2 font-mono text-[11px] leading-4 text-on-surface-muted"
+          className={`${INSET_CLASS} flex min-h-11 items-center gap-2 px-3.5 py-2 font-mono text-[11px] leading-4 text-on-surface-muted`}
         >
           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-on-surface-muted" aria-hidden="true" />
           <span>{pendingCycle.day_date === data.todayDate ? "Today's WHOOP cycle is in progress · Recovery pending" : "Latest WHOOP cycle is in progress · Recovery pending"}</span>
@@ -281,8 +279,8 @@ function WhoopStatus({ data }: { data: OSPayload }) {
       ) : null}
 
       {data.whoop.connected && !primary ? (
-        <div className="flex flex-col gap-3 rounded-2xl border border-outline-subtle bg-surface-container-low/60 p-4">
-          <p className="font-body text-[13px] leading-5 text-on-surface-variant">
+        <div className={`${INSET_CLASS} flex flex-col gap-3 p-4`}>
+          <p className="font-body text-[13px] leading-5 text-on-surface-variant text-pretty">
             WHOOP is connected — awaiting first scored cycle
           </p>
           <button
@@ -303,8 +301,8 @@ function WhoopStatus({ data }: { data: OSPayload }) {
       ) : null}
 
       {!data.whoop.connected ? (
-        <div className="flex flex-col gap-3 rounded-2xl border border-outline-subtle bg-surface-container-low/60 p-4">
-          <p className="font-body text-[13px] leading-5 text-on-surface-variant">
+        <div className={`${INSET_CLASS} flex flex-col gap-3 p-4`}>
+          <p className="font-body text-[13px] leading-5 text-on-surface-variant text-pretty">
             Connect WHOOP in settings to sync recovery, sleep, and strain
           </p>
           <Link href="/settings#whoop-sync" className={`${SECONDARY_PILL_CLASS} self-start`}>
@@ -394,17 +392,31 @@ function RecoveryCard({ data, insights }: { data: OSPayload; insights: PersonalI
         ) : null}
       </header>
 
-      <div className="flex flex-wrap items-baseline gap-3">
-        <span
-          className={`font-display text-[48px] leading-[54px] tabular-nums ${getRecoveryColorClass(recoveryScore)} ${
-            calibrating ? 'opacity-80' : ''
+      <div className="relative isolate">
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute -inset-x-6 -top-4 h-28 ${
+            zone === 'green'
+              ? 'recovery-aura-green'
+              : zone === 'amber'
+                ? 'recovery-aura-amber'
+                : zone === 'red'
+                  ? 'recovery-aura-red'
+                  : 'recovery-aura-neutral'
           }`}
-        >
-          {recoveryScore != null ? `${Math.round(recoveryScore)}%` : '—'}
-        </span>
-        <span className="font-body text-[13px] text-on-surface-variant">
-          {getRecoveryStatusLabel(recoveryScore)}
-        </span>
+        />
+        <div className="relative flex flex-wrap items-baseline gap-3">
+          <span
+            className={`font-display text-[48px] leading-[54px] tabular-nums ${getRecoveryColorClass(recoveryScore)} ${
+              calibrating ? 'opacity-80' : ''
+            }`}
+          >
+            {recoveryScore != null ? `${Math.round(recoveryScore)}%` : '—'}
+          </span>
+          <span className="font-body text-[13px] text-on-surface-variant">
+            {getRecoveryStatusLabel(recoveryScore)}
+          </span>
+        </div>
       </div>
 
       <ProgressBar
@@ -413,11 +425,13 @@ function RecoveryCard({ data, insights }: { data: OSPayload; insights: PersonalI
         label="WHOOP recovery"
       />
 
-      {pacingCue ? <p className={MONO_CLASS}>{pacingCue}</p> : null}
+      {pacingCue ? (
+        <p className="font-body text-[13px] leading-5 text-on-surface-variant text-pretty">{pacingCue}</p>
+      ) : null}
 
       {illness?.active && illnessMetrics ? (
-        <div className="border-t border-outline-subtle pt-2">
-          <p className={`${MONO_CLASS} leading-5`}>
+        <div className={`${INSET_CLASS} px-3 py-2`}>
+          <p className="font-body text-[13px] leading-5 text-on-surface-variant text-pretty">
             {illness.consecutiveNights}-night baseline shift · {illnessMetrics}
             {illnessDates.length > 0 ? ' · ' : null}
             {illnessDates.map((date, index) => (
@@ -425,7 +439,7 @@ function RecoveryCard({ data, insights }: { data: OSPayload; insights: PersonalI
                 {index > 0 ? ', ' : null}
                 <Link
                   href={`/charts?date=${date}`}
-                  className={`underline underline-offset-2 transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+                  className={`inline-flex min-h-11 items-center underline underline-offset-2 transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
                 >
                   {formatDateShort(date)}
                 </Link>
@@ -434,7 +448,7 @@ function RecoveryCard({ data, insights }: { data: OSPayload; insights: PersonalI
             {' · '}
             <Link
               href={`/charts?date=${illnessDates[illnessDates.length - 1] ?? data.todayDate}`}
-              className={`underline underline-offset-2 transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+              className={`inline-flex min-h-11 items-center underline underline-offset-2 transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
             >
               Inspect →
             </Link>
@@ -443,11 +457,11 @@ function RecoveryCard({ data, insights }: { data: OSPayload; insights: PersonalI
       ) : null}
 
       {hrv != null || rhr != null || showHrvBandPill ? (
-        <dl className="grid grid-cols-2 gap-3 pt-0.5">
-          <div className="flex flex-col gap-0.5">
+        <dl className="grid grid-cols-2 gap-2">
+          <div className={METRIC_TILE_CLASS}>
             <dt className="font-body text-[12px] text-on-surface-muted">HRV</dt>
             <dd className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-              <span className="font-mono text-[14px] text-on-surface tabular-nums">
+              <span className="font-mono text-[16px] text-on-surface tabular-nums">
                 {hrv != null ? `${Math.round(hrv)} ms` : '—'}
               </span>
               {hrvDelta ? (
@@ -459,17 +473,17 @@ function RecoveryCard({ data, insights }: { data: OSPayload; insights: PersonalI
                 <Link
                   href="/charts"
                   title={hrvBand.label}
-                  className={`${CHIP_CLASS} ${FOCUS_CLASS} transition-colors duration-100 hover:text-on-surface`}
+                  className={`${CHIP_CLASS} min-h-11 ${FOCUS_CLASS} transition-colors duration-100 hover:text-on-surface`}
                 >
                   {hrvBandPillLabel}
                 </Link>
               ) : null}
             </dd>
           </div>
-          <div className="flex flex-col gap-0.5">
+          <div className={METRIC_TILE_CLASS}>
             <dt className="font-body text-[12px] text-on-surface-muted">RHR</dt>
             <dd className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-              <span className="font-mono text-[14px] text-on-surface tabular-nums">
+              <span className="font-mono text-[16px] text-on-surface tabular-nums">
                 {rhr != null ? `${Math.round(rhr)} bpm` : '—'}
               </span>
               {rhrDelta ? (
@@ -484,12 +498,20 @@ function RecoveryCard({ data, insights }: { data: OSPayload; insights: PersonalI
 
       {spo2 != null || skin != null ? (
         <QuietDetails label="Vitals & context">
-          <SecondaryLine
-            parts={[
-              spo2 != null ? `SpO₂ ${spo2.toFixed(1)}%` : null,
-              skin != null ? `Skin ${skin.toFixed(1)}°C` : null,
-            ]}
-          />
+          <dl className="grid grid-cols-2 gap-2">
+            {spo2 != null ? (
+              <div className={METRIC_TILE_CLASS}>
+                <dt className="font-body text-[12px] text-on-surface-muted">SpO₂</dt>
+                <dd className="font-mono text-[16px] tabular-nums text-on-surface">{spo2.toFixed(1)}%</dd>
+              </div>
+            ) : null}
+            {skin != null ? (
+              <div className={METRIC_TILE_CLASS}>
+                <dt className="font-body text-[12px] text-on-surface-muted">Skin</dt>
+                <dd className="font-mono text-[16px] tabular-nums text-on-surface">{skin.toFixed(1)}°C</dd>
+              </div>
+            ) : null}
+          </dl>
         </QuietDetails>
       ) : null}
 
@@ -576,7 +598,7 @@ function SleepCard({ data }: { data: OSPayload }) {
         <span className={MONO_CLASS}>time asleep</span>
       </p>
 
-      <div className="flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full" aria-hidden="true">
+      <div className="flex h-2 w-full gap-0.5 overflow-hidden rounded-full" aria-hidden="true">
         {segments.length > 0 ? (
           segments.map((segment) => (
             <div
@@ -591,30 +613,109 @@ function SleepCard({ data }: { data: OSPayload }) {
       </div>
 
       {stages.length > 0 ? (
-        <ul className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] leading-4 text-on-surface-variant tabular-nums">
+        <ul className="grid grid-cols-4 gap-2 @max-[280px]:grid-cols-2">
           {stages.map((stage) => (
-            <li key={stage.key} className="inline-flex items-center gap-1.5">
-              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${stage.className}`} aria-hidden="true" />
-              <span>
-                {stage.label} {formatMinutes(stage.minutes)}
+            <li key={stage.key} className={METRIC_TILE_CLASS}>
+              <span className="inline-flex items-center gap-1.5 font-body text-[11px] text-on-surface-muted">
+                <span className={`h-1.5 w-1.5 rounded-full ${stage.className}`} />
+                {stage.label}
+              </span>
+              <span className="font-mono text-[13px] tabular-nums text-on-surface">
+                {formatMinutes(stage.minutes)}
               </span>
             </li>
           ))}
         </ul>
       ) : null}
 
-      <SecondaryLine
-        parts={[
-          windowLabel,
-          efficiency != null ? `${Math.round(efficiency)}% eff` : null,
-        ]}
-      />
+      {windowLabel || efficiency != null ? (
+        <dl className="grid grid-cols-2 gap-2">
+          {windowLabel ? (
+            <div className={METRIC_TILE_CLASS}>
+              <dt className="font-body text-[12px] text-on-surface-muted">Asleep</dt>
+              <dd className="font-mono text-[13px] tabular-nums text-on-surface">{windowLabel}</dd>
+            </div>
+          ) : null}
+          {efficiency != null ? (
+            <div className={METRIC_TILE_CLASS}>
+              <dt className="font-body text-[12px] text-on-surface-muted">Efficiency</dt>
+              <dd className="font-mono text-[13px] tabular-nums text-on-surface">
+                {Math.round(efficiency)}%
+              </dd>
+            </div>
+          ) : null}
+        </dl>
+      ) : null}
       {bedtimeClock ? (
         <p className="font-mono text-[12px] text-sleep-indigo tabular-nums">{bedtimeClock}</p>
       ) : null}
       {hasSleepDetails ? (
         <QuietDetails label="Sleep details">
-          <SecondaryLine parts={sleepDetailParts} />
+          <dl className="grid grid-cols-2 gap-2">
+            {performance != null ? (
+              <div className={METRIC_TILE_CLASS}>
+                <dt className="font-body text-[12px] text-on-surface-muted">Performance</dt>
+                <dd className="font-mono text-[13px] tabular-nums text-on-surface">
+                  {Math.round(performance)}%
+                </dd>
+              </div>
+            ) : null}
+            {sleepDebt != null ? (
+              <div className={METRIC_TILE_CLASS}>
+                <dt className="font-body text-[12px] text-on-surface-muted">Debt</dt>
+                <dd className="font-mono text-[13px] tabular-nums text-on-surface">
+                  {formatMinutes(sleepDebt)}
+                </dd>
+              </div>
+            ) : null}
+            {consistency != null ? (
+              <div className={METRIC_TILE_CLASS}>
+                <dt className="font-body text-[12px] text-on-surface-muted">Consistency</dt>
+                <dd className="font-mono text-[13px] tabular-nums text-on-surface">
+                  {Math.round(consistency)}%
+                </dd>
+              </div>
+            ) : null}
+            {needMin != null ? (
+              <div className={METRIC_TILE_CLASS}>
+                <dt className="font-body text-[12px] text-on-surface-muted">Need</dt>
+                <dd className="font-mono text-[13px] tabular-nums text-on-surface">
+                  {formatMinutes(needMin)}
+                </dd>
+              </div>
+            ) : null}
+            {inBed != null ? (
+              <div className={METRIC_TILE_CLASS}>
+                <dt className="font-body text-[12px] text-on-surface-muted">In bed</dt>
+                <dd className="font-mono text-[13px] tabular-nums text-on-surface">
+                  {formatMinutes(inBed)}
+                </dd>
+              </div>
+            ) : null}
+            {respiratory != null ? (
+              <div className={METRIC_TILE_CLASS}>
+                <dt className="font-body text-[12px] text-on-surface-muted">Respiratory</dt>
+                <dd className="font-mono text-[13px] tabular-nums text-on-surface">
+                  {respiratory.toFixed(1)} rpm
+                </dd>
+              </div>
+            ) : null}
+            {napLabel || (napNeedMin != null && napNeedMin !== 0) ? (
+              <div className={METRIC_TILE_CLASS}>
+                <dt className="font-body text-[12px] text-on-surface-muted">Nap</dt>
+                <dd className="font-mono text-[13px] tabular-nums text-on-surface">
+                  {[napLabel, napNeedMin != null && napNeedMin !== 0 ? formatNapCredit(napNeedMin) : null]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </dd>
+              </div>
+            ) : null}
+          </dl>
+          {payoffCopy ? (
+            <p className="mt-2 font-body text-[13px] leading-5 text-on-surface-variant text-pretty">
+              {payoffCopy}
+            </p>
+          ) : null}
         </QuietDetails>
       ) : null}
     </article>
@@ -641,10 +742,12 @@ function StrainCard({ data }: { data: OSPayload }) {
   const showStrainTarget = strainBudget.state !== 'locked' && strainBudget.target != null;
   const pctMax =
     data.profile.max_hr != null ? computeHrPctOfMax(maxHr, data.profile.max_hr) : null;
-  const hrParts = [
-    avgHr != null ? `Avg ${Math.round(avgHr)}` : null,
-    maxHr != null ? `Max ${Math.round(maxHr)}` : null,
-  ].filter((part): part is string => part != null);
+  const showStrainTiles =
+    showStrainTarget ||
+    strainBudget.remaining != null ||
+    avgHr != null ||
+    maxHr != null ||
+    (steps != null && steps > 0);
 
   return (
     <article className={CARD_CLASS}>
@@ -655,36 +758,71 @@ function StrainCard({ data }: { data: OSPayload }) {
 
       <div className="flex items-baseline justify-between gap-2">
         <span className={HEADLINE_CLASS}>{strain != null ? Number(strain).toFixed(1) : '—'}</span>
-        <span className={MONO_CLASS}>
+        <span className="font-mono text-[13px] tabular-nums text-on-surface-muted">
           {kilojoule != null ? Math.round(Number(kilojoule) * 0.239006).toLocaleString() + ' kcal' : ''}
         </span>
       </div>
 
-      <ProgressBar
-        value={strain != null ? (strain / 21) * 100 : 0}
-        fillClass="bg-on-surface"
-        label="Day strain out of 21"
-      />
+      <div className="relative">
+        <ProgressBar
+          value={strain != null ? (strain / 21) * 100 : 0}
+          fillClass="bg-on-surface"
+          label="Day strain out of 21"
+        />
+        {showStrainTarget && strainBudget.target != null ? (
+          <span
+            aria-hidden="true"
+            className="absolute top-0 h-1.5 w-px bg-on-surface-muted"
+            style={{ left: `${Math.min(100, Math.max(0, (strainBudget.target / 21) * 100))}%` }}
+          />
+        ) : null}
+      </div>
 
-      {showStrainTarget && strainBudget.target != null ? (
-        <p className={MONO_CLASS} title={strainBudget.copy ?? undefined}>
-          Target {strainBudget.target.toFixed(1)} ·{' '}
-          {strainBudget.remaining != null ? `${strainBudget.remaining.toFixed(1)} left` : '—'}
-          {strainBudget.state === 'provisional' ? ' · early' : ''}
-        </p>
-      ) : null}
-
-      {hrParts.length > 0 || (steps != null && steps > 0) ? (
-        <p className={MONO_CLASS}>
-          {[
-            hrParts.length > 0
-              ? `${hrParts.join(' · ')} bpm${pctMax != null ? ` (${pctMax}% max)` : ''}`
-              : null,
-            steps != null && steps > 0 ? `${Math.round(steps).toLocaleString()} steps` : null,
-          ]
-            .filter((part): part is string => part != null)
-            .join(' · ')}
-        </p>
+      {showStrainTiles ? (
+        <div className="grid grid-cols-2 gap-2">
+          {showStrainTarget && strainBudget.target != null ? (
+            <div className={METRIC_TILE_CLASS} title={strainBudget.copy ?? undefined}>
+              <span className="font-body text-[12px] text-on-surface-muted">Target</span>
+              <span className="font-mono text-[16px] tabular-nums text-on-surface">
+                {strainBudget.target.toFixed(1)}
+                {strainBudget.state === 'provisional' ? ' · early' : ''}
+              </span>
+            </div>
+          ) : null}
+          {strainBudget.remaining != null ? (
+            <div className={METRIC_TILE_CLASS}>
+              <span className="font-body text-[12px] text-on-surface-muted">Left</span>
+              <span className="font-mono text-[16px] tabular-nums text-on-surface">
+                {strainBudget.remaining.toFixed(1)}
+              </span>
+            </div>
+          ) : null}
+          {avgHr != null ? (
+            <div className={METRIC_TILE_CLASS}>
+              <span className="font-body text-[12px] text-on-surface-muted">Avg HR</span>
+              <span className="font-mono text-[16px] tabular-nums text-on-surface">
+                {Math.round(avgHr)}
+              </span>
+            </div>
+          ) : null}
+          {maxHr != null ? (
+            <div className={METRIC_TILE_CLASS}>
+              <span className="font-body text-[12px] text-on-surface-muted">Max HR</span>
+              <span className="font-mono text-[16px] tabular-nums text-on-surface">
+                {Math.round(maxHr)}
+                {pctMax != null ? ` · ${pctMax}%` : ''}
+              </span>
+            </div>
+          ) : null}
+          {steps != null && steps > 0 ? (
+            <div className={METRIC_TILE_CLASS}>
+              <span className="font-body text-[12px] text-on-surface-muted">Steps</span>
+              <span className="font-mono text-[16px] tabular-nums text-on-surface">
+                {Math.round(steps).toLocaleString()}
+              </span>
+            </div>
+          ) : null}
+        </div>
       ) : null}
     </article>
   );
@@ -766,10 +904,7 @@ function QuickJournalCard({ data }: { data: OSPayload }) {
     <article className={CARD_CLASS}>
       <header className="flex min-h-6 items-center justify-between gap-2">
         <h2 className={TITLE_CLASS}>Quick journal</h2>
-        <Link
-          href="/journal"
-          className={`-my-2 inline-flex min-h-10 items-center rounded-full px-2 text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
-        >
+        <Link href="/journal" className={OPEN_LINK_CLASS}>
           Open journal
         </Link>
       </header>
@@ -865,14 +1000,14 @@ function QuickJournalCard({ data }: { data: OSPayload }) {
         {undo ? (
           <div
             role="status"
-            className="mt-2 flex items-center justify-between gap-3 rounded-xl border border-outline-subtle bg-surface-container-low px-3 py-1.5 font-body text-[13px] text-on-surface-variant"
+            className={`${INSET_CLASS} mt-2 flex items-center justify-between gap-3 px-3 py-1.5 font-body text-[13px] text-on-surface-variant`}
           >
             <span>
               Note deleted ·{' '}
               <button
                 type="button"
                 onClick={handleUndo}
-                className={`min-h-8 font-medium text-on-surface underline underline-offset-2 ${FOCUS_CLASS}`}
+                className={`inline-flex min-h-11 items-center font-medium text-on-surface underline underline-offset-2 ${FOCUS_CLASS}`}
               >
                 Undo
               </button>
@@ -881,7 +1016,7 @@ function QuickJournalCard({ data }: { data: OSPayload }) {
               type="button"
               aria-label="Dismiss"
               onClick={() => setUndo(null)}
-              className={`inline-flex h-8 w-8 items-center justify-center rounded-full text-on-surface-muted hover:text-on-surface ${FOCUS_CLASS}`}
+              className={`inline-flex h-11 w-11 items-center justify-center rounded-full text-on-surface-muted hover:text-on-surface ${FOCUS_CLASS}`}
             >
               <span aria-hidden="true">×</span>
             </button>
@@ -923,7 +1058,7 @@ function EveningShutdownStrip({ data }: { data: OSPayload }) {
   return (
     <section
       aria-label="Evening shutdown"
-      className="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-2xl border border-outline-subtle bg-surface/85 px-4 py-2.5"
+      className={`${CARD_CLASS} mt-4 flex-row flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5 sm:px-4`}
     >
       <p className="font-mono text-[12px] leading-4 text-on-surface-muted tabular-nums">
         {leftParts.join(' · ')}
@@ -931,20 +1066,20 @@ function EveningShutdownStrip({ data }: { data: OSPayload }) {
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <Link
           href="/today"
-          className={`inline-flex min-h-10 items-center font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+          className={`inline-flex min-h-11 items-center font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
         >
           Close day →
         </Link>
         <Link
           href={`/journal?date=${todayDate}`}
-          className={`inline-flex min-h-10 items-center font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+          className={`inline-flex min-h-11 items-center font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
         >
           Evening journal →
         </Link>
         {showWeeklyReview ? (
           <Link
             href="/journal?view=review"
-            className={`inline-flex min-h-10 items-center font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+            className={`inline-flex min-h-11 items-center font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
           >
             Weekly review →
           </Link>
@@ -1013,7 +1148,7 @@ export default function HomePage() {
           {error ? (
             <div
               role="alert"
-              className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-outline-subtle bg-surface px-4 py-2 text-[13px] text-on-surface-variant"
+              className={`${CARD_CLASS} mb-4 flex-row flex-wrap items-center justify-between gap-3 px-4 py-2 text-[13px] text-on-surface-variant sm:px-4`}
             >
               <span>{error}</span>
               <button
@@ -1031,7 +1166,7 @@ export default function HomePage() {
       ) : error ? (
         <section className={`${CARD_CLASS} mx-auto mt-10 w-full max-w-md`}>
           <h2 className={TITLE_CLASS}>Unable to load your overview</h2>
-          <p role="alert" className="font-body text-[14px] text-on-surface-variant">
+          <p role="alert" className="font-body text-[14px] text-on-surface-variant text-pretty">
             {error}
           </p>
           <button

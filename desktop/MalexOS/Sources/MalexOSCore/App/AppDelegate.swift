@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationActionHandling {
     private var activityToken: NSObjectProtocol?
+    private var singleInstanceLock: SingleInstanceLock?
 
     private var config: AppConfig?
     private var keychain: KeychainStore?
@@ -36,6 +37,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
     }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+        let running = NSWorkspace.shared.runningApplications.map {
+            (
+                pid: $0.processIdentifier,
+                bundleID: $0.bundleIdentifier,
+                name: $0.localizedName,
+                terminated: $0.isTerminated
+            )
+        }
+        switch SingleInstanceLock.acquire(running: running) {
+        case .acquired(let lock):
+            singleInstanceLock = lock
+        case .alreadyRunning(let ownerPID):
+            activateExistingInstance(ownerPID: ownerPID, running: running, selfPID: selfPID)
+            NSApp.terminate(nil)
+            return
+        }
         NSApp.setActivationPolicy(.regular)
         activityToken = ProcessInfo.processInfo.beginActivity(
             options: [.automaticTerminationDisabled],
@@ -508,7 +526,25 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         return true
     }
 
+    private func activateExistingInstance(
+        ownerPID: pid_t,
+        running: [(pid: pid_t, bundleID: String?, name: String?, terminated: Bool)],
+        selfPID: pid_t
+    ) {
+        var pid = ownerPID
+        if pid <= 0 || pid == selfPID || NSRunningApplication(processIdentifier: pid) == nil {
+            if let peer = SingleInstanceGuard.peer(running: running, selfPID: selfPID) {
+                pid = peer
+            }
+        }
+        guard pid != selfPID, let app = NSRunningApplication(processIdentifier: pid) else { return }
+        app.unhide()
+        app.activate(options: [.activateAllWindows])
+    }
+
     public func applicationWillTerminate(_ notification: Notification) {
+        // Duplicate launch never acquired the lock and never started services.
+        guard singleInstanceLock != nil else { return }
         activityMonitor?.flushNow()
         hotKeyCenter?.unregisterAll()
         screenLockObserver?.stop()
@@ -517,6 +553,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             ProcessInfo.processInfo.endActivity(activityToken)
             self.activityToken = nil
         }
+        singleInstanceLock?.release()
+        singleInstanceLock = nil
     }
 
     public func handleNotificationAction(_ actionID: String) {

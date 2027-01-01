@@ -277,7 +277,7 @@ public final class StatusItemController: NSObject, StatusPresenting {
         popover.behavior = .transient
         popover.animates = false
         popover.appearance = NSAppearance(named: .darkAqua)
-        popover.contentSize = NSSize(width: 336, height: 520)
+        popover.contentSize = NSSize(width: 368, height: 520)
     }
 
     private func observeMenuBarPreferences() {
@@ -340,9 +340,9 @@ public final class StatusItemController: NSObject, StatusPresenting {
         )
         let hosting = NSHostingController(rootView: view)
         hosting.view.wantsLayer = true
-        hosting.view.layer?.backgroundColor = HUDTitleFormatter.color(hex: "#141313").cgColor
+        hosting.view.layer?.backgroundColor = ObsidianTokens.surfaceNS.cgColor
         hosting.view.layer?.borderWidth = 1
-        hosting.view.layer?.borderColor = HUDTitleFormatter.color(hex: "#2A292D").cgColor
+        hosting.view.layer?.borderColor = ObsidianTokens.hairlineSubtleNS.cgColor
         hostingController = hosting
         popover.contentViewController = hosting
     }
@@ -671,8 +671,11 @@ public final class StatusItemController: NSObject, StatusPresenting {
     private func resizePopoverIfNeeded() {
         guard let hosting = hostingController else { return }
         hosting.view.layoutSubtreeIfNeeded()
+        let screen = statusItem.button?.window?.screen ?? NSScreen.main
+        let visibleH = screen?.visibleFrame.height ?? 800
+        let maxH = min(640, visibleH - 12)
         let fitting = hosting.view.fittingSize
-        let height = min(max(fitting.height, 360), 640)
-        popover.contentSize = NSSize(width: 336, height: height)
+        let height = min(max(fitting.height, 420), maxH)
+        popover.contentSize = NSSize(width: 368, height: height)
     }
 }

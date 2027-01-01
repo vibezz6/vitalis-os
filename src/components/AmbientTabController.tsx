@@ -4,7 +4,12 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useOS } from '@/components/OSProvider';
-import { FOCUS_CLASS } from '@/components/ui/tokens';
+import {
+  FOCUS_CLASS,
+  INSET_CLASS,
+  QUIET_PILL_CLASS,
+  SECONDARY_PILL_CLASS,
+} from '@/components/ui/tokens';
 import {
   playQuietFocusChime,
   readFocusAlertPrefs,
@@ -12,8 +17,8 @@ import {
 } from '@/lib/focus-alerts';
 import type { ActiveFocusSession } from '@/types/os';
 
-const STRIP_BTN_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full border border-outline-subtle bg-surface px-2.5 font-body text-[12px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`;
-const QUIET_ACTION_CLASS = `inline-flex min-h-11 items-center rounded-full px-2 font-body text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`;
+const STRIP_BTN_CLASS = SECONDARY_PILL_CLASS;
+const QUIET_ACTION_CLASS = QUIET_PILL_CLASS;
 const RATING_BTN_CLASS = `inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border font-mono text-[12px] tabular-nums transition-colors duration-100 ${FOCUS_CLASS}`;
 const SAVE_BTN_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full border border-outline bg-surface-container-low px-3 font-body text-[12px] font-medium text-on-surface transition-colors duration-100 hover:border-outline ${FOCUS_CLASS}`;
 const FOCUS_RATINGS = [1, 2, 3, 4, 5] as const;
@@ -220,6 +225,8 @@ export function AmbientTabController() {
   const [focusError, setFocusError] = useState<string | null>(null);
   const [focusShort, setFocusShort] = useState(false);
   const notifiedSessionIdRef = useRef<string | null>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
+  const stripVisible = Boolean(activeFocus && pathname !== '/today');
 
   const fireFocusCompleteAlert = useCallback((session: ActiveFocusSession) => {
     if (notifiedSessionIdRef.current === session.id) return;
@@ -347,6 +354,50 @@ export function AmbientTabController() {
   }, [activeFocus, fireFocusCompleteAlert, pathname]);
 
   useEffect(() => {
+    const rootStyle = typeof document !== 'undefined' ? document.documentElement?.style : undefined;
+
+    const clearChromeHeight = () => {
+      rootStyle?.removeProperty('--app-chrome-h');
+    };
+
+    if (!stripVisible) {
+      clearChromeHeight();
+      return;
+    }
+
+    const strip = stripRef.current;
+    if (!strip) {
+      clearChromeHeight();
+      return;
+    }
+
+    const applyChromeHeight = () => {
+      const stripHeight = Math.ceil(strip.getBoundingClientRect().height);
+      rootStyle?.setProperty(
+        '--app-chrome-h',
+        `calc(var(--app-header-h, 87px) + ${stripHeight}px)`,
+      );
+    };
+
+    applyChromeHeight();
+
+    if (typeof ResizeObserver === 'undefined') {
+      return () => {
+        clearChromeHeight();
+      };
+    }
+
+    const observer = new ResizeObserver(() => {
+      applyChromeHeight();
+    });
+    observer.observe(strip);
+    return () => {
+      observer.disconnect();
+      clearChromeHeight();
+    };
+  }, [stripVisible]);
+
+  useEffect(() => {
     if (typeof navigator === 'undefined') return;
     if (!('setAppBadge' in navigator)) return;
     const nav = navigator as Navigator & {
@@ -422,21 +473,24 @@ export function AmbientTabController() {
   }
 
   return (
-    <div className="w-full border-b border-outline-subtle bg-surface/90 backdrop-blur-md">
-      <div className="mx-auto flex w-full max-w-[1280px] flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-8">
+    <div
+      ref={stripRef}
+      className="sticky top-[var(--app-header-h,73px)] z-20 w-full border-b border-outline-subtle bg-surface/95 backdrop-blur-md"
+    >
+      <div className="mx-auto flex w-full max-w-[1280px] flex-wrap items-center justify-between gap-3 px-4 py-2 sm:px-8">
         <div className="flex min-w-0 items-center gap-2">
           {paused ? (
             <span
-              className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-on-surface-muted"
+              className="inline-block h-2 w-2 shrink-0 rounded-full bg-on-surface-muted"
               aria-hidden="true"
             />
           ) : (
             <span
-              className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-on-surface motion-safe:animate-pulse"
+              className="inline-block h-2 w-2 shrink-0 rounded-full bg-on-surface motion-safe:animate-pulse"
               aria-hidden="true"
             />
           )}
-          <span className="font-mono text-[13px] tabular-nums text-on-surface">{clockStr}</span>
+          <span className="font-mono text-[16px] leading-none tabular-nums text-on-surface">{clockStr}</span>
           {overtimeDone ? (
             <span className="font-body text-[12px] text-on-surface-muted">Done</span>
           ) : null}
@@ -449,7 +503,7 @@ export function AmbientTabController() {
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           {finishOpen ? (
-            <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-outline-subtle bg-surface-container-low px-2 py-1">
+            <div className={`flex flex-wrap items-center gap-1.5 ${INSET_CLASS} px-2 py-1`}>
               <span className="px-1 font-body text-[12px] text-on-surface-variant">Focus</span>
               <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Focus rating">
                 {FOCUS_RATINGS.map((value) => {
@@ -503,11 +557,8 @@ export function AmbientTabController() {
               >
                 End & log
               </button>
-              <Link
-                href="/today"
-                className={`inline-flex min-h-11 items-center px-1 font-body text-[12px] text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
-              >
-                Open Today →
+              <Link href="/today" className={QUIET_PILL_CLASS}>
+                Open Today
               </Link>
             </>
           )}

@@ -19,6 +19,19 @@ import { HorizonsPanel } from '@/components/today/HorizonsPanel';
 import { ScratchpadPanel } from '@/components/today/ScratchpadPanel';
 import { TodayTasksPanel } from '@/components/today/TodayTasksPanel';
 import { VaultPanel } from '@/components/today/VaultPanel';
+import {
+  CARD_CLASS,
+  FOCUS_CLASS,
+  HEADLINE_MD_CLASS,
+  INSET_CLASS,
+  INPUT_CLASS,
+  METRIC_TILE_CLASS,
+  PRIMARY_PILL_CLASS,
+  QUIET_PILL_CLASS,
+  SECONDARY_PILL_CLASS,
+  SEGMENTED_WRAP_CLASS,
+  TITLE_CLASS,
+} from '@/components/ui/tokens';
 import { computeExperimentReport, shiftDayDate } from '@/lib/analytics/insights';
 import {
   formatDateLong,
@@ -43,17 +56,7 @@ import type {
 } from '@/types/os';
 
 const GRID_CLASS = 'mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start';
-const CARD_CLASS =
-  'rounded-2xl bg-surface/85 border border-outline-subtle p-5 sm:p-6 flex flex-col gap-3.5';
-const TITLE_CLASS = 'font-body text-[16px] font-semibold text-on-surface';
-const FOCUS_CLASS =
-  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
-const PRIMARY_PILL_CLASS = `inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-full bg-primary px-4 text-[14px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`;
-const SECONDARY_PILL_CLASS = `inline-flex min-h-11 items-center justify-center gap-2 rounded-full border border-outline-subtle bg-surface-container-low px-4 text-[13px] font-medium text-on-surface transition-colors duration-100 hover:border-outline hover:bg-surface-container-high disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`;
-const QUIET_PILL_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full px-3 font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:opacity-50 ${FOCUS_CLASS}`;
-const VIEW_TOGGLE_WRAP =
-  'inline-flex rounded-full border border-outline-subtle bg-surface-container-low p-0.5';
-const INPUT_CLASS = `min-h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline sm:text-[14px] ${FOCUS_CLASS}`;
+const VIEW_TOGGLE_WRAP = SEGMENTED_WRAP_CLASS;
 
 const TIME_OF_DAY_LABELS: Record<TimeOfDay, string> = {
   morning: 'Morning',
@@ -224,7 +227,7 @@ function TodaySkeleton() {
         <div className="h-8 w-40 rounded bg-surface-container-high motion-safe:animate-pulse" />
         <div className="h-7 w-32 rounded-full bg-surface-container motion-safe:animate-pulse" />
       </div>
-      <div className="h-28 rounded-2xl border border-outline-subtle bg-surface/85 motion-safe:animate-pulse" />
+      <div className="h-28 rounded-2xl border border-outline-subtle bg-surface shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] motion-safe:animate-pulse" />
       <div className={GRID_CLASS}>
         <div className="flex flex-col gap-6 lg:col-span-7">
           <SkeletonCard tall />
@@ -277,7 +280,7 @@ function ActiveExperimentStrip({ data }: { data: OSPayload }) {
   return (
     <section
       aria-label="Active experiments"
-      className="mt-4 flex flex-col gap-2 rounded-2xl border border-outline-subtle bg-surface/85 px-4 py-2.5"
+      className={`${CARD_CLASS} mt-4 gap-2 px-4 py-2.5 sm:px-4`}
     >
       {running.map(({ experiment, report }: { experiment: Experiment; report: ExperimentReport }) => {
         const todayLog = (data.experimentDays ?? []).find(
@@ -336,14 +339,14 @@ function QuietDueStrip({ data }: { data: OSPayload }) {
   if (commitments.length === 0 && decisions.length === 0 && dueCount === 0) return null;
 
   return (
-    <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 font-body text-[13px] text-on-surface-muted">
+    <p className={`${INSET_CLASS} mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 font-body text-[13px] text-on-surface-muted`}>
       <span>Due</span>
       {commitments.length > 0 ? (
         <>
           <span aria-hidden="true">·</span>
           <Link
             href="/settings#commitments"
-            className={`text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+            className={`inline-flex min-h-11 items-center text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
           >
             {commitmentDueCopy(commitments, data.todayDate)}
           </Link>
@@ -354,7 +357,7 @@ function QuietDueStrip({ data }: { data: OSPayload }) {
           <span aria-hidden="true">·</span>
           <Link
             href="/journal?view=decisions"
-            className={`text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+            className={`inline-flex min-h-11 items-center text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
           >
             {decisionDueCopy(decisions.length)}
           </Link>
@@ -365,7 +368,7 @@ function QuietDueStrip({ data }: { data: OSPayload }) {
           <span aria-hidden="true">·</span>
           <Link
             href="/today?view=vault"
-            className={`text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+            className={`inline-flex min-h-11 items-center text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
           >
             {vaultDueCopy(dueCount)}
           </Link>
@@ -380,7 +383,7 @@ function IllnessSignalStrip({ insights }: { insights: PersonalInsights | null })
   if (!signal?.active || signal.signals.length === 0) return null;
 
   return (
-    <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-outline-subtle pt-2 font-body text-[13px] text-on-surface-muted">
+    <p className={`${INSET_CLASS} mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 font-body text-[13px] text-on-surface-muted`}>
       {signal.consecutiveNights > 0 ? (
         <span>
           {signal.consecutiveNights} {signal.consecutiveNights === 1 ? 'night' : 'nights'}
@@ -397,7 +400,7 @@ function IllnessSignalStrip({ insights }: { insights: PersonalInsights | null })
             <Link
               key={`${item.metric}-${dayDate}`}
               href={`/charts?date=${dayDate}`}
-              className={`text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+              className={`inline-flex min-h-11 items-center text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
             >
               {formatDateShort(dayDate)}
             </Link>
@@ -413,14 +416,14 @@ function TravelModeStrip({ data }: { data: OSPayload }) {
   if (!travelUntil || travelUntil < data.todayDate) return null;
 
   return (
-    <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 font-body text-[13px] text-on-surface-muted">
+    <p className={`${INSET_CLASS} mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 font-body text-[13px] text-on-surface-muted`}>
       <span>
         Travel mode active through {formatDateShort(travelUntil)} — Daily Protocol adherence paused
       </span>
       <span aria-hidden="true">·</span>
       <Link
         href="/settings"
-        className={`text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+        className={`inline-flex min-h-11 items-center text-on-surface-variant transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
       >
         Manage in Settings →
       </Link>
@@ -484,10 +487,10 @@ function SpacedReviewQueue({ data }: { data: OSPayload }) {
   return (
     <section
       aria-label="Spaced review"
-      className="rounded-2xl border border-outline-subtle bg-surface/85 p-5 sm:p-6"
+      className={CARD_CLASS}
     >
       <div className="flex items-baseline justify-between gap-3">
-        <h2 className="font-headline text-[20px] leading-6 text-on-surface">
+        <h2 className={HEADLINE_MD_CLASS}>
           Spaced review · {dueReviews.length} due
         </h2>
         <span className="rounded-full border border-outline-subtle px-2 py-0.5 font-mono text-[11px] tabular-nums text-on-surface-muted">
@@ -639,7 +642,7 @@ function MorningCheckInStrip({ data }: { data: OSPayload }) {
   return (
     <section
       aria-label="Morning check-in"
-      className="mt-4 rounded-2xl border border-outline-subtle bg-surface/85 px-4 py-3 sm:px-5"
+      className={`${CARD_CLASS} mt-4 p-4 sm:p-5`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
@@ -789,27 +792,27 @@ function EveningShutdownStrip({ data }: { data: OSPayload }) {
   }
 
   return (
-    <section className="rounded-2xl border border-outline-subtle bg-surface/85 p-5 sm:p-6">
+    <section className={CARD_CLASS}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="font-headline text-[20px] leading-6 text-on-surface">Evening shutdown</h2>
+        <h2 className={HEADLINE_MD_CLASS}>Evening shutdown</h2>
         {eveningDone ? (
           <span className="font-body text-[12px] text-on-surface-muted">Saved</span>
         ) : (
           <span className="font-body text-[12px] text-on-surface-muted">60 seconds</span>
         )}
       </div>
-      <dl className="mt-3 grid grid-cols-3 gap-3">
-        <div>
+      <dl className="mt-3 grid grid-cols-3 gap-2">
+        <div className={METRIC_TILE_CLASS}>
           <dt className="font-body text-[12px] text-on-surface-muted">Open MITs</dt>
           <dd className="mt-1 font-mono text-[16px] tabular-nums text-on-surface">{openMits}</dd>
         </div>
-        <div>
+        <div className={METRIC_TILE_CLASS}>
           <dt className="font-body text-[12px] text-on-surface-muted">Protocol left</dt>
           <dd className="mt-1 font-mono text-[16px] tabular-nums text-on-surface">
             {uncheckedHabits}
           </dd>
         </div>
-        <div>
+        <div className={METRIC_TILE_CLASS}>
           <dt className="font-body text-[12px] text-on-surface-muted">Focus today</dt>
           <dd className="mt-1 font-mono text-[16px] tabular-nums text-on-surface">
             {formatMinutes(todayFocusMin)}
@@ -859,22 +862,26 @@ function EveningShutdownStrip({ data }: { data: OSPayload }) {
             <p className="font-body text-[12px] text-on-surface-muted">Tomorrow MIT drafts</p>
             <div className="mt-1.5 flex flex-col gap-2">
               {([0, 1, 2] as const).map((index) => (
-                <input
-                  key={index}
-                  value={drafts[index]}
-                  maxLength={160}
-                  onChange={(event) => {
-                    const next = event.target.value;
-                    setDrafts((current) => {
-                      const copy: [string, string, string] = [...current];
-                      copy[index] = next;
-                      return copy;
-                    });
-                  }}
-                  placeholder={`Draft ${index + 1}`}
-                  aria-label={`Tomorrow MIT draft ${index + 1}`}
-                  className={INPUT_CLASS}
-                />
+                <label key={index} className="flex items-center gap-2">
+                  <span className="w-7 shrink-0 font-mono text-[12px] tabular-nums text-on-surface-muted">
+                    {String(index + 1).padStart(2, '0')}
+                  </span>
+                  <input
+                    value={drafts[index]}
+                    maxLength={160}
+                    onChange={(event) => {
+                      const next = event.target.value;
+                      setDrafts((current) => {
+                        const copy: [string, string, string] = [...current];
+                        copy[index] = next;
+                        return copy;
+                      });
+                    }}
+                    placeholder={`Tomorrow #${index + 1}`}
+                    aria-label={`Tomorrow MIT draft ${index + 1}`}
+                    className={INPUT_CLASS}
+                  />
+                </label>
               ))}
             </div>
           </div>
@@ -991,14 +998,10 @@ function TodayWorkbench({
 
   return (
     <>
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-subtle pb-4">
-        <div className="flex min-w-0 flex-col gap-1">
-          <div className="flex flex-wrap items-baseline gap-3">
-            <h1 className="font-headline text-[28px] leading-[34px] text-on-surface">Today</h1>
-            <span className="font-body text-sm text-on-surface-variant">
-              {formatDateLong(todayDate)}
-            </span>
-          </div>
+      <header className="flex flex-wrap items-end justify-between gap-3 border-b border-outline-subtle pb-4">
+        <div>
+          <h1 className="font-headline text-[28px] leading-[34px] text-balance">Today</h1>
+          <p className="mt-1 font-body text-[14px] text-on-surface-variant">{formatDateLong(todayDate)}</p>
           <p className="font-body text-[13px] text-on-surface-muted">{timeOfDay}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1026,7 +1029,7 @@ function TodayWorkbench({
             </button>
           </div>
           {recovery != null ? (
-            <span className="inline-flex items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1 font-mono text-[12px] tabular-nums">
+            <span className="inline-flex min-h-11 items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 font-mono text-[12px] tabular-nums shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
               <span
                 aria-hidden="true"
                 className={`inline-block h-2 w-2 rounded-full ${getRecoveryBgClass(recovery)}`}
@@ -1035,7 +1038,7 @@ function TodayWorkbench({
             </span>
           ) : null}
           {data.desktopStatus?.presence === 'active' ? (
-            <span className="inline-flex items-center rounded-full border border-outline/40 px-3 py-1 font-body text-[12px] text-on-surface-variant">
+            <span className="inline-flex min-h-11 items-center rounded-full border border-outline-subtle bg-surface px-3 font-body text-[12px] text-on-surface-variant">
               Mac active
             </span>
           ) : null}
@@ -1047,7 +1050,7 @@ function TodayWorkbench({
       <ActiveExperimentStrip data={data} />
       <div
         id="today-focus-bar"
-        className={`mt-4 ${focusRunning ? 'lg:sticky lg:top-[76px] z-20' : ''}`}
+        className={`mt-4 ${focusRunning ? 'lg:sticky lg:top-[calc(var(--app-header-h,87px)+0.5rem)] z-20' : ''}`}
       >
         <FocusBar />
       </div>
@@ -1095,7 +1098,7 @@ function TodayRoute() {
           {error ? (
             <div
               role="alert"
-              className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-outline-subtle bg-surface px-4 py-2 text-[13px] text-on-surface-variant"
+              className={`${CARD_CLASS} mb-4 flex-row flex-wrap items-center justify-between gap-3 px-4 py-2 text-[13px] text-on-surface-variant sm:px-4`}
             >
               <span>{error}</span>
               <button

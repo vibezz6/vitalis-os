@@ -11,20 +11,23 @@ import {
 } from 'react';
 import { computeElapsedMs, formatFocusClock, useLiveNowMs } from '@/components/AmbientTabController';
 import { useOS } from '@/components/OSProvider';
+import {
+  CARD_CLASS,
+  FOCUS_CLASS,
+  INSET_CLASS,
+  INPUT_CLASS,
+  MONO_CLASS,
+  QUIET_PILL_CLASS,
+  SECONDARY_PILL_CLASS,
+  TITLE_CLASS,
+} from '@/components/ui/tokens';
 import { formatDateShort, formatMinutes, getTimeOfDayNow } from '@/lib/format';
 import type { Task, TimeOfDay } from '@/types/os';
 
-const CARD_CLASS = 'rounded-2xl bg-surface/85 border border-outline-subtle p-5 sm:p-6 flex flex-col gap-3.5';
-const TITLE_CLASS = 'font-body text-[16px] font-semibold text-on-surface';
-const MONO_CLASS = 'font-mono text-[12px] text-on-surface-muted tabular-nums';
-const FOCUS_CLASS =
-  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
-const INPUT_CLASS = `min-h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline sm:text-[14px] ${FOCUS_CLASS}`;
 const OPEN_LINK_CLASS = `-my-2 inline-flex min-h-11 items-center rounded-full px-2 text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`;
-const PILL_CLASS = `inline-flex min-h-11 max-w-full items-center truncate rounded-full border border-outline-subtle bg-surface-container-low px-2.5 font-body text-[12px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`;
 const CHIP_CLASS =
   'inline-flex items-center rounded-full border border-outline-subtle bg-surface-container-low px-2 py-0.5 font-mono text-[11px] leading-4 text-on-surface-muted tabular-nums';
-const QUIET_ACTION_CLASS = `inline-flex min-h-11 items-center rounded-full px-2 font-body text-[12px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`;
+const QUIET_ACTION_CLASS = QUIET_PILL_CLASS;
 const RATING_BTN_CLASS = `inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border font-mono text-[12px] tabular-nums transition-colors duration-100 ${FOCUS_CLASS}`;
 const SAVE_BTN_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full border border-outline bg-surface-container-low px-3 font-body text-[12px] font-medium text-on-surface transition-colors duration-100 hover:border-outline ${FOCUS_CLASS}`;
 
@@ -188,9 +191,7 @@ export function TodayGlanceCard() {
     (habit) => completedHabitIds.has(habit.id) || restHabitIds.has(habit.id),
   ).length;
   const protocolDone = protocolHabits.length > 0 && protocolDoneCount === protocolHabits.length;
-  const protocolLabel = protocolDone
-    ? 'Protocol complete'
-    : `Protocol · ${protocolDoneCount}/${protocolHabits.length}`;
+  const protocolLabel = protocolDone ? 'Protocol complete' : 'Protocol';
   const showMitInput = mits.length < 3 && nextFreeSlot != null;
   const timeOfDayLabel = TIME_OF_DAY_LABEL[getTimeOfDayNow(timezone)];
   const travelUntil = data.profile.travel_until;
@@ -331,7 +332,13 @@ export function TodayGlanceCard() {
             {mits.map((task) => {
               const done = task.status === 'done';
               return (
-                <li key={task.id} className="flex min-h-11 items-center gap-1">
+                <li
+                  key={task.id}
+                  className="flex min-h-11 items-center gap-2 rounded-xl px-1 hover:bg-surface-container-low"
+                >
+                  <span className="w-7 shrink-0 font-mono text-[12px] tabular-nums text-on-surface-muted">
+                    {String(task.priority_slot ?? 0).padStart(2, '0')}
+                  </span>
                   <button
                     type="button"
                     role="checkbox"
@@ -342,7 +349,7 @@ export function TodayGlanceCard() {
                   >
                     <span
                       aria-hidden="true"
-                      className={`flex h-4 w-4 items-center justify-center rounded-[4px] border ${
+                      className={`flex h-5 w-5 items-center justify-center rounded-[4px] border ${
                         done
                           ? 'border-on-surface bg-on-surface'
                           : 'border-outline-subtle bg-transparent'
@@ -392,7 +399,7 @@ export function TodayGlanceCard() {
         {fromYesterdayCount > 0 ? (
           <Link
             href="/today"
-            className={`self-start font-mono text-[11px] text-on-surface-muted tabular-nums transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
+            className={`inline-flex min-h-11 items-center self-start font-mono text-[11px] text-on-surface-muted tabular-nums transition-colors duration-100 hover:text-on-surface ${FOCUS_CLASS}`}
           >
             {fromYesterdayCount} from earlier →
           </Link>
@@ -401,14 +408,14 @@ export function TodayGlanceCard() {
         {undo ? (
           <div
             role="status"
-            className="mt-1 flex items-center justify-between gap-3 rounded-xl border border-outline-subtle bg-surface-container-low px-3 py-1.5 font-body text-[13px] text-on-surface-variant"
+            className={`${INSET_CLASS} mt-1 flex items-center justify-between gap-3 px-3 py-1.5 font-body text-[13px] text-on-surface-variant`}
           >
             <span className="min-w-0 truncate">
               Completed ·{' '}
               <button
                 type="button"
                 onClick={handleUndo}
-                className={`min-h-8 font-medium text-on-surface underline underline-offset-2 ${FOCUS_CLASS}`}
+                className={`inline-flex min-h-11 items-center font-medium text-on-surface underline underline-offset-2 ${FOCUS_CLASS}`}
               >
                 Undo
               </button>
@@ -417,7 +424,7 @@ export function TodayGlanceCard() {
               type="button"
               aria-label="Dismiss"
               onClick={() => setUndo(null)}
-              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-on-surface-muted hover:text-on-surface ${FOCUS_CLASS}`}
+              className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-on-surface-muted hover:text-on-surface ${FOCUS_CLASS}`}
             >
               <span aria-hidden="true">×</span>
             </button>
@@ -434,7 +441,10 @@ export function TodayGlanceCard() {
               onClick={() => setProtocolOpen((open) => !open)}
               className={`inline-flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-lg px-1 text-left ${FOCUS_CLASS}`}
             >
-              <span className={`${MONO_CLASS} truncate`}>{protocolLabel}</span>
+              <span className="truncate font-body text-[13px] text-on-surface">{protocolLabel}</span>
+              <span className={MONO_CLASS}>
+                {protocolDoneCount}/{protocolHabits.length}
+              </span>
               <span
                 aria-hidden="true"
                 className={`shrink-0 font-body text-[12px] text-on-surface-muted transition-transform duration-100 ${
@@ -456,7 +466,10 @@ export function TodayGlanceCard() {
                 const skipped = skippedHabitIds.has(habit.id);
                 const canSkip = habit.cadence === 'daily' && !done && !skipped && !rest;
                 return (
-                  <li key={habit.id} className="flex min-h-11 items-center gap-1">
+                  <li
+                    key={habit.id}
+                    className="flex min-h-11 items-center gap-1 rounded-xl px-1 hover:bg-surface-container-low"
+                  >
                     <button
                       type="button"
                       role="checkbox"
@@ -475,7 +488,7 @@ export function TodayGlanceCard() {
                     >
                       <span
                         aria-hidden="true"
-                        className={`flex h-4 w-4 items-center justify-center rounded-[4px] border ${
+                        className={`flex h-5 w-5 items-center justify-center rounded-[4px] border ${
                           done
                             ? 'border-on-surface bg-on-surface'
                             : 'border-outline-subtle bg-transparent'
@@ -516,10 +529,10 @@ export function TodayGlanceCard() {
         </div>
       ) : null}
 
-      <div className="flex min-h-10 flex-col gap-2 border-t border-outline-subtle pt-3">
+      <div className="flex min-h-11 flex-col gap-2 border-t border-outline-subtle pt-3">
         {activeFocus != null ? (
           finishOpen ? (
-            <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-outline-subtle bg-surface-container-low px-2 py-1.5">
+            <div className={`flex flex-wrap items-center gap-1.5 ${INSET_CLASS} px-2 py-1.5`}>
               <span className="px-1 font-body text-[12px] text-on-surface-variant">Focus</span>
               <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Focus rating">
                 {FOCUS_RATINGS.map((value) => {
@@ -554,9 +567,9 @@ export function TodayGlanceCard() {
               </button>
             </div>
           ) : (
-            <div className="flex min-h-10 items-center justify-between gap-3">
+            <div className="flex min-h-11 items-center justify-between gap-3">
               <p className="flex min-w-0 items-baseline gap-2">
-                <span className="font-mono text-[13px] text-on-surface tabular-nums">
+                <span className="font-mono text-[14px] text-on-surface tabular-nums">
                   {formatFocusClock(activeFocus, nowMs)}
                 </span>
                 <span className="min-w-0 truncate font-body text-[13px] text-on-surface-variant">
@@ -577,7 +590,7 @@ export function TodayGlanceCard() {
             </div>
           )
         ) : (
-          <div className="flex min-h-10 items-center justify-between gap-3">
+          <div className="flex min-h-11 items-center justify-between gap-3">
             <p className={MONO_CLASS}>
               {todayFocusMin > 0 ? `${formatMinutes(todayFocusMin)} focus today` : 'Focus idle'}
             </p>
@@ -595,7 +608,7 @@ export function TodayGlanceCard() {
                 });
                 setStatus('Focus started.');
               }}
-              className={PILL_CLASS}
+              className={SECONDARY_PILL_CLASS}
             >
               Start 25m
             </button>

@@ -32,7 +32,7 @@ public final class AmbientHologramController: HologramControlling {
         if panel != nil { return }
 
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 92, height: 92),
+            contentRect: NSRect(x: 0, y: 0, width: 96, height: 96),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -52,13 +52,13 @@ public final class AmbientHologramController: HologramControlling {
 
         if let screen = NSScreen.main {
             let frame = screen.visibleFrame
-            let x = frame.maxX - 92 - 20
-            let y = frame.maxY - 92 - 20
-            panel.setFrame(NSRect(x: x, y: y, width: 92, height: 92), display: false)
+            let x = frame.maxX - 96 - 20
+            let y = frame.maxY - 96 - 20
+            panel.setFrame(NSRect(x: x, y: y, width: 96, height: 96), display: false)
         }
 
         let hosting = NSHostingView(rootView: AmbientHologramView(model: model))
-        hosting.frame = NSRect(x: 0, y: 0, width: 92, height: 92)
+        hosting.frame = NSRect(x: 0, y: 0, width: 96, height: 96)
         panel.contentView = hosting
 
         self.panel = panel

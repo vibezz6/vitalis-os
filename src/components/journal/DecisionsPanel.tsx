@@ -11,7 +11,7 @@ const FOCUS_CLASS =
 const INPUT =
   `min-h-11 w-full rounded-lg border border-outline-subtle bg-surface-container-low px-3 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted focus:border-outline sm:text-[14px] ${FOCUS_CLASS}`;
 const TEXTAREA =
-  `min-h-[5.5rem] w-full resize-y rounded-lg border border-outline-subtle bg-surface-container-low px-3 py-2 font-body text-[16px] leading-6 text-on-surface placeholder:text-on-surface-muted focus:border-outline sm:text-[14px] ${FOCUS_CLASS}`;
+  `min-h-[5.5rem] w-full resize-y rounded-lg border border-outline-subtle bg-surface-container-low px-3 py-2 font-body text-[16px] leading-[1.65] text-pretty text-on-surface placeholder:text-on-surface-muted focus:border-outline sm:text-[14px] ${FOCUS_CLASS}`;
 const PRIMARY =
   `inline-flex min-h-11 items-center justify-center rounded-full bg-primary px-4 font-body text-[13px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`;
 const QUIET =
@@ -158,10 +158,10 @@ function DecisionCard({
   }
 
   return (
-    <article className="flex flex-col gap-3 rounded-2xl border border-outline-subtle bg-surface/85 p-5">
+    <article className="flex flex-col gap-3 rounded-2xl border border-outline-subtle bg-surface p-5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <h3 className="font-headline text-[20px] leading-6 text-on-surface">{decision.title}</h3>
+          <h3 className="font-headline text-[20px] leading-6 text-balance text-on-surface">{decision.title}</h3>
           <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] tabular-nums text-on-surface-muted">
             <time dateTime={decision.decided_date}>{formatDateShort(decision.decided_date)}</time>
             <span>Confidence {decision.confidence}/5</span>
@@ -243,15 +243,17 @@ function DecisionCard({
       </div>
 
       <div className="flex flex-col gap-2">
-        <p className="font-body text-[14px] leading-6 text-on-surface">
+        <p className="max-w-[65ch] font-body text-[15px] leading-[1.65] text-pretty text-on-surface">
           <span className={LABEL}>Choice </span>
           {decision.choice}
         </p>
         {decision.context ? (
-          <p className="font-body text-[14px] leading-6 text-on-surface-variant">{decision.context}</p>
+          <p className="max-w-[65ch] font-body text-[15px] leading-[1.65] text-pretty text-on-surface-variant">
+            {decision.context}
+          </p>
         ) : null}
         {decision.expected_outcome ? (
-          <p className="font-body text-[14px] leading-6 text-on-surface-variant">
+          <p className="max-w-[65ch] font-body text-[15px] leading-[1.65] text-pretty text-on-surface-variant">
             <span className={LABEL}>Expected </span>
             {decision.expected_outcome}
           </p>
@@ -261,7 +263,7 @@ function DecisionCard({
       {reviewed ? (
         <div className="flex flex-col gap-1.5 border-t border-outline-subtle pt-3">
           {decision.actual_outcome ? (
-            <p className="font-body text-[14px] leading-6 text-on-surface">
+            <p className="max-w-[65ch] font-body text-[15px] leading-[1.65] text-pretty text-on-surface">
               <span className={LABEL}>Actual </span>
               {decision.actual_outcome}
             </p>
@@ -495,7 +497,7 @@ export function DecisionsPanel() {
         <form
           id={`${uid}-form`}
           onSubmit={handleSubmit}
-          className="flex flex-col gap-4 rounded-2xl border border-outline-subtle bg-surface/85 p-5"
+          className="flex flex-col gap-4 rounded-2xl border border-outline-subtle bg-surface p-5"
         >
           <div className="flex flex-col gap-1.5">
             <label htmlFor={`${uid}-title`} className="font-body text-[13px] font-medium text-on-surface">
@@ -637,7 +639,7 @@ export function DecisionsPanel() {
       ) : null}
 
       {visible.length === 0 ? (
-        <p className="rounded-2xl border border-outline-subtle bg-surface/85 px-5 py-8 font-body text-[14px] leading-6 text-on-surface-muted text-pretty">
+        <p className="rounded-2xl border border-outline-subtle bg-surface px-5 py-8 font-body text-[14px] leading-6 text-on-surface-muted text-pretty">
           {decisionRows.length === 0
             ? 'Record high-leverage decisions, expected outcomes, and confidence — MalexOS resurfaces them in 30 or 90 days to sharpen judgment.'
             : filter === 'due'

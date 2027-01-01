@@ -2,10 +2,13 @@
 
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useOS } from '@/components/OSProvider';
-
-const FOCUS_CLASS =
-  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
-const QUIET_PILL_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3 font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-50 ${FOCUS_CLASS}`;
+import {
+  CARD_CLASS,
+  FOCUS_CLASS,
+  HEADLINE_MD_CLASS,
+  INSET_CLASS,
+  SECONDARY_PILL_CLASS,
+} from '@/components/ui/tokens';
 
 type SaveStatus = 'Saved' | 'Saving…' | 'Unsaved';
 
@@ -101,7 +104,7 @@ export function ScratchpadPanel() {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.max(120, el.scrollHeight)}px`;
+    el.style.height = `${Math.max(160, el.scrollHeight)}px`;
   }, [body]);
 
   useEffect(() => {
@@ -372,10 +375,16 @@ export function ScratchpadPanel() {
   const showPromote = body.trim().length > 0;
 
   return (
-    <section className="rounded-2xl border border-outline-subtle bg-surface/85 p-4 sm:p-5">
+    <section className={CARD_CLASS}>
       <div className="flex items-baseline justify-between gap-3">
-        <h2 className="font-headline text-[20px] leading-6 text-on-surface">Scratchpad</h2>
-        <p className="font-mono text-[12px] tabular-nums text-on-surface-muted">{status}</p>
+        <h2 className={HEADLINE_MD_CLASS}>Scratchpad</h2>
+        <p
+          className={`font-mono text-[12px] tabular-nums ${
+            status === 'Unsaved' ? 'text-on-surface' : 'text-on-surface-muted'
+          }`}
+        >
+          {status}
+        </p>
       </div>
       <textarea
         ref={textareaRef}
@@ -400,13 +409,13 @@ export function ScratchpadPanel() {
         onMouseUp={rememberSelection}
         onKeyDown={onScratchKeyDown}
         onBlur={() => flush()}
-        className={`mt-3 min-h-[120px] w-full resize-none rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3.5 py-2.5 font-body text-[16px] leading-6 text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline sm:text-[14px] ${FOCUS_CLASS}`}
+        className={`mt-3 min-h-[160px] w-full resize-none rounded-lg border border-outline-subtle bg-surface-container-lowest px-3.5 py-2.5 font-body text-[16px] leading-6 text-pretty text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline sm:text-[14px] ${FOCUS_CLASS}`}
       />
       {showPromote ? (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <button
             type="button"
-            className={QUIET_PILL_CLASS}
+            className={SECONDARY_PILL_CLASS}
             disabled={promoting}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => void promote('task')}
@@ -415,7 +424,7 @@ export function ScratchpadPanel() {
           </button>
           <button
             type="button"
-            className={QUIET_PILL_CLASS}
+            className={SECONDARY_PILL_CLASS}
             disabled={promoting}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => void promote('journal')}
@@ -424,7 +433,7 @@ export function ScratchpadPanel() {
           </button>
           <button
             type="button"
-            className={QUIET_PILL_CLASS}
+            className={SECONDARY_PILL_CLASS}
             disabled={promoting}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => void promote('vault')}
@@ -436,10 +445,10 @@ export function ScratchpadPanel() {
       {notice ? (
         <div
           role="status"
-          className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-outline-subtle bg-surface-container-low px-3 py-2"
+          className={`${INSET_CLASS} mt-3 flex flex-wrap items-center justify-between gap-2 px-3 py-2`}
         >
           <p className="min-w-0 truncate font-body text-[13px] text-on-surface-variant">{notice.message}</p>
-          <button type="button" className={QUIET_PILL_CLASS} onClick={() => void undoPromote()}>
+          <button type="button" className={SECONDARY_PILL_CLASS} onClick={() => void undoPromote()}>
             Undo
           </button>
         </div>

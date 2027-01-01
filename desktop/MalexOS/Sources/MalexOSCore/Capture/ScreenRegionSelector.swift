@@ -129,6 +129,15 @@ public final class ScreenRegionSelector {
     ) -> NSScreen? {
         screenContaining(point: mouseLocation, screens: screens) ?? main ?? screens.first
     }
+
+    /// Unflipped overlay Y for the instruction pill, sitting below the notch / menu bar.
+    nonisolated public static func instructionPillOriginY(
+        boundsHeight: CGFloat,
+        topSafeInset: CGFloat,
+        pillHeight: CGFloat
+    ) -> CGFloat {
+        max(12, boundsHeight - topSafeInset - 12 - pillHeight)
+    }
 }
 
 private final class RegionOverlayWindow: NSWindow {
@@ -146,33 +155,65 @@ private final class RegionOverlayView: NSView {
 
     private var dragStart: CGPoint?
     private var dragCurrent: CGPoint?
+    private var cursorPoint: CGPoint?
 
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { false }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach { removeTrackingArea($0) }
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.activeAlways, .mouseMoved, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+        )
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.black.withAlphaComponent(0.28).setFill()
+        NSColor.black.withAlphaComponent(0.42).setFill()
         bounds.fill()
 
-        guard let rect = currentRect, rect.width >= 2, rect.height >= 2 else { return }
-        NSColor.clear.setFill()
-        rect.fill(using: .copy)
+        drawInstructionPill()
 
-        HUDTitleFormatter.color(hex: "#E5E2E1").withAlphaComponent(0.9).setStroke()
-        let path = NSBezierPath(rect: rect)
-        path.lineWidth = 1
-        path.stroke()
+        if let rect = currentRect, rect.width >= 2, rect.height >= 2 {
+            NSColor.clear.setFill()
+            rect.fill(using: .copy)
+
+            let outer = NSBezierPath(rect: rect.insetBy(dx: -1, dy: -1))
+            ObsidianTokens.backgroundNS.setStroke()
+            outer.lineWidth = 1
+            outer.stroke()
+
+            let inner = NSBezierPath(rect: rect)
+            ObsidianTokens.primaryTextNS.setStroke()
+            inner.lineWidth = 1.5
+            inner.stroke()
+        }
+
+        drawDimensionPill()
     }
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         dragStart = point
         dragCurrent = point
+        cursorPoint = point
+        needsDisplay = true
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        cursorPoint = convert(event.locationInWindow, from: nil)
         needsDisplay = true
     }
 
     override func mouseDragged(with event: NSEvent) {
-        dragCurrent = convert(event.locationInWindow, from: nil)
+        let point = convert(event.locationInWindow, from: nil)
+        dragCurrent = point
+        cursorPoint = point
         needsDisplay = true
     }
 
@@ -202,5 +243,75 @@ private final class RegionOverlayView: NSView {
         let width = abs(dragCurrent.x - dragStart.x)
         let height = abs(dragCurrent.y - dragStart.y)
         return CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    private func drawInstructionPill() {
+        let text = "Drag region to OCR · Esc to cancel"
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+            .foregroundColor: ObsidianTokens.primaryTextNS
+        ]
+        let size = (text as NSString).size(withAttributes: attrs)
+        let width = ceil(size.width) + 20
+        let height: CGFloat = 28
+        let x = bounds.midX - width / 2
+        let topInset: CGFloat
+        if let screen = window?.screen {
+            topInset = max(screen.safeAreaInsets.top, screen.frame.maxY - screen.visibleFrame.maxY)
+        } else {
+            topInset = 0
+        }
+        let y = ScreenRegionSelector.instructionPillOriginY(
+            boundsHeight: bounds.height,
+            topSafeInset: topInset,
+            pillHeight: height
+        )
+        let rect = NSRect(x: x, y: y, width: width, height: height)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 14, yRadius: 14)
+        ObsidianTokens.surfaceNS.setFill()
+        path.fill()
+        ObsidianTokens.hairlineNS.setStroke()
+        path.lineWidth = 1
+        path.stroke()
+        let textRect = NSRect(
+            x: rect.minX + 10,
+            y: rect.minY + (height - size.height) / 2,
+            width: size.width,
+            height: size.height
+        )
+        (text as NSString).draw(in: textRect, withAttributes: attrs)
+    }
+
+    private func drawDimensionPill() {
+        guard let rect = currentRect, rect.width >= 2, rect.height >= 2, let cursorPoint else { return }
+        let scale = window?.backingScaleFactor ?? 2
+        let widthPx = ScreenOCRService.roundedPixelDimension(points: rect.width, scale: scale)
+        let heightPx = ScreenOCRService.roundedPixelDimension(points: rect.height, scale: scale)
+        let text = "\(widthPx) × \(heightPx) px"
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+            .foregroundColor: ObsidianTokens.primaryTextNS
+        ]
+        let size = (text as NSString).size(withAttributes: attrs)
+        let pillWidth = ceil(size.width) + 16
+        let pillHeight: CGFloat = 22
+        var x = cursorPoint.x + 14
+        var y = cursorPoint.y + 14
+        x = min(max(4, x), bounds.maxX - pillWidth - 4)
+        y = min(max(4, y), bounds.maxY - pillHeight - 4)
+        let pill = NSRect(x: x, y: y, width: pillWidth, height: pillHeight)
+        let path = NSBezierPath(roundedRect: pill, xRadius: 11, yRadius: 11)
+        ObsidianTokens.surfaceNS.setFill()
+        path.fill()
+        ObsidianTokens.hairlineNS.setStroke()
+        path.lineWidth = 1
+        path.stroke()
+        let textRect = NSRect(
+            x: pill.minX + 8,
+            y: pill.minY + (pillHeight - size.height) / 2,
+            width: size.width,
+            height: size.height
+        )
+        (text as NSString).draw(in: textRect, withAttributes: attrs)
     }
 }

@@ -20,7 +20,7 @@ import { useOS } from '@/components/OSProvider';
 import { QuickCapturePalette, type CaptureTab } from '@/components/QuickCapturePalette';
 import { ShortcutCheatSheet } from '@/components/ShortcutCheatSheet';
 import { ToastProvider, useToast } from '@/components/ui/ToastProvider';
-import { FOCUS_CLASS } from '@/components/ui/tokens';
+import { FOCUS_CLASS, KEYCAP_CLASS } from '@/components/ui/tokens';
 import { formatLastSyncedCompact } from '@/lib/format';
 
 const NAV_ITEMS = [
@@ -105,6 +105,7 @@ function AppShellFrame({
   const gTimeoutRef = useRef<number | null>(null);
   const syncTriggerRef = useRef<HTMLButtonElement>(null);
   const syncPopoverRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
 
   function clearGChord() {
     gPendingRef.current = false;
@@ -131,6 +132,34 @@ function AppShellFrame({
   useEffect(() => {
     const id = window.setInterval(() => setTick((t) => t + 1), 60_000);
     return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    const header = headerRef.current;
+    const rootStyle = typeof document !== 'undefined' ? document.documentElement?.style : undefined;
+    if (!header) return;
+
+    const applyHeaderHeight = () => {
+      const height = header.getBoundingClientRect().height;
+      rootStyle?.setProperty('--app-header-h', `${Math.ceil(height)}px`);
+    };
+
+    applyHeaderHeight();
+
+    if (typeof ResizeObserver === 'undefined') {
+      return () => {
+        rootStyle?.removeProperty('--app-header-h');
+      };
+    }
+
+    const observer = new ResizeObserver(() => {
+      applyHeaderHeight();
+    });
+    observer.observe(header);
+    return () => {
+      observer.disconnect();
+      rootStyle?.removeProperty('--app-header-h');
+    };
   }, []);
 
   useEffect(() => {
@@ -307,13 +336,16 @@ function AppShellFrame({
       </a>
 
       {/* Top Header: true 3-track grid on sm+ so pill nav is dead-center */}
-      <header className="sticky top-0 z-30 w-full bg-background/90 backdrop-blur-md">
+      <header
+        ref={headerRef}
+        className="sticky top-0 z-30 w-full border-b border-outline-subtle bg-background/92 backdrop-blur-md"
+      >
         <div className="mx-auto flex w-full max-w-[1280px] items-center justify-between gap-3 px-4 pt-4 pb-3 sm:grid sm:grid-cols-[1fr_auto_1fr] sm:px-8 sm:pt-5">
           {/* Left Wordmark */}
           <div className="flex items-center justify-start">
             <Link
               href="/"
-              className={`inline-flex min-h-10 items-center gap-2.5 rounded-full py-1 pr-2 text-on-surface transition-opacity duration-100 hover:opacity-85 ${FOCUS_CLASS}`}
+              className={`inline-flex min-h-11 items-center gap-2.5 rounded-full py-1 pr-2 text-on-surface transition-opacity duration-100 hover:opacity-85 ${FOCUS_CLASS}`}
             >
               <span className="inline-block h-2 w-2 rounded-full bg-on-surface" aria-hidden="true" />
               <span className="font-headline text-[18px] leading-6 tracking-tight">MalexOS</span>
@@ -322,7 +354,7 @@ function AppShellFrame({
 
           {/* Centered Floating Pill Nav (desktop & tablet) */}
           <nav aria-label="Primary" className="hidden justify-center sm:flex">
-            <div className="inline-flex items-center gap-1 rounded-full border border-outline bg-surface p-1">
+            <div className="inline-flex items-center gap-0.5 rounded-full border border-outline-subtle bg-surface p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
               {NAV_ITEMS.map((item) => {
                 const active =
                   item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
@@ -331,10 +363,10 @@ function AppShellFrame({
                     key={item.href}
                     href={item.href}
                     aria-current={active ? 'page' : undefined}
-                    className={`whitespace-nowrap rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors duration-100 lg:px-4 ${FOCUS_CLASS} ${
+                    className={`inline-flex min-h-11 items-center whitespace-nowrap rounded-full px-3.5 text-[13px] font-medium transition-[background-color,color,transform] duration-100 ease-out active:scale-[0.985] motion-reduce:active:scale-100 lg:px-4 ${FOCUS_CLASS} ${
                       active
                         ? 'bg-primary text-on-primary'
-                        : 'text-on-surface-muted hover:text-on-surface'
+                        : 'text-on-surface-muted hover:bg-surface-container-low hover:text-on-surface'
                     }`}
                   >
                     {item.label}
@@ -351,7 +383,7 @@ function AppShellFrame({
               onClick={() => openPalette('note')}
               aria-label="Quick capture"
               aria-expanded={paletteOpen}
-              className={`inline-flex h-11 w-11 items-center justify-center rounded-full border border-outline-subtle bg-surface text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface sm:hidden ${FOCUS_CLASS}`}
+              className={`inline-flex h-11 w-11 items-center justify-center rounded-full border border-outline-subtle bg-surface text-on-surface-muted shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition-[border-color,color,transform] duration-100 hover:border-outline hover:text-on-surface active:scale-[0.985] motion-reduce:active:scale-100 sm:hidden ${FOCUS_CLASS}`}
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -360,10 +392,10 @@ function AppShellFrame({
               onClick={() => openPalette('note')}
               aria-label="Quick capture"
               aria-expanded={paletteOpen}
-              className={`hidden min-h-11 items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface sm:inline-flex ${FOCUS_CLASS}`}
+              className={`hidden min-h-11 items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 text-on-surface-muted shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition-[border-color,color,transform] duration-100 hover:border-outline hover:text-on-surface active:scale-[0.985] motion-reduce:active:scale-100 sm:inline-flex ${FOCUS_CLASS}`}
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              <kbd className="font-mono text-[11px] text-on-surface-muted">⌘K</kbd>
+              <kbd className={KEYCAP_CLASS}>⌘K</kbd>
             </button>
             {loading && !data ? (
               <div
@@ -379,7 +411,7 @@ function AppShellFrame({
                   aria-expanded={errorOpen}
                   aria-label="WHOOP sync needs attention"
                   title="WHOOP sync needs attention"
-                  className={`inline-flex min-h-11 items-center gap-2 rounded-full border border-outline bg-surface-container px-3 py-1.5 font-mono text-[12px] text-on-surface transition-colors duration-100 hover:border-primary ${FOCUS_CLASS}`}
+                  className={`inline-flex min-h-11 items-center gap-2 rounded-full border border-outline bg-surface-container px-3 py-1.5 font-mono text-[12px] tabular-nums text-on-surface transition-colors duration-100 hover:border-outline ${FOCUS_CLASS}`}
                 >
                   <AlertCircle className="h-3.5 w-3.5 text-on-surface" aria-hidden="true" />
                   <span className="hidden lg:inline">Sync issue</span>
@@ -399,7 +431,7 @@ function AppShellFrame({
                       ? 'Syncing WHOOP data'
                       : `WHOOP synced ${lastSyncedCompact}. Click to sync now.`
                   }
-                  className={`inline-flex min-h-11 items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 font-mono text-[12px] text-on-surface-muted tabular-nums transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-70 ${FOCUS_CLASS}`}
+                  className={`inline-flex min-h-11 items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 font-mono text-[12px] text-on-surface-muted tabular-nums shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition-colors duration-100 hover:border-outline hover:text-on-surface disabled:opacity-70 ${FOCUS_CLASS}`}
                 >
                   <RefreshCw
                     className={`h-3 w-3 shrink-0 ${syncing ? 'animate-spin text-on-surface' : 'text-on-surface-muted'}`}
@@ -415,7 +447,7 @@ function AppShellFrame({
                 href="/settings#whoop-sync"
                 aria-label="Connect WHOOP"
                 title="Connect WHOOP"
-                className={`inline-flex min-h-11 items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 font-mono text-[12px] text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
+                className={`inline-flex min-h-11 items-center gap-2 rounded-full border border-outline-subtle bg-surface px-3 py-1.5 font-mono text-[12px] tabular-nums text-on-surface-muted shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
               >
                 <span className="inline-block h-1.5 w-1.5 rounded-full bg-outline" aria-hidden="true" />
                 <span className="hidden lg:inline">Connect WHOOP</span>
@@ -428,7 +460,7 @@ function AppShellFrame({
               aria-label="Keyboard shortcuts"
               aria-expanded={shortcutsOpen}
               title="Keyboard shortcuts"
-              className={`inline-flex h-11 w-11 items-center justify-center rounded-full border border-outline-subtle bg-surface font-mono text-[15px] text-on-surface-muted transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
+              className={`inline-flex h-11 w-11 items-center justify-center rounded-full border border-outline-subtle bg-surface font-mono text-[15px] tabular-nums text-on-surface-muted shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
             >
               <span aria-hidden="true">?</span>
             </button>
@@ -439,7 +471,7 @@ function AppShellFrame({
               aria-current={isSettings ? 'page' : undefined}
               className={`inline-flex h-11 w-11 items-center justify-center rounded-full border transition-colors duration-100 ${FOCUS_CLASS} ${
                 isSettings
-                  ? 'border-primary bg-surface-container-high text-on-surface'
+                  ? 'border-outline bg-surface-container-high text-on-surface'
                   : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
               }`}
             >
@@ -451,7 +483,7 @@ function AppShellFrame({
               <div
                 ref={syncPopoverRef}
                 role="alert"
-                className="absolute top-[3.25rem] right-0 z-40 w-72 rounded-2xl border border-outline bg-surface-container p-4"
+                className="absolute top-[3.25rem] right-0 z-40 w-72 rounded-2xl border border-outline-subtle bg-surface p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
               >
                 <div className="flex items-start justify-between gap-2">
                   <p className="font-body text-[13px] leading-5 text-on-surface">{syncError}</p>
@@ -498,7 +530,7 @@ function AppShellFrame({
           <div className="mx-auto flex w-full max-w-[1280px] px-4 pb-2 sm:px-8">
             <p
               role="status"
-              className="inline-flex min-h-8 max-w-full items-center truncate rounded-full border border-outline-subtle bg-surface px-3 font-mono text-[11px] text-on-surface-muted"
+              className="inline-flex min-h-11 max-w-full items-center truncate rounded-full border border-outline-subtle bg-surface px-3 font-mono text-[11px] tabular-nums text-on-surface-muted"
             >
               {osStatusLabel}
             </p>
@@ -529,10 +561,8 @@ function AppShellFrame({
                 key={href}
                 href={href}
                 aria-current={active ? 'page' : undefined}
-                className={`flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-medium transition-colors duration-100 ${FOCUS_CLASS} ${
-                  active
-                    ? 'bg-surface-container-high text-on-surface'
-                    : 'text-on-surface-muted hover:text-on-surface'
+                className={`flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-full px-1 py-1 text-[11px] font-medium ${FOCUS_CLASS} ${
+                  active ? 'bg-primary text-on-primary' : 'text-on-surface-muted'
                 }`}
               >
                 <Icon className="h-[18px] w-[18px]" aria-hidden="true" />

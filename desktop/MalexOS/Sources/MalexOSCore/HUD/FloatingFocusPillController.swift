@@ -18,57 +18,34 @@ struct FloatingFocusPillView: View {
     var onSkipRating: () -> Void
     var onOpenMain: () -> Void
 
-    private let surface = Color(nsColor: HUDTitleFormatter.color(hex: "#141313"))
-    private let outline = Color(nsColor: HUDTitleFormatter.color(hex: "#47464B"))
-    private let onSurface = Color(nsColor: HUDTitleFormatter.color(hex: "#E5E2E1"))
-    private let muted = Color(nsColor: HUDTitleFormatter.color(hex: "#919095"))
-    private let hairline = Color(nsColor: HUDTitleFormatter.color(hex: "#2A292D"))
-
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Button(action: onOpenMain) {
                     HStack(spacing: 8) {
                         Circle()
-                            .fill(onSurface)
+                            .fill(model.paused ? ObsidianTokens.mutedText : ObsidianTokens.primaryText)
                             .frame(width: 6, height: 6)
-                            .opacity(model.paused ? 0.35 : 0.95)
                         Text(model.clock)
                             .font(.system(size: 13, weight: .medium, design: .monospaced))
-                            .foregroundStyle(onSurface)
+                            .foregroundStyle(ObsidianTokens.primaryText)
                             .monospacedDigit()
+                            .frame(minWidth: 52, alignment: .leading)
                         Text(model.subject)
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(muted)
+                            .foregroundStyle(ObsidianTokens.secondaryText)
                             .lineLimit(1)
-                            .frame(maxWidth: 92, alignment: .leading)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: 140, alignment: .leading)
                     }
                 }
                 .buttonStyle(.plain)
 
-                Button(action: onPauseResume) {
-                    Text(model.paused ? "Play" : "Pause")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(onSurface)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .overlay(
-                            Capsule().stroke(outline, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
+                Button(model.paused ? "Resume" : "Pause", action: onPauseResume)
+                    .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
 
-                Button(action: onStop) {
-                    Text("Stop")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(muted)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .overlay(
-                            Capsule().stroke(outline.opacity(0.8), lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
+                Button("Stop", action: onStop)
+                    .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
             }
 
             if model.showingRating {
@@ -79,51 +56,29 @@ struct FloatingFocusPillView: View {
                         } label: {
                             Text("\(rating)")
                                 .font(.system(size: 12, weight: .medium, design: .monospaced))
-                                .foregroundStyle(onSurface)
                                 .monospacedDigit()
-                                .frame(width: 24, height: 22)
-                                .background(model.selectedRating == rating ? hairline : Color.clear)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .stroke(outline, lineWidth: 1)
-                                )
+                                .frame(width: 22, height: 22)
+                                .background(model.selectedRating == rating ? ObsidianTokens.surfaceContainer : Color.clear)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
                     }
-                    Button(action: onSaveRating) {
-                        Text("Save")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(onSurface)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .overlay(
-                                Capsule().stroke(outline, lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(model.selectedRating == nil)
-                    Button(action: onSkipRating) {
-                        Text("Skip")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(muted)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .overlay(
-                                Capsule().stroke(outline.opacity(0.8), lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
+                    Button("Save", action: onSaveRating)
+                        .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
+                        .disabled(model.selectedRating == nil)
+                    Button("Skip", action: onSkipRating)
+                        .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
                 }
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(surface)
+        .padding(.vertical, 6)
+        .frame(minHeight: 32)
+        .background(ObsidianTokens.surface)
         .overlay(
-            RoundedRectangle(cornerRadius: model.showingRating ? 16 : 18)
-                .stroke(outline, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(ObsidianTokens.hairline, lineWidth: 1)
         )
-        .clipShape(RoundedRectangle(cornerRadius: model.showingRating ? 16 : 18))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 }
 
@@ -250,7 +205,7 @@ public final class FloatingFocusPillController: NSObject, NSWindowDelegate {
 
         let fitting = hosting.view.fittingSize
         let width = max(fitting.width, 248)
-        let height = max(fitting.height, 36)
+        let height = max(fitting.height, 32)
 
         let panel = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: width, height: height),
@@ -274,11 +229,10 @@ public final class FloatingFocusPillController: NSObject, NSWindowDelegate {
         panel.ignoresMouseEvents = false
 
         hosting.view.wantsLayer = true
-        hosting.view.layer?.cornerRadius = 18
+        hosting.view.layer?.cornerRadius = 16
         hosting.view.layer?.masksToBounds = true
-        hosting.view.layer?.borderWidth = 1
-        hosting.view.layer?.borderColor = HUDTitleFormatter.color(hex: "#47464B").cgColor
-        hosting.view.layer?.backgroundColor = HUDTitleFormatter.color(hex: "#141313").cgColor
+        hosting.view.layer?.borderWidth = 0
+        hosting.view.layer?.backgroundColor = ObsidianTokens.surfaceNS.cgColor
 
         self.panel = panel
         return panel
@@ -340,7 +294,7 @@ public final class FloatingFocusPillController: NSObject, NSWindowDelegate {
         hosting.view.layoutSubtreeIfNeeded()
         let fitting = hosting.view.fittingSize
         let width = max(fitting.width, 248)
-        let height = max(fitting.height, 36)
+        let height = max(fitting.height, 32)
         var frame = panel.frame
         let origin = frame.origin
         frame.size = NSSize(width: width, height: height)
@@ -348,7 +302,8 @@ public final class FloatingFocusPillController: NSObject, NSWindowDelegate {
         isApplyingFrame = true
         panel.setFrame(frame, display: true)
         isApplyingFrame = false
-        hosting.view.layer?.cornerRadius = model.showingRating ? 16 : 18
+        hosting.view.layer?.cornerRadius = 16
+        hosting.view.layer?.borderWidth = 0
     }
 
     private func restoreOrPlace(_ panel: NSPanel) {

@@ -32,6 +32,12 @@ public enum HUDToastCopy {
     public static let pairFirst = "Pair this Mac first"
 }
 
+public enum HUDToastKind: Equatable, Sendable {
+    case water
+    case recovery
+    case mono
+}
+
 private final class HUDToastPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
@@ -42,12 +48,15 @@ public final class HUDToastController: HUDToastPresenting {
     private static let fadeInDuration: TimeInterval = 0.12
     private static let holdUntil: TimeInterval = 1.8
     private static let fadeOutDuration: TimeInterval = 0.18
-    private static let bottomInset: CGFloat = 28
+    private static let topInset: CGFloat = 10
     private static let horizontalPadding: CGFloat = 14
-    private static let verticalPadding: CGFloat = 8
+    private static let dotSize: CGFloat = 6
+    private static let dotGap: CGFloat = 8
+    private static let height: CGFloat = 32
 
     private var panel: HUDToastPanel?
     private var label: NSTextField?
+    private var dot: NSView?
     private var fadeOutWorkItem: DispatchWorkItem?
     private var hideWorkItem: DispatchWorkItem?
     private var generation: UInt64 = 0
@@ -55,6 +64,10 @@ public final class HUDToastController: HUDToastPresenting {
     public init() {}
 
     public func show(_ text: String) {
+        show(text, kind: Self.classifiedKind(for: text))
+    }
+
+    public func show(_ text: String, kind: HUDToastKind) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
@@ -63,7 +76,7 @@ public final class HUDToastController: HUDToastPresenting {
         cancelPendingAnimations()
 
         let panel = ensurePanel()
-        apply(text: trimmed, to: panel)
+        apply(text: trimmed, kind: kind, to: panel)
         position(panel)
 
         panel.alphaValue = 0
@@ -80,6 +93,36 @@ public final class HUDToastController: HUDToastPresenting {
         }
         fadeOutWorkItem = fadeOut
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.holdUntil, execute: fadeOut)
+    }
+
+    nonisolated public static func classifiedKind(for text: String) -> HUDToastKind {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("+1 Bottle")
+            || trimmed.hasPrefix("+½")
+            || trimmed.hasPrefix("Undo") {
+            return .water
+        }
+        let lowered = trimmed.lowercased()
+        if lowered.contains("illness")
+            || lowered.contains("recovery")
+            || lowered.contains("whoop") {
+            return .recovery
+        }
+        return .mono
+    }
+
+    nonisolated public static func dotColor(for kind: HUDToastKind, text: String) -> NSColor {
+        switch kind {
+        case .water:
+            return ObsidianTokens.waterCyanNS
+        case .recovery:
+            if text.lowercased().contains("illness") {
+                return ObsidianTokens.recoveryAmberNS
+            }
+            return ObsidianTokens.recoveryGreenNS
+        case .mono:
+            return ObsidianTokens.primaryTextNS
+        }
     }
 
     private func fadeOut(token: UInt64) {
@@ -112,7 +155,7 @@ public final class HUDToastController: HUDToastPresenting {
         if let panel { return panel }
 
         let panel = HUDToastPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 180, height: 32),
+            contentRect: NSRect(x: 0, y: 0, width: 180, height: Self.height),
             styleMask: [.nonactivatingPanel, .borderless],
             backing: .buffered,
             defer: false
@@ -133,18 +176,25 @@ public final class HUDToastController: HUDToastPresenting {
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.isExcludedFromWindowsMenu = true
 
-        let content = NSView(frame: NSRect(x: 0, y: 0, width: 180, height: 32))
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 180, height: Self.height))
         content.wantsLayer = true
-        content.layer?.backgroundColor = HUDTitleFormatter.color(hex: "#141313").cgColor
+        content.layer?.backgroundColor = ObsidianTokens.surfaceNS.cgColor
         content.layer?.borderWidth = 1
-        content.layer?.borderColor = HUDTitleFormatter.color(hex: "#47464B").cgColor
+        content.layer?.borderColor = ObsidianTokens.hairlineNS.cgColor
         content.layer?.cornerRadius = 16
         content.layer?.masksToBounds = true
 
+        let dot = NSView(frame: NSRect(x: 0, y: 0, width: Self.dotSize, height: Self.dotSize))
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = Self.dotSize / 2
+        dot.layer?.backgroundColor = ObsidianTokens.primaryTextNS.cgColor
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(dot)
+
         let label = NSTextField(labelWithString: "")
         label.font = NSFont.systemFont(ofSize: 13, weight: .medium)
-        label.textColor = HUDTitleFormatter.color(hex: "#E5E2E1")
-        label.alignment = .center
+        label.textColor = ObsidianTokens.primaryTextNS
+        label.alignment = .left
         label.drawsBackground = false
         label.isBezeled = false
         label.isEditable = false
@@ -154,7 +204,11 @@ public final class HUDToastController: HUDToastPresenting {
         content.addSubview(label)
 
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: Self.horizontalPadding),
+            dot.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: Self.horizontalPadding),
+            dot.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            dot.widthAnchor.constraint(equalToConstant: Self.dotSize),
+            dot.heightAnchor.constraint(equalToConstant: Self.dotSize),
+            label.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: Self.dotGap),
             label.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -Self.horizontalPadding),
             label.centerYAnchor.constraint(equalTo: content.centerYAnchor)
         ])
@@ -162,19 +216,22 @@ public final class HUDToastController: HUDToastPresenting {
         panel.contentView = content
         self.panel = panel
         self.label = label
+        self.dot = dot
         return panel
     }
 
-    private func apply(text: String, to panel: HUDToastPanel) {
+    private func apply(text: String, kind: HUDToastKind, to panel: HUDToastPanel) {
         label?.stringValue = text
         label?.sizeToFit()
+        dot?.layer?.backgroundColor = Self.dotColor(for: kind, text: text).cgColor
         let textWidth = ceil(label?.fittingSize.width ?? 80)
-        let textHeight = ceil(label?.fittingSize.height ?? 16)
-        let width = max(96, textWidth + Self.horizontalPadding * 2)
-        let height = max(32, textHeight + Self.verticalPadding * 2)
-        panel.setContentSize(NSSize(width: width, height: height))
-        panel.contentView?.layer?.cornerRadius = height / 2
-        panel.contentView?.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        let width = max(
+            96,
+            textWidth + Self.horizontalPadding * 2 + Self.dotSize + Self.dotGap
+        )
+        panel.setContentSize(NSSize(width: width, height: Self.height))
+        panel.contentView?.layer?.cornerRadius = 16
+        panel.contentView?.frame = NSRect(x: 0, y: 0, width: width, height: Self.height)
     }
 
     private func position(_ panel: HUDToastPanel) {
@@ -182,7 +239,7 @@ public final class HUDToastController: HUDToastPresenting {
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let size = panel.frame.size
         let x = visible.midX - size.width / 2
-        let y = visible.minY + Self.bottomInset
+        let y = visible.maxY - size.height - Self.topInset
         panel.setFrameOrigin(NSPoint(x: x, y: y))
     }
 

@@ -9,8 +9,13 @@ public enum ObsidianTokens {
     public static let surfaceContainerHex = "#201F20"
     public static let hairlineSubtleHex = "#2A292D"
     public static let hairlineHex = "#47464B"
-    public static let primaryTextHex = "#E5E5E7"
-    public static let mutedTextHex = "#919095"
+    public static let primaryTextHex = "#E5E2E1"
+    public static let secondaryTextHex = "#C8C5CB"
+    public static let mutedTextHex = "#9A9695"
+    public static let pressFillHex = "#2B2A2A"
+
+    /// Menu-bar unknown recovery dots stay on this hex; `MenuBarCompanionTests` pins it.
+    public static let menuBarUnknownDotHex = "#919095"
 
     public static let recoveryGreenHex = "#1FD66C"
     public static let recoveryAmberHex = "#F59E0B"
@@ -25,7 +30,9 @@ public enum ObsidianTokens {
     public static let hairlineSubtleNS = nsColor(hairlineSubtleHex)
     public static let hairlineNS = nsColor(hairlineHex)
     public static let primaryTextNS = nsColor(primaryTextHex)
+    public static let secondaryTextNS = nsColor(secondaryTextHex)
     public static let mutedTextNS = nsColor(mutedTextHex)
+    public static let pressFillNS = nsColor(pressFillHex)
 
     public static let recoveryGreenNS = nsColor(recoveryGreenHex)
     public static let recoveryAmberNS = nsColor(recoveryAmberHex)
@@ -40,7 +47,9 @@ public enum ObsidianTokens {
     public static let hairlineSubtle = Color(nsColor: hairlineSubtleNS)
     public static let hairline = Color(nsColor: hairlineNS)
     public static let primaryText = Color(nsColor: primaryTextNS)
+    public static let secondaryText = Color(nsColor: secondaryTextNS)
     public static let mutedText = Color(nsColor: mutedTextNS)
+    public static let pressFill = Color(nsColor: pressFillNS)
 
     public static let recoveryGreen = Color(nsColor: recoveryGreenNS)
     public static let recoveryAmber = Color(nsColor: recoveryAmberNS)
@@ -64,5 +73,9 @@ public enum ObsidianTokens {
 
     public static func color(_ hex: String) -> Color {
         Color(nsColor: nsColor(hex))
+    }
+
+    public static func recoveryColor(zone: RecoveryZone, score: Double?) -> Color {
+        Color(nsColor: HUDTitleFormatter.recoveryDotColor(zone: zone, recoveryScore: score))
     }
 }

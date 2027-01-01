@@ -2,16 +2,21 @@
 
 import { useMemo, useState, type KeyboardEvent } from 'react';
 import { useOS } from '@/components/OSProvider';
+import {
+  CARD_CLASS,
+  FOCUS_CLASS,
+  HEADLINE_MD_CLASS,
+  INSET_CLASS,
+  INPUT_CLASS,
+  MONO_CLASS,
+  PRIMARY_PILL_CLASS,
+  QUIET_PILL_CLASS,
+} from '@/components/ui/tokens';
 import { isoWeekStartMonday, shiftDayDate } from '@/lib/analytics/insights';
 import type { Habit, HabitCadence, HabitTimeOfDay } from '@/types/os';
 
-const FOCUS_CLASS =
-  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
-const INPUT_CLASS = `min-h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline sm:text-[14px] ${FOCUS_CLASS}`;
-const PRIMARY_PILL_CLASS = `inline-flex min-h-11 shrink-0 items-center justify-center rounded-full bg-primary px-4 text-[14px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`;
-const QUIET_PILL_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full px-2.5 font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:opacity-50 ${FOCUS_CLASS}`;
 const CHIP_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3.5 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`;
-const CHECK_CLASS = `inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border border-outline-subtle bg-surface-container-low text-on-surface transition-colors duration-100 hover:border-outline ${FOCUS_CLASS}`;
+const CHECK_CLASS = `inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-on-surface transition-[transform] duration-100 active:scale-[0.985] motion-reduce:active:scale-100 ${FOCUS_CLASS}`;
 
 const STARTER_HABITS = ['Sunlight', 'Creatine', 'Read 20m', 'No phone in bed', 'Stretch'] as const;
 const WEEKLY_TARGETS = [1, 2, 3, 4, 5, 6] as const;
@@ -82,7 +87,7 @@ function CheckMark({ checked }: { checked: boolean }) {
   return (
     <span
       aria-hidden="true"
-      className={`flex h-5 w-5 items-center justify-center rounded-[4px] border ${
+      className={`flex h-5 w-5 items-center justify-center rounded-[4px] border transition-colors duration-100 ${
         checked ? 'border-on-surface bg-on-surface' : 'border-outline bg-transparent'
       }`}
     >
@@ -458,7 +463,9 @@ export function DailyProtocolPanel() {
             ) : (
               <button
                 type="button"
-                className={`block max-w-full truncate text-left font-body text-[14px] text-on-surface ${FOCUS_CLASS}`}
+                className={`inline-flex min-h-11 max-w-full items-center truncate text-left font-body text-[14px] ${FOCUS_CLASS} ${
+                  checked || skipped || isExempt ? 'text-on-surface-muted' : 'text-on-surface'
+                }`}
                 onClick={() => beginEdit(habit)}
               >
                 {habit.name}
@@ -474,15 +481,6 @@ export function DailyProtocolPanel() {
               Skipped
             </span>
           ) : null}
-          <button
-            type="button"
-            className={QUIET_PILL_CLASS}
-            aria-pressed={isExempt}
-            disabled={exemptBusyId === habit.id}
-            onClick={() => void handleExempt(habit, isExempt)}
-          >
-            {isExempt ? 'Clear rest' : 'Rest'}
-          </button>
           <span className="shrink-0 font-mono text-[12px] tabular-nums text-on-surface-muted">
             {progressLabel}
           </span>
@@ -500,7 +498,16 @@ export function DailyProtocolPanel() {
           </button>
         </div>
         {menuOpen ? (
-          <div className="mt-1 flex flex-col gap-2 rounded-lg border border-outline-subtle bg-surface px-2.5 py-2">
+          <div className={`mt-1 flex flex-col gap-2 ${INSET_CLASS} px-2.5 py-2`}>
+            <button
+              type="button"
+              className={`${QUIET_PILL_CLASS} self-start`}
+              aria-pressed={isExempt}
+              disabled={exemptBusyId === habit.id}
+              onClick={() => void handleExempt(habit, isExempt)}
+            >
+              {isExempt ? 'Clear rest' : 'Rest'}
+            </button>
             <div
               className="flex items-center gap-[3px]"
               role="img"
@@ -552,11 +559,11 @@ export function DailyProtocolPanel() {
   const showForm = addOpen || activeHabits.length === 0;
 
   return (
-    <section className="rounded-2xl border border-outline-subtle bg-surface/85 p-5 sm:p-6">
+    <section className={CARD_CLASS}>
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-baseline gap-2">
-          <h2 className="font-headline text-[20px] leading-6 text-on-surface">Daily protocol</h2>
-          <span className="font-mono text-[12px] tabular-nums text-on-surface-muted">
+          <h2 className={HEADLINE_MD_CLASS}>Daily protocol</h2>
+          <span className={MONO_CLASS}>
             {doneTodayCount}/{activeHabits.length}
           </span>
         </div>
@@ -593,26 +600,37 @@ export function DailyProtocolPanel() {
           </div>
         </div>
       ) : shouldGroup ? (
-        <div className="mt-3 flex flex-col gap-3">
+        <div className="mt-3 flex flex-col gap-4">
           {WINDOW_GROUPS.map((group) => {
             const habits = groupedHabits[group.key];
             if (habits.length === 0) return null;
+            const doneInGroup = habits.filter((habit) => {
+              const key = `${habit.id}:${todayDate}`;
+              if (clearedTodayIds[habit.id] && completedMap.get(key) !== true) return false;
+              if (completedMap.get(key) === true) return true;
+              const override = exemptOverride[habit.id];
+              if (override != null) return override;
+              return exemptMap.get(key) === true;
+            }).length;
             return (
-              <div key={group.key}>
-                <h3 className="font-body text-[12px] font-medium tracking-wide text-on-surface-muted">
-                  {group.label}
-                </h3>
-                <ul className="mt-1 flex flex-col">{habits.map((habit) => renderHabitRow(habit))}</ul>
-              </div>
+              <section key={group.key}>
+                <header className="mb-1 flex items-baseline justify-between border-b border-outline-subtle pb-1">
+                  <h3 className="font-body text-[12px] font-medium text-on-surface-muted">{group.label}</h3>
+                  <span className={MONO_CLASS}>
+                    {doneInGroup}/{habits.length}
+                  </span>
+                </header>
+                <ul className="divide-y divide-outline-subtle">{habits.map((habit) => renderHabitRow(habit))}</ul>
+              </section>
             );
           })}
         </div>
       ) : (
-        <ul className="mt-3 flex flex-col">{activeHabits.map((habit) => renderHabitRow(habit))}</ul>
+        <ul className="mt-3 flex flex-col divide-y divide-outline-subtle">{activeHabits.map((habit) => renderHabitRow(habit))}</ul>
       )}
 
       {showForm ? (
-        <div className="mt-4 flex flex-col gap-3">
+        <div className={`mt-4 flex flex-col gap-3 ${INSET_CLASS} p-3`}>
           {activeHabits.length >= 8 ? (
             <p className="font-body text-[12px] text-on-surface-muted">
               A shorter protocol is easier to keep. You already have {activeHabits.length} habits.
@@ -692,7 +710,7 @@ export function DailyProtocolPanel() {
       ) : null}
 
       {archivedHabits.length > 0 ? (
-        <details className="mt-4 rounded-xl border border-outline-subtle bg-surface-container-low px-3 py-1">
+        <details className="obsidian-disclosure mt-4 rounded-xl border border-outline-subtle bg-surface-container-low px-3 py-1">
           <summary
             className={`flex min-h-11 cursor-pointer items-center font-body text-[13px] text-on-surface-muted ${FOCUS_CLASS}`}
           >

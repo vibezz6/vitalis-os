@@ -10,9 +10,9 @@ public final class OCRDestinationPickerController {
 
     public init() {}
 
-    /// Keep the chooser tall enough for a 2-line preview and three action buttons.
+    /// Keep the chooser tall enough for a 2-line preview and three destination cards.
     nonisolated public static func panelHeight(fittingHeight: CGFloat) -> CGFloat {
-        max(168, min(280, fittingHeight))
+        max(280, min(360, fittingHeight))
     }
 
     public func pick(preview: String) async -> OCRDestination? {
@@ -24,10 +24,7 @@ public final class OCRDestinationPickerController {
     }
 
     public func dismiss(result: OCRDestination?) {
-        if let keyMonitor {
-            NSEvent.removeMonitor(keyMonitor)
-            self.keyMonitor = nil
-        }
+        removeMonitor()
         panel?.orderOut(nil)
         panel = nil
         if let continuation {
@@ -38,7 +35,7 @@ public final class OCRDestinationPickerController {
 
     private func present(preview: String) {
         let panel = KeyableOCRPickerPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 360, height: 168),
+            contentRect: NSRect(x: 0, y: 0, width: 440, height: 280),
             styleMask: [.borderless, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -47,7 +44,7 @@ public final class OCRDestinationPickerController {
         panel.level = .floating
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.hidesOnDeactivate = false
         panel.isMovableByWindowBackground = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
@@ -67,19 +64,19 @@ public final class OCRDestinationPickerController {
             }
         )
         let hosting = NSHostingView(rootView: root)
-        hosting.frame = NSRect(x: 0, y: 0, width: 360, height: 168)
+        hosting.frame = NSRect(x: 0, y: 0, width: 440, height: 280)
         panel.contentView = hosting
         hosting.layoutSubtreeIfNeeded()
         let height = Self.panelHeight(fittingHeight: hosting.fittingSize.height)
-        hosting.frame = NSRect(x: 0, y: 0, width: 360, height: height)
+        hosting.frame = NSRect(x: 0, y: 0, width: 440, height: height)
 
         if let screen = NSScreen.main {
             let frame = screen.visibleFrame
-            let x = frame.midX - 180
+            let x = frame.midX - 220
             let y = frame.midY - height / 2
-            panel.setFrame(NSRect(x: x, y: y, width: 360, height: height), display: true)
+            panel.setFrame(NSRect(x: x, y: y, width: 440, height: height), display: true)
         } else {
-            panel.setFrame(NSRect(x: 0, y: 0, width: 360, height: height), display: true)
+            panel.setFrame(NSRect(x: 0, y: 0, width: 440, height: height), display: true)
         }
 
         NSApp.activate(ignoringOtherApps: true)
@@ -88,17 +85,32 @@ public final class OCRDestinationPickerController {
         observeKeys()
     }
 
+    private func removeMonitor() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+    }
+
     private func observeKeys() {
+        removeMonitor()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
+            guard let self, self.panel?.isKeyWindow == true else { return event }
+            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let hasShortcutModifier = modifiers.contains(.command)
+                || modifiers.contains(.control)
+                || modifiers.contains(.option)
             switch event.charactersIgnoringModifiers {
             case "1":
+                guard !hasShortcutModifier else { return event }
                 self.dismiss(result: .vault)
                 return nil
             case "2":
+                guard !hasShortcutModifier else { return event }
                 self.dismiss(result: .journal)
                 return nil
             case "3":
+                guard !hasShortcutModifier else { return event }
                 self.dismiss(result: .task)
                 return nil
             default:
@@ -128,75 +140,73 @@ private struct OCRDestinationPickerView: View {
     var onPick: (OCRDestination) -> Void
     var onCancel: () -> Void
 
-    private let surface = Color(nsColor: HUDTitleFormatter.color(hex: "#141313"))
-    private let card = Color(nsColor: HUDTitleFormatter.color(hex: "#1C1B1C"))
-    private let hairline = Color(nsColor: HUDTitleFormatter.color(hex: "#2A292D"))
-    private let outline = Color(nsColor: HUDTitleFormatter.color(hex: "#47464B"))
-    private let onSurface = Color(nsColor: HUDTitleFormatter.color(hex: "#E5E2E1"))
-    private let muted = Color(nsColor: HUDTitleFormatter.color(hex: "#9A9695"))
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             Text("Save OCR snap")
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(muted)
+                .foregroundStyle(ObsidianTokens.mutedText)
             Text(preview)
                 .font(.system(size: 13))
-                .foregroundStyle(onSurface)
+                .foregroundStyle(ObsidianTokens.primaryText)
                 .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
                 .padding(8)
-                .background(card)
+                .background(ObsidianTokens.surfaceLow)
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
-                        .stroke(hairline, lineWidth: 1)
+                        .stroke(ObsidianTokens.hairlineSubtle, lineWidth: 1)
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 8))
 
-            HStack(spacing: 6) {
-                pickButton("Vault", hint: "1") { onPick(.vault) }
-                pickButton("Journal", hint: "2") { onPick(.journal) }
-                pickButton("Task", hint: "3") { onPick(.task) }
+            destinationCard(key: "1", title: "Vault", detail: "Save to knowledge vault") {
+                onPick(.vault)
+            }
+            destinationCard(key: "2", title: "Journal", detail: "Append as a journal bullet") {
+                onPick(.journal)
+            }
+            destinationCard(key: "3", title: "Task", detail: "Create a Today task") {
+                onPick(.task)
             }
 
-            HStack {
-                Text("1 Vault · 2 Journal · 3 Task · Esc cancels")
-                    .font(.system(size: 11))
-                    .foregroundStyle(muted)
-                Spacer()
+            HStack(spacing: 8) {
+                ObsidianKeycap("Esc")
                 Button("Cancel", action: onCancel)
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(muted)
+                    .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
+                Spacer()
             }
         }
         .padding(14)
-        .frame(width: 360, alignment: .topLeading)
-        .background(surface)
+        .frame(width: 440, alignment: .topLeading)
+        .background(ObsidianTokens.surface)
         .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(outline, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(ObsidianTokens.hairline, lineWidth: 1)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
-    private func pickButton(_ title: String, hint: String, action: @escaping () -> Void) -> some View {
+    private func destinationCard(
+        key: String,
+        title: String,
+        detail: String,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
-            VStack(spacing: 2) {
-                Text(title)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(onSurface)
-                Text(hint)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(muted)
+            HStack(spacing: 10) {
+                ObsidianKeycap(key)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(ObsidianTokens.primaryText)
+                    Text(detail)
+                        .font(.system(size: 11))
+                        .foregroundStyle(ObsidianTokens.mutedText)
+                }
+                Spacer(minLength: 0)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(outline, lineWidth: 1)
-            )
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ObsidianRowButtonStyle())
     }
 }

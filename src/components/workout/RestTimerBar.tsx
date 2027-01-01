@@ -8,10 +8,8 @@ export const REST_PRESETS_SEC = [60, 90, 120, 180] as const;
 export const REST_CAP_MS = 30 * 60 * 1000;
 
 const DEFAULT_REST_TARGET_SEC = 90;
-const HAIRLINE_FILL = '#E5E2E1';
-const HAIRLINE_TRACK = '#2B2A2A';
 
-const chipClass = `inline-flex min-h-11 items-center justify-center rounded-full border px-3 font-mono text-[12px] tabular-nums transition-colors duration-100 ${FOCUS_CLASS}`;
+const chipClass = `inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border px-3 font-mono text-[12px] tabular-nums transition-colors duration-100 ${FOCUS_CLASS}`;
 const controlClass = `inline-flex min-h-11 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`;
 
 export function clampRestTarget(sec: number): number {
@@ -141,13 +139,13 @@ export function RestTimerBar({
   return (
     <section
       aria-label="Rest timer"
-      className="flex w-full flex-col gap-2 rounded-xl border border-outline-subtle bg-[#141313] px-3 py-2.5"
+      className="flex w-full flex-col gap-3 rounded-2xl border border-outline-subtle bg-surface px-4 py-3"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <p
           aria-live="polite"
           aria-label={remainingSec <= 0 ? 'Rest done' : `Rest remaining ${formatCountdown(remainingSec)}`}
-          className="font-mono text-[22px] leading-7 tabular-nums text-[#E5E2E1]"
+          className="font-mono text-[32px] leading-9 tabular-nums text-on-surface"
         >
           {countdown}
         </p>
@@ -162,8 +160,8 @@ export function RestTimerBar({
                 onClick={() => onSetTarget(preset)}
                 className={`${chipClass} ${
                   active
-                    ? 'border-[#E5E2E1] bg-[#2B2A2A] text-[#E5E2E1]'
-                    : 'border-[#2B2A2A] bg-transparent text-on-surface-muted hover:border-outline hover:text-on-surface'
+                    ? 'border-on-surface bg-surface-container-high text-on-surface'
+                    : 'border-outline-subtle bg-transparent text-on-surface-muted hover:border-outline hover:text-on-surface'
                 }`}
               >
                 {preset}s
@@ -174,13 +172,15 @@ export function RestTimerBar({
       </div>
 
       <div
-        aria-hidden="true"
-        className="h-px w-full overflow-hidden"
-        style={{ backgroundColor: HAIRLINE_TRACK }}
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={targetSec}
+        aria-valuenow={Math.min(targetSec, Math.floor(elapsedMs / 1000))}
+        className="h-1.5 w-full overflow-hidden rounded-full bg-surface-container-high"
       >
         <div
-          className="h-px"
-          style={{ width: `${progress * 100}%`, backgroundColor: HAIRLINE_FILL }}
+          className="h-full rounded-full bg-on-surface transition-[width] duration-100"
+          style={{ width: `${progress * 100}%` }}
         />
       </div>
 

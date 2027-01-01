@@ -31,7 +31,7 @@ public final class FrictionSheetController {
         panel.level = .floating
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
@@ -80,43 +80,25 @@ private struct FrictionSheetView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("You're in Deep Work (or low WHOOP recovery) — still open \(appName)?")
                 .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(Color(red: 229 / 255, green: 226 / 255, blue: 225 / 255))
+                .foregroundStyle(ObsidianTokens.primaryText)
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 10) {
-                Button(action: onReturn) {
-                    Text("Return to MalexOS")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color(red: 14 / 255, green: 14 / 255, blue: 14 / 255))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Color(red: 229 / 255, green: 226 / 255, blue: 225 / 255))
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
+                Button("Return to MalexOS", action: onReturn)
+                    .buttonStyle(ObsidianPrimaryButtonStyle())
 
-                Button(action: onContinue) {
-                    Text("Continue anyway")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Color(red: 200 / 255, green: 197 / 255, blue: 203 / 255))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .overlay(
-                            Capsule()
-                                .stroke(Color(red: 71 / 255, green: 70 / 255, blue: 75 / 255), lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
+                Button("Continue anyway", action: onContinue)
+                    .buttonStyle(ObsidianPillButtonStyle())
 
                 Spacer(minLength: 0)
             }
         }
         .padding(20)
         .frame(width: 420, height: 168, alignment: .topLeading)
-        .background(Color(red: 20 / 255, green: 19 / 255, blue: 19 / 255))
+        .background(ObsidianTokens.surface)
         .overlay(
             RoundedRectangle(cornerRadius: 14)
-                .stroke(Color(red: 71 / 255, green: 70 / 255, blue: 75 / 255), lineWidth: 1)
+                .stroke(ObsidianTokens.hairline, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 14))
     }

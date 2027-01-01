@@ -9,6 +9,17 @@ ICON_PNG="$DIST_DIR/MalexOS-icon-1024.png"
 ICONSET_DIR="$DIST_DIR/AppIcon.iconset"
 ICNS_PATH="$DIST_DIR/AppIcon.icns"
 
+INSTALL=0
+for arg in "$@"; do
+  case "$arg" in
+    --install) INSTALL=1 ;;
+  esac
+done
+
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+STAGE="$ROOT/desktop/dist/MalexOS.app"
+DEST="/Applications/MalexOS.app"
+
 mkdir -p "$DIST_DIR"
 
 echo "Building MalexOS (release)…"
@@ -62,18 +73,94 @@ set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 SRC="$DIR/MalexOS.app"
 DEST="/Applications/MalexOS.app"
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
 if [[ ! -d "$SRC" ]]; then
   echo "MalexOS.app was not found next to this installer."
   exit 1
 fi
 
+stop_running_malexos() {
+  if osascript -e 'application "MalexOS" is running' 2>/dev/null | grep -qi true; then
+    osascript -e 'tell application "MalexOS" to quit' >/dev/null 2>&1 || true
+  fi
+  local i
+  for i in $(seq 1 30); do
+    if ! pgrep -x MalexOS >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.1
+  done
+  if pgrep -x MalexOS >/dev/null 2>&1; then
+    pkill -TERM -x MalexOS >/dev/null 2>&1 || true
+    for i in $(seq 1 15); do
+      if ! pgrep -x MalexOS >/dev/null 2>&1; then
+        break
+      fi
+      sleep 0.1
+    done
+    if pgrep -x MalexOS >/dev/null 2>&1; then
+      pkill -KILL -x MalexOS >/dev/null 2>&1 || true
+      sleep 0.2
+    fi
+  fi
+}
+
 echo "Installing MalexOS to /Applications…"
+stop_running_malexos
+"$LSREGISTER" -u "$SRC" >/dev/null 2>&1 || true
+"$LSREGISTER" -u "$DEST" >/dev/null 2>&1 || true
 rm -rf "$DEST"
 cp -R "$SRC" "$DEST"
+"$LSREGISTER" -f "$DEST"
+"$LSREGISTER" -u "$SRC" >/dev/null 2>&1 || true
+rm -rf "$SRC"
 open "$DEST"
 EOF
 chmod +x "$INSTALLER"
 
 echo "Built $APP_DIR"
 echo "Installer: $INSTALLER"
+
+stop_running_malexos() {
+  if osascript -e 'application "MalexOS" is running' 2>/dev/null | grep -qi true; then
+    osascript -e 'tell application "MalexOS" to quit' >/dev/null 2>&1 || true
+  fi
+  local i
+  for i in $(seq 1 30); do
+    if ! pgrep -x MalexOS >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.1
+  done
+  if pgrep -x MalexOS >/dev/null 2>&1; then
+    pkill -TERM -x MalexOS >/dev/null 2>&1 || true
+    for i in $(seq 1 15); do
+      if ! pgrep -x MalexOS >/dev/null 2>&1; then
+        break
+      fi
+      sleep 0.1
+    done
+    if pgrep -x MalexOS >/dev/null 2>&1; then
+      pkill -KILL -x MalexOS >/dev/null 2>&1 || true
+      sleep 0.2
+    fi
+  fi
+}
+
+install_single_app() {
+  stop_running_malexos
+  "$LSREGISTER" -u "$STAGE" >/dev/null 2>&1 || true
+  "$LSREGISTER" -u "$DEST" >/dev/null 2>&1 || true
+  rm -rf "$DEST"
+  cp -R "$STAGE" "$DEST"
+  "$LSREGISTER" -f "$DEST"
+  "$LSREGISTER" -u "$STAGE" >/dev/null 2>&1 || true
+  rm -rf "$STAGE"
+  open "$DEST"
+}
+
+if [[ "$INSTALL" -eq 1 ]]; then
+  echo "Installing single MalexOS.app to /Applications…"
+  install_single_app
+fi

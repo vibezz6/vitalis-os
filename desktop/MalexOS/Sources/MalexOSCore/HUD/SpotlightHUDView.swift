@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-enum SpotlightHUDMode: String, CaseIterable, Identifiable {
+public enum SpotlightHUDMode: String, CaseIterable, Identifiable {
     case note
     case task
     case link
@@ -9,9 +9,9 @@ enum SpotlightHUDMode: String, CaseIterable, Identifiable {
     case search
     case scratch
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var title: String {
+    public var title: String {
         switch self {
         case .note: return "Note"
         case .task: return "Task"
@@ -20,6 +20,19 @@ enum SpotlightHUDMode: String, CaseIterable, Identifiable {
         case .search: return "Search"
         case .scratch: return "Scratch"
         }
+    }
+
+    public static func cycled(from current: SpotlightHUDMode, reverse: Bool) -> SpotlightHUDMode {
+        let all = Array(allCases)
+        guard let index = all.firstIndex(of: current) else { return current }
+        let next = reverse ? (index - 1 + all.count) % all.count : (index + 1) % all.count
+        return all[next]
+    }
+
+    public static func mode(forCommandDigit digit: Int) -> SpotlightHUDMode? {
+        let all = Array(allCases)
+        guard digit >= 1, digit <= all.count else { return nil }
+        return all[digit - 1]
     }
 }
 
@@ -153,154 +166,27 @@ struct SpotlightHUDView: View {
         case focusSubject
     }
 
-    private let surface = Color(nsColor: HUDTitleFormatter.color(hex: "#141313"))
-    private let card = Color(nsColor: HUDTitleFormatter.color(hex: "#1C1B1C"))
-    private let outline = Color(nsColor: HUDTitleFormatter.color(hex: "#47464B"))
-    private let hairline = Color(nsColor: HUDTitleFormatter.color(hex: "#2A292D"))
-    private let onSurface = Color(nsColor: HUDTitleFormatter.color(hex: "#E5E2E1"))
-    private let muted = Color(nsColor: HUDTitleFormatter.color(hex: "#919095"))
-    private let water = Color(nsColor: HUDTitleFormatter.color(hex: HUDTitleFormatter.waterCyanHex))
-    private let amber = Color(nsColor: HUDTitleFormatter.color(hex: HUDTitleFormatter.recoveryAmberHex))
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                ForEach(SpotlightHUDMode.allCases) { mode in
-                    modePill(mode)
-                }
-                Spacer(minLength: 8)
-                Button(action: onHydrate) {
-                    Text("+1 Bottle")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(water)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .overlay(
-                            Capsule().stroke(water.opacity(0.7), lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
-                .disabled(model.isSaving)
+        VStack(alignment: .leading, spacing: 10) {
+            modeBar
+            promptBlock
+            if model.mode == .focus {
+                focusExtras
             }
-
-            Group {
-                switch model.mode {
-                case .note:
-                    editor(
-                        placeholder: "Capture a note",
-                        text: $model.text,
-                        field: .primary
-                    )
-                case .task:
-                    editor(
-                        placeholder: "Capture a task",
-                        text: $model.text,
-                        field: .primary
-                    )
-                case .link:
-                    VStack(spacing: 8) {
-                        editor(placeholder: "Title", text: $model.linkTitle, field: .linkTitle)
-                        editor(placeholder: "https://", text: $model.linkURL, field: .linkURL)
-                        editor(placeholder: "Notes (optional)", text: $model.linkNotes, field: .linkNotes)
-                    }
-                case .search:
-                    VStack(alignment: .leading, spacing: 8) {
-                        editor(
-                            placeholder: "Search MalexOS",
-                            text: $model.text,
-                            field: .primary
-                        )
-                        searchResultsList
-                    }
-                case .scratch:
-                    editor(
-                        placeholder: "Scratch a thought",
-                        text: $model.text,
-                        field: .primary
-                    )
-                case .focus:
-                    VStack(alignment: .leading, spacing: 8) {
-                        editor(
-                            placeholder: "Deep work",
-                            text: $model.focusSubject,
-                            field: .focusSubject
-                        )
-                        HStack(spacing: 6) {
-                            ForEach(SpotlightFocusPreset.allCases) { preset in
-                                durationPill(preset)
-                            }
-                        }
-                        if !model.focusMitChips.isEmpty {
-                            HStack(spacing: 6) {
-                                ForEach(model.focusMitChips) { mit in
-                                    Button {
-                                        model.bindMit(mit)
-                                    } label: {
-                                        Text(mit.title)
-                                            .font(.system(size: 11, weight: .medium))
-                                            .foregroundStyle(onSurface)
-                                            .lineLimit(1)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 5)
-                                            .background(model.selectedTaskId == mit.id ? card : Color.clear)
-                                            .overlay(
-                                                Capsule().stroke(
-                                                    model.selectedTaskId == mit.id ? outline : hairline,
-                                                    lineWidth: 1
-                                                )
-                                            )
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(model.isSaving)
-                                }
-                                Spacer(minLength: 0)
-                            }
-                        }
-                    }
-                }
+            if model.mode == .search {
+                searchResultsList
             }
-
             if model.mode != .search, !model.uncheckedHabitChips.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(model.uncheckedHabitChips) { habit in
-                        Button {
-                            onToggleHabit(habit.id, true)
-                        } label: {
-                            Text(habit.name)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(onSurface)
-                                .lineLimit(1)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .overlay(
-                                    Capsule().stroke(hairline, lineWidth: 1)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(model.isSaving)
-                    }
-                    Spacer(minLength: 0)
-                }
+                habitChips
             }
-
-            HStack {
-                Text(hintText)
-                    .font(.system(size: 11))
-                    .foregroundStyle(muted)
-                Spacer()
-                if let feedback = model.feedback, !feedback.isEmpty {
-                    Text(feedback)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(model.feedbackIsError ? amber : muted)
-                }
-            }
+            legendBar
         }
-        .padding(16)
-        .frame(width: 520, alignment: .topLeading)
-        .background(surface)
+        .padding(14)
+        .frame(width: 580, alignment: .topLeading)
+        .background(ObsidianTokens.surface)
         .overlay(
             RoundedRectangle(cornerRadius: 16)
-                .stroke(outline, lineWidth: 1)
+                .stroke(ObsidianTokens.hairline, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .onAppear {
@@ -327,14 +213,122 @@ struct SpotlightHUDView: View {
         }
     }
 
-    private var hintText: String {
+    private var modeBar: some View {
+        HStack(spacing: 2) {
+            ForEach(SpotlightHUDMode.allCases) { mode in
+                modeSegment(mode)
+            }
+            Spacer(minLength: 8)
+            ObsidianKeycap("Tab")
+        }
+        .padding(3)
+        .frame(height: 32)
+        .background(ObsidianTokens.surfaceLow)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(ObsidianTokens.hairlineSubtle, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func modeSegment(_ mode: SpotlightHUDMode) -> some View {
+        let selected = model.mode == mode
+        return Button {
+            onModeChange(mode)
+        } label: {
+            Text(mode.title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(selected ? ObsidianTokens.primaryText : ObsidianTokens.mutedText)
+                .padding(.horizontal, 8)
+                .frame(maxHeight: .infinity)
+                .background(selected ? ObsidianTokens.surfaceContainer : Color.clear)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(selected ? ObsidianTokens.hairline : Color.clear, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .modifier(ObsidianHoverFill())
+    }
+
+    @ViewBuilder
+    private var promptBlock: some View {
         switch model.mode {
-        case .note: return "Return saves · Esc closes"
-        case .task: return "Return saves · Esc closes"
-        case .link: return "Return saves link · Esc closes"
-        case .focus: return "Return starts focus · Esc closes"
-        case .search: return "↑↓ selects · Return opens · Esc closes"
-        case .scratch: return "Return appends scratchpad · Esc closes"
+        case .note:
+            editor(placeholder: "Capture a note", text: $model.text, field: .primary)
+        case .task:
+            editor(placeholder: "Capture a task", text: $model.text, field: .primary)
+        case .link:
+            VStack(spacing: 8) {
+                editor(placeholder: "Title", text: $model.linkTitle, field: .linkTitle)
+                editor(placeholder: "https://", text: $model.linkURL, field: .linkURL)
+                editor(placeholder: "Notes (optional)", text: $model.linkNotes, field: .linkNotes)
+            }
+        case .search:
+            editor(placeholder: "Search MalexOS", text: $model.text, field: .primary)
+        case .scratch:
+            editor(placeholder: "Scratch a thought", text: $model.text, field: .primary)
+        case .focus:
+            editor(placeholder: "Deep work", text: $model.focusSubject, field: .focusSubject)
+        }
+    }
+
+    private var focusExtras: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                ForEach(SpotlightFocusPreset.allCases) { preset in
+                    durationPill(preset)
+                }
+            }
+            if !model.focusMitChips.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(model.focusMitChips) { mit in
+                        Button {
+                            model.bindMit(mit)
+                        } label: {
+                            Text(mit.title)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
+                        .disabled(model.isSaving)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+    }
+
+    private var habitChips: some View {
+        HStack(spacing: 6) {
+            ForEach(model.uncheckedHabitChips) { habit in
+                HabitChipButton(title: habit.name, disabled: model.isSaving) {
+                    onToggleHabit(habit.id, true)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var legendBar: some View {
+        HStack(spacing: 10) {
+            Text("Tab mode")
+            Text("↑↓ select")
+            Text("↵ submit")
+            Text("Esc close")
+            Spacer()
+            if let feedback = model.feedback, !feedback.isEmpty {
+                Text(feedback)
+                    .foregroundStyle(model.feedbackIsError ? ObsidianTokens.recoveryAmber : ObsidianTokens.mutedText)
+            }
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(ObsidianTokens.mutedText)
+        .frame(height: 28)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(ObsidianTokens.hairlineSubtle)
+                .frame(height: 1)
         }
     }
 
@@ -351,70 +345,58 @@ struct SpotlightHUDView: View {
         if model.isSearching && model.searchResults.isEmpty {
             Text("Searching…")
                 .font(.system(size: 12))
-                .foregroundStyle(muted)
+                .foregroundStyle(ObsidianTokens.mutedText)
         } else if model.searchResults.isEmpty, !model.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             Text("No matches")
                 .font(.system(size: 12))
-                .foregroundStyle(muted)
+                .foregroundStyle(ObsidianTokens.mutedText)
         } else {
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(Array(model.searchResults.enumerated()), id: \.element.id) { index, result in
+                ForEach(Array(model.searchResults.prefix(6).enumerated()), id: \.element.id) { index, result in
                     Button {
                         onOpenSearchResult(result)
                     } label: {
-                        HStack(alignment: .top, spacing: 8) {
+                        HStack(alignment: .center, spacing: 8) {
                             Text(result.kindBadge)
                                 .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(muted)
+                                .foregroundStyle(ObsidianTokens.mutedText)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 3)
                                 .overlay(
-                                    Capsule().stroke(hairline, lineWidth: 1)
+                                    Capsule().stroke(ObsidianTokens.hairlineSubtle, lineWidth: 1)
                                 )
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(result.title)
                                     .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(onSurface)
+                                    .foregroundStyle(ObsidianTokens.primaryText)
                                     .lineLimit(1)
                                 if let subtitle = result.subtitle, !subtitle.isEmpty {
                                     Text(subtitle)
                                         .font(.system(size: 11))
-                                        .foregroundStyle(muted)
+                                        .foregroundStyle(ObsidianTokens.mutedText)
                                         .lineLimit(1)
                                 }
                             }
                             Spacer(minLength: 0)
+                            if index == model.selectedSearchIndex {
+                                ObsidianKeycap("↵ Open")
+                            }
                         }
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                        .background(index == model.selectedSearchIndex ? card : Color.clear)
+                        .frame(height: 44)
+                        .background(index == model.selectedSearchIndex ? ObsidianTokens.surfaceContainer : Color.clear)
                         .overlay(
                             RoundedRectangle(cornerRadius: 8)
-                                .stroke(index == model.selectedSearchIndex ? outline : Color.clear, lineWidth: 1)
+                                .stroke(
+                                    index == model.selectedSearchIndex ? ObsidianTokens.hairline : Color.clear,
+                                    lineWidth: 1
+                                )
                         )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ObsidianRowButtonStyle())
                 }
             }
         }
-    }
-
-    private func modePill(_ mode: SpotlightHUDMode) -> some View {
-        let selected = model.mode == mode
-        return Button {
-            onModeChange(mode)
-        } label: {
-            Text(mode.title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(selected ? onSurface : muted)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .background(selected ? card : Color.clear)
-                .overlay(
-                    Capsule().stroke(selected ? outline : hairline, lineWidth: 1)
-                )
-        }
-        .buttonStyle(.plain)
     }
 
     private func durationPill(_ preset: SpotlightFocusPreset) -> some View {
@@ -424,34 +406,43 @@ struct SpotlightHUDView: View {
         } label: {
             Text(preset.title)
                 .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundStyle(selected ? onSurface : muted)
+                .foregroundStyle(selected ? ObsidianTokens.primaryText : ObsidianTokens.mutedText)
                 .monospacedDigit()
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(selected ? card : Color.clear)
-                .overlay(
-                    Capsule().stroke(selected ? outline : hairline, lineWidth: 1)
-                )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ObsidianPillButtonStyle())
         .disabled(model.isSaving)
     }
 
     private func editor(placeholder: String, text: Binding<String>, field: Field) -> some View {
         TextField(placeholder, text: text)
             .textFieldStyle(.plain)
-            .font(.system(size: 14))
-            .foregroundStyle(onSurface)
+            .font(.system(size: 16))
+            .foregroundStyle(ObsidianTokens.primaryText)
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(card)
+            .frame(minHeight: 44)
+            .background(ObsidianTokens.surfaceLow)
             .overlay(
                 RoundedRectangle(cornerRadius: 8)
-                    .stroke(hairline, lineWidth: 1)
+                    .stroke(ObsidianTokens.hairlineSubtle, lineWidth: 1)
             )
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .focused($focusedField, equals: field)
             .onSubmit(onSubmit)
             .disabled(model.isSaving)
+    }
+}
+
+private struct HabitChipButton: View {
+    let title: String
+    var disabled: Bool
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .lineLimit(1)
+        }
+        .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
+        .disabled(disabled)
     }
 }

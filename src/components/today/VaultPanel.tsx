@@ -2,14 +2,19 @@
 
 import { useMemo, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react';
 import { useOS } from '@/components/OSProvider';
+import {
+  CARD_CLASS,
+  FOCUS_CLASS,
+  HEADLINE_MD_CLASS,
+  INSET_CLASS,
+  INPUT_CLASS,
+  PRIMARY_PILL_CLASS,
+  QUIET_PILL_CLASS,
+  SEGMENTED_WRAP_CLASS,
+} from '@/components/ui/tokens';
 import { formatDateShort } from '@/lib/format';
 import type { Goal, VaultItem, VaultKind, VaultStatus } from '@/types/os';
 
-const FOCUS_CLASS =
-  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-surface';
-const INPUT_CLASS = `min-h-11 w-full min-w-0 rounded-lg border border-outline-subtle bg-surface-container-lowest/80 px-3.5 py-2 font-body text-[16px] text-on-surface placeholder:text-on-surface-muted/70 transition-colors duration-100 focus:border-outline sm:text-[14px] ${FOCUS_CLASS}`;
-const PRIMARY_PILL_CLASS = `inline-flex min-h-11 shrink-0 items-center justify-center rounded-full bg-primary px-4 text-[14px] font-medium text-on-primary transition-opacity duration-100 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_CLASS}`;
-const QUIET_PILL_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full px-2.5 font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface disabled:opacity-50 ${FOCUS_CLASS}`;
 const CHIP_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full border px-3.5 font-body text-[13px] transition-colors duration-100 ${FOCUS_CLASS}`;
 
 const STATUS_FILTERS: ReadonlyArray<{ value: VaultStatus; label: string }> = [
@@ -36,12 +41,6 @@ const KIND_LABEL: Record<VaultKind, string> = {
 };
 
 const KIND_VALUES: VaultKind[] = ['article', 'video', 'book', 'tool', 'reference'];
-
-function chipTone(selected: boolean): string {
-  return selected
-    ? 'border-outline bg-surface-container-high text-on-surface'
-    : 'border-outline-subtle bg-surface-container-low text-on-surface-variant hover:border-outline hover:text-on-surface';
-}
 
 function isHttpUrl(value: string | null | undefined): value is string {
   return Boolean(value && (value.startsWith('http://') || value.startsWith('https://')));
@@ -336,10 +335,10 @@ export function VaultPanel() {
   }
 
   return (
-    <section className="rounded-2xl border border-outline-subtle bg-surface/85 p-5 sm:p-6">
+    <section className={CARD_CLASS}>
       <div className="flex flex-wrap items-baseline justify-between gap-3">
         <div className="flex items-baseline gap-2">
-          <h2 className="font-headline text-[20px] leading-6 text-on-surface">Vault</h2>
+          <h2 className={HEADLINE_MD_CLASS}>Vault</h2>
           <span className="font-mono text-[12px] tabular-nums text-on-surface-muted">
             {counts.queued + counts.active} open
           </span>
@@ -347,13 +346,17 @@ export function VaultPanel() {
         <p className="font-body text-[13px] text-on-surface-muted">Reading & links</p>
       </div>
 
-      <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Vault status">
+      <div className={`${SEGMENTED_WRAP_CLASS} mt-4 max-w-full flex-wrap`} role="group" aria-label="Vault status">
         {STATUS_FILTERS.map((item) => (
           <button
             key={item.value}
             type="button"
             aria-pressed={statusFilter === item.value}
-            className={`${CHIP_CLASS} ${chipTone(statusFilter === item.value)}`}
+            className={`inline-flex min-h-11 items-center justify-center rounded-full px-3.5 font-body text-[13px] transition-colors duration-100 ${FOCUS_CLASS} ${
+              statusFilter === item.value
+                ? 'bg-surface-container-high text-on-surface'
+                : 'text-on-surface-muted hover:text-on-surface'
+            }`}
             onClick={() => setStatusOverride(item.value)}
           >
             {item.label}
@@ -370,7 +373,11 @@ export function VaultPanel() {
             key={item.value}
             type="button"
             aria-pressed={kindFilter === item.value}
-            className={`${CHIP_CLASS} ${chipTone(kindFilter === item.value)}`}
+            className={`${CHIP_CLASS} ${
+              kindFilter === item.value
+                ? 'border-outline bg-surface-container-high text-on-surface'
+                : 'border-outline-subtle bg-surface text-on-surface-muted hover:border-outline hover:text-on-surface'
+            }`}
             onClick={() => setKindFilter(item.value)}
           >
             {item.label}
@@ -378,7 +385,7 @@ export function VaultPanel() {
         ))}
       </div>
 
-      <form className="mt-4 flex flex-col gap-2" onSubmit={(event) => void handleCreate(event)}>
+      <form className={`mt-4 flex flex-col gap-2 ${INSET_CLASS} p-3`} onSubmit={(event) => void handleCreate(event)}>
         <p className="font-body text-[13px] font-medium text-on-surface">+ Add to vault</p>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <input
@@ -467,7 +474,7 @@ export function VaultPanel() {
             return (
               <li
                 key={item.id}
-                className="rounded-xl border border-outline-subtle bg-surface-container-low px-3 py-2"
+                className="rounded-xl border border-outline-subtle bg-surface-container-low px-3 py-2 hover:border-outline"
               >
                 <div className="flex flex-wrap items-start gap-2">
                   <div className="min-w-0 flex-1">
@@ -484,7 +491,7 @@ export function VaultPanel() {
                     ) : (
                       <button
                         type="button"
-                        className={`block max-w-full truncate text-left font-body text-[15px] text-on-surface ${FOCUS_CLASS}`}
+                        className={`inline-flex min-h-11 max-w-full items-center text-left font-body text-[15px] text-on-surface text-pretty ${FOCUS_CLASS}`}
                         onClick={() => {
                           setEditingId(item.id);
                           setEditTitle(item.title);
@@ -493,7 +500,7 @@ export function VaultPanel() {
                         {item.title}
                       </button>
                     )}
-                    <div className="mt-1 flex flex-wrap items-center gap-2">
+                    <p className="mt-1 flex flex-wrap items-center gap-2">
                       {host && item.url ? (
                         <a
                           href={item.url}
@@ -521,7 +528,7 @@ export function VaultPanel() {
                       <span className="rounded-full border border-outline-subtle px-2 py-0.5 font-body text-[11px] text-on-surface-muted">
                         {KIND_LABEL[itemKind]}
                       </span>
-                    </div>
+                    </p>
                     {item.status === 'done' && item.takeaway ? (
                       <p className="mt-1 font-body text-[13px] text-on-surface-variant">
                         {item.takeaway}
@@ -656,7 +663,7 @@ export function VaultPanel() {
                 ) : null}
 
                 {takeawayId === item.id && item.status !== 'done' ? (
-                  <div className="mt-2 flex flex-col gap-2 rounded-lg border border-outline-subtle bg-surface px-2.5 py-2">
+                  <div className={`mt-2 flex flex-col gap-2 ${INSET_CLASS} px-2.5 py-2`}>
                     <label
                       htmlFor={`vault-takeaway-${item.id}`}
                       className="font-body text-[12px] text-on-surface-muted"
