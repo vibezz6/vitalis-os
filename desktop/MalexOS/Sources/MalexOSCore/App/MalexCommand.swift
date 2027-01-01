@@ -12,6 +12,9 @@ public enum MalexCommand: Sendable {
     // Focus / Lock-In
     case toggleFocus
     case startFocusPreset(subject: String, mode: String, plannedMin: Int?)
+    case startLockInPreset(LockInPreset)
+    case trimLockInIdle
+    case keepLockInIdle
     case pauseResumeFocus
     case stopFocus(rating: Int?)
     case extendFocus(minutes: Int)

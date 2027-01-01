@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useId, useMemo, useState, type KeyboardEvent, type ReactNode, type SubmitEvent } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { ArrowRight, RefreshCw } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { HologramMount } from '@/components/HologramMount';
 import { MacDayGlanceCard } from '@/components/MacDayGlanceCard';
@@ -1091,14 +1091,25 @@ function EveningShutdownStrip({ data }: { data: OSPayload }) {
 
 function HomeDashboard({ data, insights }: { data: OSPayload; insights: PersonalInsights | null }) {
   const manifesto = data.profile.manifesto.trim();
+  const recoveryScore = toNumber(data.currentVitals.primary?.recovery_score);
+  const recoveryLabel = recoveryScore != null ? getRecoveryStatusLabel(recoveryScore) : 'Baseline';
 
   return (
     <>
-      {manifesto ? (
-        <p title={manifesto} className="mb-2 truncate pt-1 font-body text-[13px] text-on-surface-muted">
-          {manifesto}
-        </p>
-      ) : null}
+      {/* Concept 2 Quiet Cockpit Header */}
+      <header className="mb-4 flex flex-wrap items-baseline justify-between gap-2 border-b border-outline-subtle pb-3">
+        <div className="flex flex-wrap items-baseline gap-2.5">
+          <h1 className="font-headline text-[24px] leading-[30px] text-on-surface sm:text-[26px]">
+            {formatDateLong(data.todayDate)}
+          </h1>
+          <span className="font-mono text-[12px] text-on-surface-muted">· {recoveryLabel}</span>
+        </div>
+        {manifesto ? (
+          <p title={manifesto} className="max-w-md truncate font-body text-[13px] text-on-surface-muted">
+            {manifesto}
+          </p>
+        ) : null}
+      </header>
 
       <div className={GRID_CLASS}>
         <section aria-label="Physiological essentials" className="flex min-w-0 flex-col gap-4 lg:col-span-4">
@@ -1110,7 +1121,7 @@ function HomeDashboard({ data, insights }: { data: OSPayload; insights: Personal
 
         <div className="hidden justify-center lg:col-span-4 lg:flex">
           <HologramMount
-            recoveryScore={toNumber(data.currentVitals.primary?.recovery_score)}
+            recoveryScore={recoveryScore}
             whoopConnected={data.whoop.connected}
           />
         </div>
@@ -1118,8 +1129,26 @@ function HomeDashboard({ data, insights }: { data: OSPayload; insights: Personal
         <section aria-label="Daily inputs" className="flex min-w-0 flex-col gap-4 lg:col-span-4">
           <WaterBottleCard variant="card" />
           <TodayGlanceCard />
-          <MacDayGlanceCard data={data} />
+
+          {/* Flagship Concept 2 Start Lock-In CTA */}
+          <Link
+            href="/today"
+            className={`group flex min-h-14 items-center justify-between gap-3 rounded-2xl bg-primary px-5 py-3.5 text-on-primary transition-[opacity,transform] duration-100 hover:opacity-92 active:scale-[0.99] ${FOCUS_CLASS}`}
+          >
+            <div className="flex flex-col text-left">
+              <span className="font-body text-[15px] font-semibold leading-5">Start Lock-In</span>
+              <span className="font-mono text-[11px] leading-4 opacity-75">
+                Malex Math · Human-Verified · ⌘L
+              </span>
+            </div>
+            <ArrowRight
+              className="h-4 w-4 shrink-0 transition-transform duration-100 group-hover:translate-x-0.5"
+              aria-hidden="true"
+            />
+          </Link>
+
           <QuickJournalCard data={data} />
+          <MacDayGlanceCard data={data} />
         </section>
       </div>
 
@@ -1140,8 +1169,7 @@ export default function HomePage() {
 
   return (
     <AppShell>
-      <h1 className="sr-only">Home</h1>
-      {loading && !data ? (
+            {loading && !data ? (
         <HomeSkeleton />
       ) : data ? (
         <>

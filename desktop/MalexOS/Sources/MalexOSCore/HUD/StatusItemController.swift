@@ -39,6 +39,10 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
     private let onDeleteSnap: (String) -> Void
     private let onOpenSnapsFolder: () -> Void
     private let onLoadSnapThumbnail: (String) -> NSImage?
+    private let onStartLockInPreset: (LockInPreset) -> Void
+    private let onEnterSleepMode: () -> Void
+    private let onTrimIdleAndResume: () -> Void
+    private let onKeepIdleAndResume: () -> Void
     private let recentSnapsProvider: @Sendable () -> [SnapIndexEntry]
     private let snapTodayCountProvider: @Sendable () -> Int
     private let externalPIDProvider: () -> pid_t?
@@ -102,7 +106,11 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         onLoadSnapThumbnail: @escaping (String) -> NSImage? = { _ in nil },
         recentSnapsProvider: @escaping @Sendable () -> [SnapIndexEntry] = { [] },
         snapTodayCountProvider: @escaping @Sendable () -> Int = { 0 },
-        externalPIDProvider: @escaping () -> pid_t? = { nil }
+        externalPIDProvider: @escaping () -> pid_t? = { nil },
+        onStartLockInPreset: @escaping (LockInPreset) -> Void = { _ in },
+        onEnterSleepMode: @escaping () -> Void = {},
+        onTrimIdleAndResume: @escaping () -> Void = {},
+        onKeepIdleAndResume: @escaping () -> Void = {}
     ) {
         self.onHydrateBottle = onHydrateBottle
         self.onToggleFocus = onToggleFocus
@@ -142,6 +150,10 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         self.recentSnapsProvider = recentSnapsProvider
         self.snapTodayCountProvider = snapTodayCountProvider
         self.externalPIDProvider = externalPIDProvider
+        self.onStartLockInPreset = onStartLockInPreset
+        self.onEnterSleepMode = onEnterSleepMode
+        self.onTrimIdleAndResume = onTrimIdleAndResume
+        self.onKeepIdleAndResume = onKeepIdleAndResume
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.popover = NSPopover()
         self.model = MenuBarPopoverModel()
@@ -226,7 +238,11 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
             onLoadSnapThumbnail: onLoadSnapThumbnail,
             recentSnapsProvider: recentSnapsProvider,
             snapTodayCountProvider: snapTodayCountProvider,
-            externalPIDProvider: externalPIDProvider
+            externalPIDProvider: externalPIDProvider,
+            onStartLockInPreset: { preset in onCommand(.startLockInPreset(preset)) },
+            onEnterSleepMode: { onCommand(.enterSleepMode) },
+            onTrimIdleAndResume: { onCommand(.trimLockInIdle) },
+            onKeepIdleAndResume: { onCommand(.keepLockInIdle) }
         )
     }
 
@@ -486,7 +502,11 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
             onRevealSnap: { [weak self] id in self?.handleRevealSnap(id) },
             onDeleteSnap: { [weak self] id in self?.handleDeleteSnap(id) },
             onOpenSnapsFolder: { [weak self] in self?.handleOpenSnapsFolder() },
-            onLoadSnapThumbnail: onLoadSnapThumbnail
+            onLoadSnapThumbnail: onLoadSnapThumbnail,
+            onStartLockInPreset: { [weak self] preset in self?.handleStartLockInPreset(preset) },
+            onEnterSleepMode: { [weak self] in self?.handleEnterSleepMode() },
+            onTrimIdleAndResume: { [weak self] in self?.handleTrimIdleAndResume() },
+            onKeepIdleAndResume: { [weak self] in self?.handleKeepIdleAndResume() }
         )
         let hosting = NSHostingController(rootView: view)
         hosting.view.wantsLayer = true
@@ -560,6 +580,9 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         menu.addItem(menuItem("+1 Bottle (⌘⇧B)", action: #selector(menuHydrateBottle)))
         menu.addItem(menuItem("+½ Bottle", action: #selector(menuHydrateHalf)))
         menu.addItem(menuItem(Self.focusMenuTitle(for: currentStatus?.focus.active), action: #selector(menuFocusAction)))
+        menu.addItem(menuItem("Lock-In: Malex Math", action: #selector(menuLockInMalexMath)))
+        menu.addItem(menuItem("Lock-In: GED Prep", action: #selector(menuLockInGedPrep)))
+        menu.addItem(menuItem("Enter Sleep Mode", action: #selector(menuEnterSleepMode)))
         menu.addItem(menuItem("Sync WHOOP", action: #selector(menuSyncWhoop)))
         menu.addItem(.separator())
         menu.addItem(menuItem("Open Snaps Folder", action: #selector(menuOpenSnapsFolder)))
@@ -876,6 +899,46 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         case .pause, .resume:
             handlePauseResumeFocus()
         }
+    }
+
+    public func applyLockInIdlePrompt(awaySeconds: Int?) {
+        model.lockInIdleAwaySeconds = awaySeconds
+    }
+
+    private func handleStartLockInPreset(_ preset: LockInPreset) {
+        showFeedback("Locking in · \(preset.label)…")
+        onStartLockInPreset(preset)
+    }
+
+    private func handleEnterSleepMode() {
+        popover.performClose(nil)
+        onEnterSleepMode()
+    }
+
+    private func handleTrimIdleAndResume() {
+        model.lockInIdleAwaySeconds = nil
+        onTrimIdleAndResume()
+    }
+
+    private func handleKeepIdleAndResume() {
+        model.lockInIdleAwaySeconds = nil
+        onKeepIdleAndResume()
+    }
+
+    @objc private func menuLockInMalexMath() {
+        if let preset = LockInPreset.defaults.first(where: { $0.key == "malex-math" }) {
+            handleStartLockInPreset(preset)
+        }
+    }
+
+    @objc private func menuLockInGedPrep() {
+        if let preset = LockInPreset.defaults.first(where: { $0.key == "ged-prep" }) {
+            handleStartLockInPreset(preset)
+        }
+    }
+
+    @objc private func menuEnterSleepMode() {
+        handleEnterSleepMode()
     }
 
     @objc private func menuSyncWhoop() {

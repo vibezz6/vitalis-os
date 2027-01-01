@@ -77,6 +77,7 @@ final class MenuBarPopoverModel: ObservableObject {
     @Published var inlineCaptureClearNonce: Int = 0
     @Published var mitAddClearNonce: Int = 0
     @Published var scratchpadClearNonce: Int = 0
+    @Published var lockInIdleAwaySeconds: Int? = nil
 }
 
 struct MenuBarPopoverView: View {
@@ -117,6 +118,10 @@ struct MenuBarPopoverView: View {
     var onDeleteSnap: (String) -> Void
     var onOpenSnapsFolder: () -> Void
     var onLoadSnapThumbnail: (String) -> NSImage?
+    var onStartLockInPreset: (LockInPreset) -> Void = { _ in }
+    var onEnterSleepMode: () -> Void = {}
+    var onTrimIdleAndResume: () -> Void = {}
+    var onKeepIdleAndResume: () -> Void = {}
 
     @State private var showAllHabits = false
     @State private var habitsExpanded = false
@@ -393,9 +398,23 @@ struct MenuBarPopoverView: View {
                     }
                     ratingRow
                 } else {
-                    TextField("Deep work", text: $focusSubject)
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                        ForEach(Array(LockInPreset.defaults.prefix(4))) { preset in
+                            Button {
+                                onStartLockInPreset(preset)
+                            } label: {
+                                Text(preset.label)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(ObsidianTokens.primaryText)
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity, minHeight: 24)
+                            }
+                            .buttonStyle(ObsidianPillButtonStyle(minHeight: 24))
+                        }
+                    }
+                    TextField("Custom subject…", text: $focusSubject)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(ObsidianTokens.primaryText)
                         .onChange(of: focusSubject) { _, newValue in
                             if newValue.count > 80 {
@@ -408,6 +427,22 @@ struct MenuBarPopoverView: View {
                         focusChip("90m") { startIdleFocus(mode: "countdown", plannedMin: 90) }
                         focusChip("Open") { startIdleFocus(mode: "stopwatch", plannedMin: nil) }
                     }
+                }
+                if let away = model.lockInIdleAwaySeconds {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(ObsidianTokens.recoveryAmber)
+                            .frame(width: 6, height: 6)
+                        Text(TopLockInBarFormatter.formatAwayBanner(awaySeconds: away))
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundStyle(ObsidianTokens.primaryText)
+                        Spacer(minLength: 0)
+                        Button("Trim", action: onTrimIdleAndResume)
+                            .buttonStyle(ObsidianPillButtonStyle(minHeight: 20))
+                        Button("Keep", action: onKeepIdleAndResume)
+                            .buttonStyle(ObsidianPillButtonStyle(minHeight: 20))
+                    }
+                    .padding(.top, 2)
                 }
             }
         }
@@ -1283,12 +1318,12 @@ struct MenuBarPopoverView: View {
 
     private var pinnedFooter: some View {
         HStack(spacing: 10) {
-            footerButton("Open MalexOS", action: onOpenMain)
-            footerButton("Preferences", action: onOpenPreferences)
-            footerButton("Pill", action: onToggleFocusPill)
-                .help(model.focusPillEnabled ? "Focus Pill on" : "Focus Pill off")
-            footerButton("Hologram", action: onToggleHologram)
-                .help(model.hologramVisible ? "Hologram on" : "Hologram off")
+            footerButton("Sleep", action: onEnterSleepMode)
+                .help("Enter Sleep Mode — Night Sanctuary")
+            footerButton("Open", action: onOpenMain)
+            footerButton("Prefs", action: onOpenPreferences)
+            footerButton("Bar", action: onToggleFocusPill)
+                .help(model.focusPillEnabled ? "Top Lock-In Bar on" : "Top Lock-In Bar off")
             Spacer(minLength: 0)
             footerButton("Quit", action: onQuit)
         }

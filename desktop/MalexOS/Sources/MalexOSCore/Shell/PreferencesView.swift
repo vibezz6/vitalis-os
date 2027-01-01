@@ -225,12 +225,18 @@ public struct PreferencesView: View {
                 }
             }
 
-            section("Obsidian Mirror") {
+            section("Obsidian 1-Way Mirror") {
                 Text(model.mirrorFolderPath)
                     .font(.system(size: 13, design: .monospaced))
                     .foregroundStyle(ObsidianTokens.mutedText)
                     .lineLimit(2)
-                Button("Choose Folder…", action: onChooseMirrorFolder)
+                Toggle("Mirror Snap Notes into Vault / MalexOS Snaps", isOn: $config.obsidianMirrorSnapsEnabled)
+                    .toggleStyle(.switch)
+                    .tint(ObsidianTokens.primaryText)
+                Text("Strictly one-way Markdown export. Security-Ops vaults are blocked automatically.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(ObsidianTokens.mutedText)
+                Button("Choose Vault Folder…", action: onChooseMirrorFolder)
                     .buttonStyle(ObsidianPillButtonStyle())
             }
 
@@ -365,14 +371,82 @@ public struct PreferencesView: View {
                 Toggle("WHOOP Circadian Guard & Nudges", isOn: $config.circadianEnabled)
                     .toggleStyle(.switch)
                     .tint(ObsidianTokens.primaryText)
-                labeled("Focus Mode Shortcut Name") {
-                    TextField("Shortcut name", text: $config.focusShortcutName)
+                labeled("Apple Focus · Lock-In Start Shortcut") {
+                    TextField("e.g. Studying On", text: $config.focusShortcutName)
                         .textFieldStyle(.plain)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
                         .background(ObsidianTokens.surfaceLow)
                         .overlay(RoundedRectangle(cornerRadius: 8).stroke(ObsidianTokens.hairlineSubtle, lineWidth: 1))
                 }
+                labeled("Apple Focus · Lock-In End Shortcut") {
+                    TextField("e.g. Studying Off", text: $config.lockInEndShortcutName)
+                        .textFieldStyle(.plain)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(ObsidianTokens.surfaceLow)
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(ObsidianTokens.hairlineSubtle, lineWidth: 1))
+                }
+            }
+
+            section("Sleep Mode · Night Sanctuary") {
+                Toggle("Wake Alarm Armed by Default", isOn: $config.sleepAlarmEnabled)
+                    .toggleStyle(.switch)
+                    .tint(ObsidianTokens.primaryText)
+                HStack {
+                    Text("Default Wake Time")
+                        .font(.system(size: 13))
+                        .foregroundStyle(ObsidianTokens.secondaryText)
+                    Spacer()
+                    Stepper(value: $config.sleepWakeHour, in: 0...23) {
+                        Text(String(format: "%02d", config.sleepWakeHour))
+                            .font(.system(size: 13, design: .monospaced))
+                    }
+                    Text(":")
+                        .font(.system(size: 13, design: .monospaced))
+                    Stepper(value: $config.sleepWakeMinute, in: 0...55, step: 5) {
+                        Text(String(format: "%02d", config.sleepWakeMinute))
+                            .font(.system(size: 13, design: .monospaced))
+                    }
+                }
+                labeled("Keep-Open Whitelist (bundle IDs, comma-separated)") {
+                    TextField(
+                        "com.spotify.client, com.apple.Music",
+                        text: Binding(
+                            get: { config.sleepKeepOpenBundleIDs.joined(separator: ", ") },
+                            set: { raw in
+                                config.sleepKeepOpenBundleIDs = raw
+                                    .split(separator: ",")
+                                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                                    .filter { !$0.isEmpty }
+                            }
+                        )
+                    )
+                    .textFieldStyle(.plain)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(ObsidianTokens.surfaceLow)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(ObsidianTokens.hairlineSubtle, lineWidth: 1))
+                }
+                labeled("Apple Focus · Sleep Start Shortcut") {
+                    TextField("e.g. Sleep On", text: $config.sleepStartShortcutName)
+                        .textFieldStyle(.plain)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(ObsidianTokens.surfaceLow)
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(ObsidianTokens.hairlineSubtle, lineWidth: 1))
+                }
+                labeled("Apple Focus · Sleep End Shortcut") {
+                    TextField("e.g. Sleep Off", text: $config.sleepEndShortcutName)
+                        .textFieldStyle(.plain)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(ObsidianTokens.surfaceLow)
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(ObsidianTokens.hairlineSubtle, lineWidth: 1))
+                }
+                Text("Finder and MalexOS are always protected. AirPods Pro 3 + Apple Focus compatible.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(ObsidianTokens.mutedText)
             }
 
             section("Focus Automation") {

@@ -17,6 +17,8 @@ const ProfilePatchSchema = z.object({
   manifesto: z.string().trim().max(280).optional(),
   travel_from: DayString.nullable().optional(),
   travel_until: DayString.nullable().optional(),
+  sleep_default_wake_hhmm: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
+  sleep_keep_open_apps: z.array(z.string().trim().min(1).max(120)).max(32).optional(),
 });
 
 export async function PATCH(request: Request) {

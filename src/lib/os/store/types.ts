@@ -82,6 +82,8 @@ export interface ProfileUpdateInput {
   max_hr?: number;
   manifesto?: string;
   travel_until?: string | null;
+  sleep_default_wake_hhmm?: string;
+  sleep_keep_open_apps?: string[];
 }
 
 export interface CreateTaskInput {

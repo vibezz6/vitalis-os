@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
+import { V2EcosystemSettingsCard } from '@/features/settings/V2EcosystemSettingsCard';
 import { useOS, type ProfileUpdateInput } from '@/components/OSProvider';
 import { DesktopCompanionCard } from '@/components/settings/DesktopCompanionCard';
 import {
@@ -66,6 +67,7 @@ import type {
 
 const SECTIONS = [
   { id: 'whoop-sync', label: 'WHOOP Sync' },
+  { id: 'v2-ecosystem', label: 'Sleep, Lock-In & Bridges' },
   { id: 'profile-goals', label: 'Hydration & Profile' },
   { id: 'life-os', label: 'Life OS' },
   { id: 'commitments', label: 'Commitments' },
@@ -332,6 +334,7 @@ function SettingsView() {
         {data ? (
           <>
             <WhoopCard data={data} whoopParam={whoopParam} />
+            <V2EcosystemSettingsCard />
             <ProfileCard data={data} />
             <LifeOSCard data={data} />
             <CommitmentsCard data={data} />

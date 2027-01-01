@@ -22,6 +22,7 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
     public var onPairingStateChanged: (() -> Void)?
     public var onVisibilityChanged: ((Bool) -> Void)?
     public var onWebDataChanged: ((String) -> Void)?
+    public var onWebCommand: ((String, [String: Any]) -> Void)?
     public var onWindowBecameActive: (() -> Void)?
 
     public private(set) var lifecycleState: WebShellLifecycleState = .liveVisible
@@ -457,6 +458,8 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
             finishPairAttempt(outcome: outcomeForPairFailure(status: lastPairFailureStatus))
         case "dataChanged", "whoopSynced", "focusChanged":
             onWebDataChanged?(parsed.type)
+        case "sleepModeStart", "sleepModeUpdateAlarm", "sleepModeWhoopEarly", "sleepModeDismiss", "lockInStart", "lockInStop", "openSnap":
+            onWebCommand?(parsed.type, parsed.payload)
         default:
             break
         }

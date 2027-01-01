@@ -437,6 +437,11 @@ public enum SleepSanctuaryPhase: Equatable, Sendable {
     case sleeping(SleepSanctuaryLiveState)
     case ringing(SleepSanctuaryLiveState)
 
+    public var isRinging: Bool {
+        if case .ringing = self { return true }
+        return false
+    }
+
     public var isActive: Bool {
         switch self {
         case .inactive: return false

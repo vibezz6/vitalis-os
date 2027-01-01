@@ -327,5 +327,36 @@ enum V2EnginesTests {
                 try t.expect(content.contains("Key Chain Rule identity"))
             }
         }
+
+        t.test("TopLockInBarFormatter formats elapsed clock, away banner, and top-center frame") {
+            try t.expectEqual(TopLockInBarFormatter.formatElapsed(ms: 2_538_000), "42:18")
+            try t.expectEqual(TopLockInBarFormatter.formatElapsed(ms: 3_725_000), "1:02:05")
+            try t.expectEqual(TopLockInBarFormatter.formatAwayBanner(awaySeconds: 420), "Away 7m · Clock frozen")
+            try t.expectEqual(TopLockInBarFormatter.formatTrimButton(awaySeconds: 420), "Trim 7m & Resume")
+
+            let frame = TopLockInBarFormatter.centeredTopFrame(
+                panelSize: CGSize(width: 400, height: 32),
+                visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 875),
+                topInset: 6
+            )
+            try t.expectEqual(frame.origin.x, 520)
+            try t.expectEqual(frame.origin.y, 837)
+        }
+
+        t.test("NightSanctuaryCopy formats alarm clock, shift wrap-around, and hardware rest summary") {
+            let alarm = SleepAlarmSpec(hour: 7, minute: 0, enabled: true)
+            try t.expectEqual(NightSanctuaryCopy.formatAlarm12h(alarm), "07:00 AM")
+            let earlier = NightSanctuaryCopy.shiftAlarm(alarm, deltaMinutes: -15)
+            try t.expectEqual(NightSanctuaryCopy.formatAlarm12h(earlier), "06:45 AM")
+            let wrapped = NightSanctuaryCopy.shiftAlarm(SleepAlarmSpec(hour: 0, minute: 5, enabled: true), deltaMinutes: -15)
+            try t.expectEqual(wrapped.hhmmString, "23:50")
+
+            let line = NightSanctuaryCopy.hardwareStatusLine(
+                report: AppCloseReport(closedCount: 3, keptOpenNames: ["Finder", "Spotify"], refusedToQuitNames: [])
+            )
+            try t.expect(line.contains("3 apps closed"))
+            try t.expect(line.contains("Finder, Spotify"))
+            try t.expect(line.contains("Apple Focus: Sleep"))
+        }
     }
 }

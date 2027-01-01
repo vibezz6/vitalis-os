@@ -15,6 +15,7 @@ import { AppShell } from '@/components/AppShell';
 import { useOS } from '@/components/OSProvider';
 import { DailyProtocolPanel } from '@/components/today/DailyProtocolPanel';
 import { FocusBar } from '@/components/today/FocusBar';
+import { LockInStudioHeader } from '@/features/lockin/LockInStudioHeader';
 import { HorizonsPanel } from '@/components/today/HorizonsPanel';
 import { ScratchpadPanel } from '@/components/today/ScratchpadPanel';
 import { TodayTasksPanel } from '@/components/today/TodayTasksPanel';
@@ -1000,7 +1001,7 @@ function TodayWorkbench({
     <>
       <header className="flex flex-wrap items-end justify-between gap-3 border-b border-outline-subtle pb-4">
         <div>
-          <h1 className="font-headline text-[28px] leading-[34px] text-balance">Today</h1>
+          <h1 className="font-headline text-[28px] leading-[34px] text-balance">Lock-In Studio</h1>
           <p className="mt-1 font-body text-[14px] text-on-surface-variant">{formatDateLong(todayDate)}</p>
           <p className="font-body text-[13px] text-on-surface-muted">{timeOfDay}</p>
         </div>
@@ -1048,11 +1049,17 @@ function TodayWorkbench({
       <IllnessSignalStrip insights={insights} />
       <TravelModeStrip data={data} />
       <ActiveExperimentStrip data={data} />
-      <div
-        id="today-focus-bar"
-        className={`mt-4 ${focusRunning ? 'lg:sticky lg:top-[calc(var(--app-header-h,87px)+0.5rem)] z-20' : ''}`}
-      >
-        <FocusBar />
+      <div id="today-focus-bar" className="mt-5 flex flex-col gap-4">
+        <LockInStudioHeader />
+        <details className="obsidian-disclosure rounded-2xl border border-outline-subtle bg-surface px-4 py-3">
+          <summary className="flex cursor-pointer items-center justify-between font-mono text-[12px] text-on-surface-muted hover:text-on-surface">
+            <span>Advanced Timer, Task Binding & Picture-in-Picture</span>
+            <span>{focusRunning ? 'Active' : 'Expand'}</span>
+          </summary>
+          <div className="mt-3">
+            <FocusBar />
+          </div>
+        </details>
       </div>
       {view === 'day' ? <MorningCheckInStrip data={data} /> : null}
       {view === 'vault' ? (

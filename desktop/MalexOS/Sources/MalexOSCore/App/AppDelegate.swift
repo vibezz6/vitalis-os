@@ -33,7 +33,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
     private var focusLock: FocusLockController?
     private var focusIdle: FocusIdleController?
     private var sleepSanctuary: SleepSanctuaryEngine?
+    private var nightSanctuaryWindow: NightSanctuaryWindowController?
     private var lockInEngine: LockInSessionEngine?
+    private var topLockInBar: TopLockInBarController?
     private var lastPolledAt: Date?
     private var lastStatusFingerprint: StatusSyncFingerprint?
     private var lastResumedEventAt: Date?
@@ -193,6 +195,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         )
         self.focusIdle = focusIdle
 
+        let nightSanctuaryWindow = NightSanctuaryWindowController(
+            onAlarmUpdated: { [weak self] alarm in
+                guard let config = self?.config else { return }
+                config.sleepWakeHour = alarm.hour
+                config.sleepWakeMinute = alarm.minute
+                config.sleepAlarmEnabled = alarm.enabled
+            }
+        )
+        self.nightSanctuaryWindow = nightSanctuaryWindow
+
         let sleepSanctuary = SleepSanctuaryEngine()
         sleepSanctuary.onEnteredSleep = { [weak self] live in
             guard let self else { return }
@@ -200,7 +212,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             self.circadian?.setSleepModeSuppressed(true)
             self.poller?.setSleepModeActive(true)
             self.hologram?.setVisible(false)
+            self.topLockInBar?.hide()
             self.hibernateHiddenWindow()
+            if let engine = self.sleepSanctuary {
+                self.nightSanctuaryWindow?.present(engine: engine, live: live)
+            }
             if let config = self.config {
                 FocusModeHook.runSleepStart(config: config)
             }
@@ -217,7 +233,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
                 _ = try? await api.startSleepSanctuary(req)
             }
         }
+        sleepSanctuary.onAlarmRang = { [weak self] live in
+            self?.nightSanctuaryWindow?.update(live: live, isRinging: true)
+        }
         sleepSanctuary.onExitedSleep = { [weak self] completion in
+            self?.nightSanctuaryWindow?.dismiss()
+            self?.webController?.evaluateDesktopEvent("closeSleepSanctuary", payloadJSON: "{}")
             guard let self else { return }
             self.activityMonitor?.setSleepModeSuspended(false)
             self.circadian?.setSleepModeSuppressed(false)
@@ -247,7 +268,66 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         let lockInEngine = LockInSessionEngine(
             idleThresholdProvider: { AppConfig.shared.idleThresholdSec }
         )
+        lockInEngine.onSessionStarted = { [weak self] _ in
+            self?.activityMonitor?.setLockInActive(true)
+            self?.topLockInBar?.refresh()
+            self?.statusItem?.applyLockInIdlePrompt(awaySeconds: nil)
+        }
+        lockInEngine.onIdlePausePrompt = { [weak self] prompt in
+            self?.topLockInBar?.refresh()
+            self?.statusItem?.applyLockInIdlePrompt(awaySeconds: prompt.awaySeconds)
+        }
+        lockInEngine.onSessionFinished = { [weak self] _ in
+            self?.activityMonitor?.setLockInActive(false)
+            self?.topLockInBar?.refresh()
+            self?.statusItem?.applyLockInIdlePrompt(awaySeconds: nil)
+            if let config = self?.config {
+                FocusModeHook.runLockInEnd(config: config)
+            }
+        }
         self.lockInEngine = lockInEngine
+
+        let topLockInBar = TopLockInBarController(
+            onPauseResume: { [weak self] in
+                guard let self else { return }
+                if let engine = self.lockInEngine, engine.phase.isActive {
+                    if engine.phase == .running {
+                        engine.pause()
+                    } else if engine.phase == .paused {
+                        engine.resume()
+                    }
+                    self.topLockInBar?.refresh()
+                }
+                Task { @MainActor in
+                    _ = await self.dispatcher?.pauseOrResumeFocus(currentStatus: self.poller?.latestStatus)
+                }
+            },
+            onSnap: { [weak self] in
+                self?.captureSnap(
+                    mode: .region,
+                    targetAppPID: self?.frontmostTracker?.resolvedCapturePID(explicit: nil)
+                )
+            },
+            onEnd: { [weak self] in
+                guard let self else { return }
+                _ = self.lockInEngine?.finish(focusRating: nil, notes: nil)
+                Task { @MainActor in
+                    _ = await self.dispatcher?.stopFocus(rating: nil)
+                }
+            },
+            onTrimIdleAndResume: { [weak self] in
+                self?.dispatchCommand(.trimLockInIdle)
+            },
+            onKeepIdleAndResume: { [weak self] in
+                self?.dispatchCommand(.keepLockInIdle)
+            },
+            onOpenMain: { [weak self] in
+                self?.mainWindow?.load(path: "/today")
+            }
+        )
+        topLockInBar.isEnabled = config.focusPillEnabled
+        topLockInBar.attach(engine: lockInEngine)
+        self.topLockInBar = topLockInBar
 
         let activityMonitor = ActivityMonitorService(
             api: api,
@@ -262,7 +342,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
                 ) ?? .clear
                 self.circadian?.handlePresentation(pres)
                 self.circadian?.handleSample(sample, status: self.poller?.latestStatus)
-                self.focusIdle?.handleSample(sample, status: self.poller?.latestStatus)
+                if let engine = self.lockInEngine, engine.phase.isActive {
+                    engine.recordVerificationSample(
+                        idleSeconds: IdleMonitor.secondsSinceLastInput(),
+                        appName: sample.appName,
+                        domain: sample.domain,
+                        isPrivate: sample.category == .private,
+                        sampleIntervalSec: 5
+                    )
+                    self.topLockInBar?.refresh()
+                } else {
+                    self.focusIdle?.handleSample(sample, status: self.poller?.latestStatus)
+                }
             },
             onMorningWake: { [weak self] in
                 self?.handleMorningWake()
@@ -305,7 +396,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
                 self?.mainWindow?.showMainWindow()
             }
         )
-        focusPill.setEnabled(config.focusPillEnabled)
+        focusPill.setEnabled(false)
         self.focusPill = focusPill
 
         let frontmostTracker = FrontmostAppTracker()
@@ -331,7 +422,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             archiveStore: archiveStore
         )
         ocr.onSnapArchiveChanged = { [weak self] in
-            self?.statusItem?.refreshRecentSnaps()
+            guard let self else { return }
+            self.statusItem?.refreshRecentSnaps()
+            if self.config?.obsidianMirrorSnapsEnabled == true,
+               let latest = self.archiveStore?.recentSnaps(limit: 1).first {
+                let imageURL = latest.filePath.isEmpty ? nil : URL(fileURLWithPath: latest.filePath)
+                _ = self.mirror?.mirrorSnap(latest, destinationLabel: latest.destination, imageURL: imageURL)
+            }
         }
         self.ocr = ocr
 
@@ -407,6 +504,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         webController.onWebDataChanged = { [weak self] _ in
             self?.scheduleDebouncedWebDataPoll()
         }
+        webController.onWebCommand = { [weak self] type, payload in
+            self?.handleWebCommand(type: type, payload: payload)
+        }
         webController.onWindowBecameActive = { [weak self] in
             self?.handleWindowBecameActive()
         }
@@ -443,7 +543,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
                 self?.statusItem?.clearStatusAndApplyOffline(lastError: DesktopAPIError.notAuthenticated.errorDescription)
             },
             onFocusPillChanged: { [weak self] enabled in
-                self?.focusPill?.setEnabled(enabled)
+                self?.topLockInBar?.isEnabled = enabled
                 self?.statusItem?.applyFocusPillEnabled(enabled)
             },
             diagnosticsProvider: { [weak self] in
@@ -535,6 +635,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
     public func applicationWillTerminate(_ notification: Notification) {
         // Duplicate launch never acquired the lock and never started services.
         guard singleInstanceLock != nil else { return }
+        nightSanctuaryWindow?.dismiss()
+        topLockInBar?.hide()
         sleepSanctuary?.cleanupOnTerminate()
         activityMonitor?.flushNow()
         hotKeyCenter?.unregisterAll()
@@ -632,7 +734,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         mirror?.syncToday(dayDate: status.todayDate, force: false)
         spotlight?.updateHabits(status.habits.items)
         spotlight?.updateOpenMits(status.tasks.resolvedOpenMits, localHour: status.circadian.localHour)
-        focusPill?.update(status: status)
+        topLockInBar?.updateFromServerStatus(status)
         let paused = status.desktop.trackingPaused || !(config?.trackingEnabled ?? true)
         activityMonitor?.setPaused(paused)
         statusItem?.applyTrackingPaused(paused)
@@ -967,6 +1069,62 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         }
     }
 
+    private func handleWebCommand(type: String, payload: [String: Any]) {
+        switch type {
+        case "sleepModeStart":
+            guard let config else { return }
+            var alarm = config.sleepAlarmSpec
+            if let hhmm = payload["alarmTime"] as? String, let parsed = SleepAlarmSpec.parseHHMM(hhmm) {
+                alarm.hour = parsed.hour
+                alarm.minute = parsed.minute
+            }
+            if let enabled = payload["alarmEnabled"] as? Bool {
+                alarm.enabled = enabled
+            }
+            Task { @MainActor in
+                _ = await self.sleepSanctuary?.enterSleepMode(
+                    alarm: alarm,
+                    whitelistBundleIDs: Set(config.sleepKeepOpenBundleIDs)
+                )
+            }
+        case "sleepModeUpdateAlarm":
+            guard let config else { return }
+            var alarm = config.sleepAlarmSpec
+            if let hhmm = payload["alarmTime"] as? String, let parsed = SleepAlarmSpec.parseHHMM(hhmm) {
+                alarm.hour = parsed.hour
+                alarm.minute = parsed.minute
+                config.sleepWakeHour = parsed.hour
+                config.sleepWakeMinute = parsed.minute
+            }
+            if let enabled = payload["alarmEnabled"] as? Bool {
+                alarm.enabled = enabled
+                config.sleepAlarmEnabled = enabled
+            }
+            sleepSanctuary?.updateAlarm(alarm)
+        case "sleepModeWhoopEarly":
+            _ = sleepSanctuary?.dismissForWhoopEarlyWake()
+        case "sleepModeDismiss":
+            _ = sleepSanctuary?.dismiss(wakeSource: .manual)
+        case "lockInStart":
+            let subject = (payload["subject"] as? String) ?? "Lock-In"
+            let kind = (payload["kind"] as? String) ?? "study"
+            let mode = (payload["mode"] as? String) ?? "stopwatch"
+            let plannedMin = payload["plannedMin"] as? Int
+            _ = lockInEngine?.start(customSubject: subject, kind: kind, mode: mode, plannedMin: plannedMin)
+            topLockInBar?.refresh()
+        case "lockInStop":
+            _ = lockInEngine?.finish(focusRating: nil, notes: nil)
+            topLockInBar?.refresh()
+        case "openSnap":
+            captureSnap(
+                mode: .region,
+                targetAppPID: frontmostTracker?.resolvedCapturePID(explicit: nil)
+            )
+        default:
+            break
+        }
+    }
+
     public func dispatchCommand(_ command: MalexCommand) {
         switch command {
         case .hydrateBottle:
@@ -978,6 +1136,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         case .toggleFocus:
             Task { @MainActor in _ = await self.dispatcher?.toggleFocus(currentStatus: self.poller?.latestStatus) }
         case .startFocusPreset(let subject, let mode, let plannedMin):
+            _ = lockInEngine?.start(customSubject: subject, kind: "deep_work", mode: mode, plannedMin: plannedMin)
             Task { @MainActor in
                 _ = await self.dispatcher?.startFocus(
                     subject: subject,
@@ -986,9 +1145,33 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
                     plannedMin: plannedMin
                 )
             }
+        case .startLockInPreset(let preset):
+            _ = lockInEngine?.start(preset: preset)
+            if let launch = preset.launchUrl, let url = URL(string: launch) {
+                NSWorkspace.shared.open(url)
+            }
+            Task { @MainActor in
+                _ = await self.dispatcher?.startFocus(
+                    subject: preset.label,
+                    kind: preset.kind,
+                    mode: preset.defaultMode,
+                    plannedMin: preset.defaultMode == "stopwatch" ? nil : preset.defaultPlannedMin
+                )
+            }
+        case .trimLockInIdle:
+            lockInEngine?.trimIdleAndResume()
+            statusItem?.applyLockInIdlePrompt(awaySeconds: nil)
+            topLockInBar?.refresh()
+            toast?.show("Trimmed idle time · Lock-In resumed")
+        case .keepLockInIdle:
+            lockInEngine?.keepIdleAndResume()
+            statusItem?.applyLockInIdlePrompt(awaySeconds: nil)
+            topLockInBar?.refresh()
+            toast?.show("Kept off-screen time · Lock-In resumed")
         case .pauseResumeFocus:
             Task { @MainActor in _ = await self.dispatcher?.pauseOrResumeFocus(currentStatus: self.poller?.latestStatus) }
         case .stopFocus(let rating):
+            _ = lockInEngine?.finish(focusRating: rating, notes: nil)
             Task { @MainActor in _ = await self.dispatcher?.stopFocus(rating: rating) }
         case .extendFocus(let minutes):
             Task { @MainActor in await self.performExtendFocus(minutes: minutes) }
@@ -1006,7 +1189,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             guard let config else { return }
             let next = !config.focusPillEnabled
             config.focusPillEnabled = next
-            focusPill?.setEnabled(next)
+            topLockInBar?.isEnabled = next
             statusItem?.applyFocusPillEnabled(next)
         case .toggleHabit(let habitId, let completed):
             Task { @MainActor in _ = await self.dispatcher?.toggleHabit(habitId: habitId, completed: completed) }

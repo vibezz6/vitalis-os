@@ -15,6 +15,7 @@ import { AppShell } from '@/components/AppShell';
 import { ConsistencyHeatmap } from '@/components/charts/ConsistencyHeatmap';
 import { DayTelemetryDrawer } from '@/components/charts/DayTelemetryDrawer';
 import { MacFocusPhysiologyCard } from '@/components/charts/MacFocusPhysiologyCard';
+import { LockInRecoveryCorrelationCard } from '@/features/charts/LockInRecoveryCorrelationCard';
 import { useOS } from '@/components/OSProvider';
 import {
   computeHorizonExecution,
@@ -865,6 +866,12 @@ function ChartsContent({
         selectedDate={selectedDate}
         syncedDates={navigableDates}
         onSelect={setChosenDate}
+      />
+      <LockInRecoveryCorrelationCard
+        todayDate={todayDate}
+        range={range}
+        studySessions={data.studySessions}
+        metrics={data.allHistoryMetrics}
       />
       <MacFocusPhysiologyCard
         todayDate={todayDate}

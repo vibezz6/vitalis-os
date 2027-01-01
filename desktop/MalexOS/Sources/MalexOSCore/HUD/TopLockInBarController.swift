@@ -1,0 +1,373 @@
+import AppKit
+import SwiftUI
+
+public enum TopLockInBarFormatter {
+    public static func formatElapsed(ms: Int) -> String {
+        let totalSec = max(0, ms / 1000)
+        let hours = totalSec / 3600
+        let mins = (totalSec % 3600) / 60
+        let secs = totalSec % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, mins, secs)
+        }
+        return String(format: "%02d:%02d", mins, secs)
+    }
+
+    public static func formatAwayBanner(awaySeconds: Int) -> String {
+        let mins = max(1, (awaySeconds + 30) / 60)
+        return "Away \(mins)m · Clock frozen"
+    }
+
+    public static func formatTrimButton(awaySeconds: Int) -> String {
+        let mins = max(1, (awaySeconds + 30) / 60)
+        return "Trim \(mins)m & Resume"
+    }
+
+    /// Places the razor-slim bar dead-center directly beneath the macOS menu bar / notch safe band.
+    public static func centeredTopFrame(panelSize: CGSize, visibleFrame: CGRect, topInset: CGFloat = 6) -> CGRect {
+        let x = visibleFrame.midX - (panelSize.width / 2.0)
+        let y = visibleFrame.maxY - panelSize.height - topInset
+        return CGRect(x: round(x), y: round(y), width: ceil(panelSize.width), height: ceil(panelSize.height))
+    }
+}
+
+@MainActor
+final class TopLockInBarModel: ObservableObject {
+    @Published var subject: String = "Malex Math"
+    @Published var clock: String = "00:00"
+    @Published var isPaused: Bool = false
+    @Published var awaySeconds: Int? = nil
+}
+
+struct TopLockInBarView: View {
+    @ObservedObject var model: TopLockInBarModel
+
+    var onPauseResume: () -> Void
+    var onSnap: () -> Void
+    var onEnd: () -> Void
+    var onTrimIdleAndResume: () -> Void
+    var onKeepIdleAndResume: () -> Void
+    var onOpenMain: () -> Void
+
+    var body: some View {
+        Group {
+            if let away = model.awaySeconds {
+                idlePromptStrip(awaySeconds: away)
+            } else {
+                activeLockInStrip
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+        .frame(height: 32)
+        .background(ObsidianTokens.surface)
+        .overlay(
+            Capsule()
+                .stroke(ObsidianTokens.hairline, lineWidth: 1)
+        )
+        .clipShape(Capsule())
+    }
+
+    private var activeLockInStrip: some View {
+        HStack(spacing: 10) {
+            Button(action: onOpenMain) {
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(model.isPaused ? ObsidianTokens.recoveryAmber : ObsidianTokens.recoveryGreen)
+                        .frame(width: 6, height: 6)
+                    Text(model.subject)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(ObsidianTokens.primaryText)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 150, alignment: .leading)
+                    Text("·")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(ObsidianTokens.mutedText)
+                    Text(model.clock)
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .foregroundStyle(ObsidianTokens.primaryText)
+                        .monospacedDigit()
+                }
+            }
+            .buttonStyle(.plain)
+
+            Rectangle()
+                .fill(ObsidianTokens.hairlineSubtle)
+                .frame(width: 1, height: 14)
+
+            Button(model.isPaused ? "Resume" : "Pause", action: onPauseResume)
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(ObsidianTokens.secondaryText)
+
+            Button("Snap ⌘⇧R", action: onSnap)
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(ObsidianTokens.secondaryText)
+
+            Button("End", action: onEnd)
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(ObsidianTokens.mutedText)
+        }
+    }
+
+    private func idlePromptStrip(awaySeconds: Int) -> some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(ObsidianTokens.recoveryAmber)
+                .frame(width: 6, height: 6)
+
+            Text(TopLockInBarFormatter.formatAwayBanner(awaySeconds: awaySeconds))
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(ObsidianTokens.primaryText)
+                .monospacedDigit()
+
+            Button(action: onTrimIdleAndResume) {
+                Text(TopLockInBarFormatter.formatTrimButton(awaySeconds: awaySeconds))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(ObsidianTokens.background)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(ObsidianTokens.primaryText)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onKeepIdleAndResume) {
+                Text("Keep Paper Time")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(ObsidianTokens.secondaryText)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(ObsidianTokens.surfaceContainer)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+/// Concept 2 Top-of-Screen Floating Lock-In Bar.
+/// Ultra-minimal non-activating floating pill centered beneath the menu bar with near-0% idle CPU.
+@MainActor
+public final class TopLockInBarController: NSObject {
+    public var isEnabled: Bool = true {
+        didSet { syncVisibility() }
+    }
+
+    private let onPauseResume: () -> Void
+    private let onSnap: () -> Void
+    private let onEnd: () -> Void
+    private let onTrimIdleAndResume: () -> Void
+    private let onKeepIdleAndResume: () -> Void
+    private let onOpenMain: () -> Void
+
+    private let model = TopLockInBarModel()
+    private var panel: NSPanel?
+    private var hostingController: NSHostingController<TopLockInBarView>?
+    private var tickTimer: Timer?
+    private var screensAsleep = false
+    private weak var engine: LockInSessionEngine?
+    private var fallbackActiveFocus: DesktopStatus.ActiveFocus?
+
+    public init(
+        onPauseResume: @escaping () -> Void = {},
+        onSnap: @escaping () -> Void = {},
+        onEnd: @escaping () -> Void = {},
+        onTrimIdleAndResume: @escaping () -> Void = {},
+        onKeepIdleAndResume: @escaping () -> Void = {},
+        onOpenMain: @escaping () -> Void = {}
+    ) {
+        self.onPauseResume = onPauseResume
+        self.onSnap = onSnap
+        self.onEnd = onEnd
+        self.onTrimIdleAndResume = onTrimIdleAndResume
+        self.onKeepIdleAndResume = onKeepIdleAndResume
+        self.onOpenMain = onOpenMain
+        super.init()
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(
+            self,
+            selector: #selector(screensDidSleep(_:)),
+            name: NSWorkspace.screensDidSleepNotification,
+            object: nil
+        )
+        center.addObserver(
+            self,
+            selector: #selector(screensDidWake(_:)),
+            name: NSWorkspace.screensDidWakeNotification,
+            object: nil
+        )
+    }
+
+    deinit {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        tickTimer?.invalidate()
+    }
+
+    public func attach(engine: LockInSessionEngine) {
+        self.engine = engine
+        refresh()
+    }
+
+    public func updateFromServerStatus(_ status: DesktopStatus?) {
+        fallbackActiveFocus = status?.focus.active
+        refresh()
+    }
+
+    public func refresh() {
+        updateModel()
+        syncVisibility()
+    }
+
+    public func hide() {
+        stopTickTimer()
+        panel?.orderOut(nil)
+    }
+
+    @objc private func screensDidSleep(_ notification: Notification) {
+        screensAsleep = true
+        stopTickTimer()
+    }
+
+    @objc private func screensDidWake(_ notification: Notification) {
+        screensAsleep = false
+        refresh()
+    }
+
+    private var hasActiveSession: Bool {
+        if let engine, engine.phase.isActive {
+            return true
+        }
+        return fallbackActiveFocus != nil
+    }
+
+    private var isActivelyTicking: Bool {
+        if let engine, engine.phase.isActive {
+            return engine.phase == .running
+        }
+        if let active = fallbackActiveFocus {
+            return active.pausedAt == nil
+        }
+        return false
+    }
+
+    private func updateModel() {
+        let now = Date()
+        if let engine, engine.phase.isActive, let active = engine.active {
+            model.subject = active.subject
+            model.clock = TopLockInBarFormatter.formatElapsed(ms: engine.verifiedElapsedMs(at: now))
+            switch engine.phase {
+            case .running:
+                model.isPaused = false
+                model.awaySeconds = nil
+            case .paused:
+                model.isPaused = true
+                model.awaySeconds = nil
+            case .awaitingIdleDecision(let prompt):
+                model.isPaused = true
+                model.awaySeconds = prompt.awaySeconds
+            case .idle:
+                model.awaySeconds = nil
+            }
+            return
+        }
+
+        if let active = fallbackActiveFocus {
+            model.subject = active.subject
+            let ms = HUDTitleFormatter.elapsedMilliseconds(focus: active, now: now)
+            model.clock = TopLockInBarFormatter.formatElapsed(ms: ms)
+            model.isPaused = active.pausedAt != nil
+            model.awaySeconds = nil
+        }
+    }
+
+    private func syncVisibility() {
+        guard isEnabled, hasActiveSession else {
+            hide()
+            return
+        }
+        present()
+        if isActivelyTicking && !screensAsleep {
+            startTickTimer()
+        } else {
+            stopTickTimer()
+        }
+    }
+
+    private func present() {
+        if panel == nil {
+            let view = TopLockInBarView(
+                model: model,
+                onPauseResume: onPauseResume,
+                onSnap: onSnap,
+                onEnd: onEnd,
+                onTrimIdleAndResume: onTrimIdleAndResume,
+                onKeepIdleAndResume: onKeepIdleAndResume,
+                onOpenMain: onOpenMain
+            )
+            let hosting = NSHostingController(rootView: view)
+            let p = NSPanel(
+                contentRect: CGRect(x: 0, y: 0, width: 380, height: 32),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            p.isOpaque = false
+            p.backgroundColor = .clear
+            p.hasShadow = false
+            p.level = .statusBar
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+            p.ignoresMouseEvents = false
+            p.isMovableByWindowBackground = false
+            p.hidesOnDeactivate = false
+            p.contentViewController = hosting
+            self.hostingController = hosting
+            self.panel = p
+        }
+
+        guard let panel, let hosting = hostingController else { return }
+        hosting.view.layoutSubtreeIfNeeded()
+        let fitting = hosting.view.fittingSize
+        let size = CGSize(width: max(300, fitting.width), height: 32)
+        if let screen = NSScreen.main ?? NSScreen.screens.first {
+            let frame = TopLockInBarFormatter.centeredTopFrame(
+                panelSize: size,
+                visibleFrame: screen.visibleFrame,
+                topInset: 6
+            )
+            panel.setFrame(frame, display: true)
+        }
+        panel.orderFrontRegardless()
+    }
+
+    private func startTickTimer() {
+        guard tickTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleTick()
+            }
+        }
+        timer.tolerance = 0.2
+        RunLoop.main.add(timer, forMode: .common)
+        tickTimer = timer
+    }
+
+    private func stopTickTimer() {
+        tickTimer?.invalidate()
+        tickTimer = nil
+    }
+
+    private func handleTick() {
+        guard hasActiveSession else {
+            hide()
+            return
+        }
+        updateModel()
+        if !isActivelyTicking {
+            stopTickTimer()
+        }
+    }
+}

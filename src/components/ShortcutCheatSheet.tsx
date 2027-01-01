@@ -18,7 +18,9 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: 'Navigation',
     rows: [
-      { keys: ['1–5'], label: 'Home, Today, Workout, Journal, Charts' },
+      { keys: ['1–5'], label: 'Cockpit, Lock-In Studio, Training, Journal, Analytics Lab' },
+      { keys: ['⌘\\'], label: 'Collapse / expand left OS rail' },
+      { keys: ['⌘L'], label: 'Jump to Lock-In Studio' },
       { keys: ['g', 'h'], label: 'Home' },
       { keys: ['g', 't'], label: 'Today' },
       { keys: ['g', 'w'], label: 'Workout' },

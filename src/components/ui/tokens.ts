@@ -41,3 +41,12 @@ export const SEGMENTED_WRAP_CLASS =
 
 export const KEYCAP_CLASS =
   'inline-flex h-6 min-w-6 items-center justify-center rounded-md border border-outline-subtle bg-surface-container-low px-1.5 font-mono text-[11px] leading-none text-on-surface tabular-nums shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]';
+
+export const HAIRLINE_TABLE_HEAD_CLASS =
+  'border-b border-outline-subtle font-mono text-[11px] uppercase tracking-[0.06em] text-on-surface-muted';
+
+export const HAIRLINE_TABLE_ROW_CLASS =
+  'border-b border-outline-subtle/70 transition-colors duration-100 hover:bg-surface-container-low/60';
+
+export const OLED_PANEL_CLASS =
+  'rounded-2xl border border-outline-subtle/70 bg-void p-5 sm:p-6 flex flex-col gap-4';

@@ -23,6 +23,7 @@ import { OverflowMenu } from '@/components/ui/OverflowMenu';
 import { MacWorkdayTimeline } from '@/components/journal/MacWorkdayTimeline';
 import { StudyQuickLogger } from '@/components/StudyQuickLogger';
 import { WaterBottleCard } from '@/components/WaterBottleCard';
+import { CaptureVaultStrip } from '@/features/journal/CaptureVaultStrip';
 import { isoWeekStartMonday, shiftDayDate } from '@/lib/analytics/insights';
 import {
   extractInlineTags,
@@ -742,9 +743,14 @@ function JournalRoute() {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-end justify-between gap-3 pt-2">
-        <h1 className="font-headline text-[28px] leading-[34px] text-on-surface">Journal</h1>
+        <h1 className="font-headline text-[28px] leading-[34px] text-on-surface">Journal &amp; Vault</h1>
         <JournalViewSwitch view={view} onChange={setView} />
       </div>
+      {view === 'days' ? (
+        <CaptureVaultStrip
+          openVaultCount={data.vaultItems.filter((item) => item.status !== 'done').length}
+        />
+      ) : null}
       {view === 'decisions' ? (
         <DecisionsPanel />
       ) : view === 'review' ? (
