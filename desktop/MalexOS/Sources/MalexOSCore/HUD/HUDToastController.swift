@@ -21,7 +21,7 @@ public enum HUDToastCopy {
     public static func ocrSaved(destination: OCRDestination) -> String {
         switch destination {
         case .vault:
-            return "Saved OCR snap to Vault"
+            return "Saved OCR snap to Saved Links"
         case .journal:
             return "Saved OCR snap to Journal"
         case .task:
@@ -34,7 +34,7 @@ public enum HUDToastCopy {
         case .journal:
             return "Saved snap to Journal"
         case .vault:
-            return "Saved snap to Vault"
+            return "Saved snap to Saved Links"
         case .task:
             return "Saved snap to Tasks"
         case .scratchpad:

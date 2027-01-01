@@ -88,13 +88,45 @@ export function RestTimerBar({
   const cycleRef = useRef(lastSetDoneAt);
 
   useEffect(() => {
-    const id = window.setInterval(() => {
+    if (paused) return;
+    const isHidden = () =>
+      document.visibilityState === 'hidden' || document.documentElement.dataset.malexBg === '1';
+    let id: number | null = null;
+    const stop = () => {
+      if (id != null) {
+        window.clearInterval(id);
+        id = null;
+      }
+    };
+    const tick = () => {
       const t = Date.now();
       setNow(t);
-      if (t - lastSetDoneAt >= REST_CAP_MS) window.clearInterval(id);
-    }, 250);
-    return () => window.clearInterval(id);
-  }, [lastSetDoneAt, restPausedAt]);
+      if (t - lastSetDoneAt >= REST_CAP_MS || isHidden()) stop();
+    };
+    const start = () => {
+      if (id != null || isHidden()) return;
+      if (Date.now() - lastSetDoneAt >= REST_CAP_MS) return;
+      id = window.setInterval(tick, 1000);
+    };
+    const onVisibility = () => {
+      if (isHidden()) {
+        stop();
+      } else {
+        setNow(Date.now());
+        start();
+      }
+    };
+    const snapId = window.setTimeout(() => setNow(Date.now()), 0);
+    start();
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('malex-desktop', onVisibility);
+    return () => {
+      window.clearTimeout(snapId);
+      stop();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('malex-desktop', onVisibility);
+    };
+  }, [lastSetDoneAt, paused]);
 
   const elapsedMs = elapsedRestMs(lastSetDoneAt, now, restPausedAt);
   const remainingSec = remainingRestSec(lastSetDoneAt, targetSec, now, restPausedAt);

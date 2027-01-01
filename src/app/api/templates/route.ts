@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { noStoreJson } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -25,7 +25,7 @@ const CreateTemplateSchema = z.object({
 
 export async function GET() {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const { data, error } = await supabase
     .from('workout_templates')
@@ -33,18 +33,18 @@ export async function GET() {
     .eq('user_id', user.id)
     .order('updated_at', { ascending: false });
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ templates: data ?? [] });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  return noStoreJson({ templates: data ?? [] });
 }
 
 export async function POST(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = CreateTemplateSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid workout template payload' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid workout template payload' }, { status: 400 });
   }
 
   const { data, error } = await supabase
@@ -61,19 +61,19 @@ export async function POST(request: Request) {
 
   if (error) {
     metric('templates.created', 1, { outcome: 'error' });
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return noStoreJson({ error: error.message }, { status: 500 });
   }
 
   metric('templates.created', 1, { outcome: 'success' });
-  return NextResponse.json({ template: data }, { status: 201 });
+  return noStoreJson({ template: data }, { status: 201 });
 }
 
 export async function DELETE(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const id = new URL(request.url).searchParams.get('id');
-  if (!id) return NextResponse.json({ error: 'Missing id' }, { status: 400 });
+  if (!id) return noStoreJson({ error: 'Missing id' }, { status: 400 });
 
   const { error } = await supabase
     .from('workout_templates')
@@ -81,6 +81,6 @@ export async function DELETE(request: Request) {
     .eq('id', id)
     .eq('user_id', user.id);
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ deleted: true, id });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  return noStoreJson({ deleted: true, id });
 }

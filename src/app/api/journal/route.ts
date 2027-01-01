@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { NextResponse } from 'next/server';
+import { noStoreJson } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -115,7 +115,7 @@ async function journalConflictResponse(
     .maybeSingle();
 
   metric('journal.conflict', 1);
-  return NextResponse.json(
+  return noStoreJson(
     {
       error: 'This journal day was updated in another tab or device.',
       conflict: true,
@@ -127,13 +127,13 @@ async function journalConflictResponse(
 
 export async function GET(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const params = new URL(request.url).searchParams;
   const dayDate = params.get('date') ?? params.get('day_date');
   if (dayDate) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dayDate)) {
-      return NextResponse.json({ error: 'Invalid day_date' }, { status: 400 });
+      return noStoreJson({ error: 'Invalid day_date' }, { status: 400 });
     }
     const { data, error } = await supabase
       .from('daily_entries')
@@ -143,8 +143,8 @@ export async function GET(request: Request) {
       .is('deleted_at', null)
       .maybeSingle();
 
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    return NextResponse.json({ entry: data ? normalizeDailyEntry(data) : null });
+    if (error) return noStoreJson({ error: error.message }, { status: 500 });
+    return noStoreJson({ entry: data ? normalizeDailyEntry(data) : null });
   }
 
   const { data, error } = await supabase
@@ -155,13 +155,13 @@ export async function GET(request: Request) {
     .order('day_date', { ascending: false })
     .limit(200);
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ entries: (data ?? []).map(normalizeDailyEntry) });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  return noStoreJson({ entries: (data ?? []).map(normalizeDailyEntry) });
 }
 
 export async function POST(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const nowIso = new Date().toISOString();
@@ -170,7 +170,7 @@ export async function POST(request: Request) {
   if (bulletParsed.success) {
     const cleanText = stripBulletPrefix(bulletParsed.data.text);
     if (!cleanText) {
-      return NextResponse.json({ error: 'Enter a note before saving.' }, { status: 400 });
+      return noStoreJson({ error: 'Enter a note before saving.' }, { status: 400 });
     }
 
     const desiredId = bulletParsed.data.bullet_id || crypto.randomUUID();
@@ -183,7 +183,7 @@ export async function POST(request: Request) {
 
     if (error || !data) {
       metric('journal.bullet_added', 1, { outcome: 'error' });
-      return NextResponse.json(
+      return noStoreJson(
         { error: error?.message || 'Could not save quick note.' },
         { status: 500 },
       );
@@ -197,14 +197,14 @@ export async function POST(request: Request) {
     };
 
     metric('journal.bullet_added', 1, { outcome: 'success' });
-    return NextResponse.json({ entry, bullet: savedBullet }, { status: 201 });
+    return noStoreJson({ entry, bullet: savedBullet }, { status: 201 });
   }
 
   if (body && typeof body === 'object' && 'action' in body && body.action === 'save_ritual') {
     const ritualParsed = SaveRitualSchema.safeParse(body);
     if (!ritualParsed.success) {
       metric('journal.ritual.saved', 1, { outcome: 'error' });
-      return NextResponse.json({ error: 'Invalid ritual payload' }, { status: 400 });
+      return noStoreJson({ error: 'Invalid ritual payload' }, { status: 400 });
     }
 
     const ritual = ritualParsed.data;
@@ -239,19 +239,19 @@ export async function POST(request: Request) {
     const { data, error } = await supabase.rpc('save_daily_ritual', rpcArgs);
     if (error || !data) {
       metric('journal.ritual.saved', 1, { outcome: 'error' });
-      return NextResponse.json(
+      return noStoreJson(
         { error: error?.message || 'Could not save daily ritual.' },
         { status: 500 },
       );
     }
 
     metric('journal.ritual.saved', 1, { outcome: 'success' });
-    return NextResponse.json({ entry: normalizeDailyEntry(data) });
+    return noStoreJson({ entry: normalizeDailyEntry(data) });
   }
 
   const dayParsed = UpsertDayEntrySchema.safeParse(body);
   if (!dayParsed.success) {
-    return NextResponse.json({ error: 'Invalid journal payload' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid journal payload' }, { status: 400 });
   }
 
   const { expected_revision, day_date } = dayParsed.data;
@@ -269,21 +269,21 @@ export async function POST(request: Request) {
 
   if (error || !data) {
     metric('journal.saved', 1, { outcome: 'error' });
-    return NextResponse.json({ error: error?.message || 'Could not save journal day.' }, { status: 500 });
+    return noStoreJson({ error: error?.message || 'Could not save journal day.' }, { status: 500 });
   }
 
   metric('journal.saved', 1, { outcome: 'success' });
-  return NextResponse.json({ entry: normalizeDailyEntry(data) });
+  return noStoreJson({ entry: normalizeDailyEntry(data) });
 }
 
 export async function PATCH(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = PatchJournalSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid journal patch payload' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid journal patch payload' }, { status: 400 });
   }
 
   const payload = parsed.data;
@@ -301,12 +301,12 @@ export async function PATCH(request: Request) {
     }
 
     if (error || !data) {
-      return NextResponse.json(
+      return noStoreJson(
         { error: error?.message || 'Could not save journal day.' },
         { status: 500 },
       );
     }
-    return NextResponse.json({ entry: normalizeDailyEntry(data) });
+    return noStoreJson({ entry: normalizeDailyEntry(data) });
   }
 
   if (payload.action === 'delete_bullet') {
@@ -316,15 +316,15 @@ export async function PATCH(request: Request) {
     });
     if (error) {
       const status = error.code === 'P0002' ? 404 : 500;
-      return NextResponse.json({ error: error.message }, { status });
+      return noStoreJson({ error: error.message }, { status });
     }
-    return NextResponse.json({ entry: normalizeDailyEntry(data) });
+    return noStoreJson({ entry: normalizeDailyEntry(data) });
   }
 
   if (payload.action === 'update_bullet') {
     const cleanText = stripBulletPrefix(payload.text);
     if (!cleanText) {
-      return NextResponse.json({ error: 'A quick note cannot be empty.' }, { status: 400 });
+      return noStoreJson({ error: 'A quick note cannot be empty.' }, { status: 400 });
     }
     const { data, error } = await supabase.rpc('update_quick_note', {
       p_day_date: payload.day_date,
@@ -333,9 +333,9 @@ export async function PATCH(request: Request) {
     });
     if (error) {
       const status = error.code === 'P0002' ? 404 : 500;
-      return NextResponse.json({ error: error.message }, { status });
+      return noStoreJson({ error: error.message }, { status });
     }
-    return NextResponse.json({ entry: normalizeDailyEntry(data) });
+    return noStoreJson({ entry: normalizeDailyEntry(data) });
   }
 
   if (payload.action === 'restore_bullet') {
@@ -348,9 +348,9 @@ export async function PATCH(request: Request) {
     });
     if (error) {
       const status = error.code === 'P0002' ? 404 : 500;
-      return NextResponse.json({ error: error.message }, { status });
+      return noStoreJson({ error: error.message }, { status });
     }
-    return NextResponse.json({ entry: normalizeDailyEntry(data) });
+    return noStoreJson({ entry: normalizeDailyEntry(data) });
   }
 
   // promote_bullet -> atomic row-locked RPC
@@ -366,7 +366,7 @@ export async function PATCH(request: Request) {
     (b) => b.id === payload.bullet_id,
   );
   if (!targetBullet) {
-    return NextResponse.json({ error: 'Quick note not found' }, { status: 404 });
+    return noStoreJson({ error: 'Quick note not found' }, { status: 404 });
   }
 
   const { data: profile } = await supabase
@@ -386,7 +386,7 @@ export async function PATCH(request: Request) {
 
   if (error || !data || typeof data !== 'object') {
     const status = error?.code === 'P0002' ? 404 : 500;
-    return NextResponse.json({ error: error?.message || 'Could not expand note' }, { status });
+    return noStoreJson({ error: error?.message || 'Could not expand note' }, { status });
   }
 
   const resObj = data as unknown as {
@@ -395,7 +395,7 @@ export async function PATCH(request: Request) {
     previousMarkdown?: string;
   };
 
-  return NextResponse.json({
+  return noStoreJson({
     entry: normalizeDailyEntry(resObj.entry),
     promotedBullet: resObj.promotedBullet ?? targetBullet,
     previousMarkdown: resObj.previousMarkdown ?? '',
@@ -404,14 +404,14 @@ export async function PATCH(request: Request) {
 
 export async function DELETE(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const url = new URL(request.url);
   const dayDate = url.searchParams.get('day_date');
   const bulletId = url.searchParams.get('bullet_id');
 
   if (!dayDate || !/^\d{4}-\d{2}-\d{2}$/.test(dayDate)) {
-    return NextResponse.json({ error: 'Missing or invalid day_date' }, { status: 400 });
+    return noStoreJson({ error: 'Missing or invalid day_date' }, { status: 400 });
   }
 
   if (bulletId) {
@@ -420,10 +420,10 @@ export async function DELETE(request: Request) {
       p_bullet_id: bulletId,
     });
     if (error) {
-      if (error.code === 'P0002') return NextResponse.json({ deleted: false });
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      if (error.code === 'P0002') return noStoreJson({ deleted: false });
+      return noStoreJson({ error: error.message }, { status: 500 });
     }
-    return NextResponse.json({ deleted: true, entry: normalizeDailyEntry(data) });
+    return noStoreJson({ deleted: true, entry: normalizeDailyEntry(data) });
   }
 
   const nowIso = new Date().toISOString();
@@ -434,6 +434,6 @@ export async function DELETE(request: Request) {
     .eq('day_date', dayDate)
     .is('deleted_at', null);
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ deleted: true, day_date: dayDate });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  return noStoreJson({ deleted: true, day_date: dayDate });
 }

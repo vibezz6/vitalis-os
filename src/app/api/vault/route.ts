@@ -1,5 +1,4 @@
-import { statusForDbError } from '@/lib/api/http';
-import { NextResponse } from 'next/server';
+import { statusForDbError, noStoreJson } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -65,12 +64,12 @@ const PatchVaultSchema = z.discriminatedUnion('action', [
 
 export async function GET(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const id = new URL(request.url).searchParams.get('id');
   if (id) {
     if (!UuidString.safeParse(id).success) {
-      return NextResponse.json({ error: 'Missing or invalid id' }, { status: 400 });
+      return noStoreJson({ error: 'Missing or invalid id' }, { status: 400 });
     }
     const { data, error } = await supabase
       .from('vault_items')
@@ -79,9 +78,9 @@ export async function GET(request: Request) {
       .eq('user_id', user.id)
       .is('deleted_at', null)
       .maybeSingle();
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    if (!data) return NextResponse.json({ error: 'Vault item not found' }, { status: 404 });
-    return NextResponse.json({ item: data });
+    if (error) return noStoreJson({ error: error.message }, { status: 500 });
+    if (!data) return noStoreJson({ error: 'Vault item not found' }, { status: 404 });
+    return noStoreJson({ item: data });
   }
 
   const { data, error } = await supabase
@@ -93,18 +92,18 @@ export async function GET(request: Request) {
     .order('created_at', { ascending: false })
     .limit(200);
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ items: data ?? [] });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  return noStoreJson({ items: data ?? [] });
 }
 
 export async function POST(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = CreateVaultSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid vault item fields' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid vault item fields' }, { status: 400 });
   }
 
   if (parsed.data.id) {
@@ -116,7 +115,7 @@ export async function POST(request: Request) {
       .is('deleted_at', null)
       .maybeSingle();
     if (existing) {
-      return NextResponse.json({ item: existing }, { status: 200 });
+      return noStoreJson({ item: existing }, { status: 200 });
     }
   }
 
@@ -145,28 +144,28 @@ export async function POST(request: Request) {
         .is('deleted_at', null)
         .maybeSingle();
       if (raced) {
-        return NextResponse.json({ item: raced }, { status: 200 });
+        return noStoreJson({ item: raced }, { status: 200 });
       }
     }
     metric('vault.created', 1, { outcome: 'error' });
-    return NextResponse.json(
+    return noStoreJson(
       { error: error.message },
       { status: statusForDbError(error.code) },
     );
   }
 
   metric('vault.created', 1, { outcome: 'success' });
-  return NextResponse.json({ item: data }, { status: 201 });
+  return noStoreJson({ item: data }, { status: 201 });
 }
 
 export async function PATCH(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = PatchVaultSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid vault patch payload' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid vault patch payload' }, { status: 400 });
   }
 
   const payload = parsed.data;
@@ -193,18 +192,18 @@ export async function PATCH(request: Request) {
 
     if (error) {
       metric('vault.updated', 1, { outcome: 'error' });
-      return NextResponse.json(
+      return noStoreJson(
         { error: error.message },
         { status: statusForDbError(error.code) },
       );
     }
     if (!data) {
       metric('vault.updated', 1, { outcome: 'error' });
-      return NextResponse.json({ error: 'Vault item not found' }, { status: 404 });
+      return noStoreJson({ error: 'Vault item not found' }, { status: 404 });
     }
 
     metric('vault.updated', 1, { outcome: 'success' });
-    return NextResponse.json({ item: data });
+    return noStoreJson({ item: data });
   }
 
   if (payload.action === 'review') {
@@ -220,14 +219,14 @@ export async function PATCH(request: Request) {
 
     if (error || !data) {
       metric('vault.reviewed', 1, { outcome: 'error' });
-      return NextResponse.json(
+      return noStoreJson(
         { error: error?.message || 'Could not advance vault review' },
         { status: statusForDbError(error?.code) },
       );
     }
 
     metric('vault.reviewed', 1, { outcome: 'success' });
-    return NextResponse.json({ item: data });
+    return noStoreJson({ item: data });
   }
 
   const { data, error } = await supabase.rpc('set_vault_item_status', {
@@ -238,25 +237,25 @@ export async function PATCH(request: Request) {
 
   if (error || !data) {
     metric('vault.status', 1, { outcome: 'error' });
-    return NextResponse.json(
+    return noStoreJson(
       { error: error?.message || 'Could not update vault item status' },
       { status: statusForDbError(error?.code) },
     );
   }
 
   metric('vault.status', 1, { outcome: 'success' });
-  return NextResponse.json({ item: data });
+  return noStoreJson({ item: data });
 }
 
 export async function DELETE(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const url = new URL(request.url);
   const id = url.searchParams.get('id');
   const permanent = url.searchParams.get('permanent') === '1';
   if (!id || !UuidString.safeParse(id).success) {
-    return NextResponse.json({ error: 'Missing or invalid id' }, { status: 400 });
+    return noStoreJson({ error: 'Missing or invalid id' }, { status: 400 });
   }
 
   const { data, error } = permanent
@@ -278,13 +277,13 @@ export async function DELETE(request: Request) {
 
   if (error) {
     metric('vault.deleted', 1, { outcome: 'error' });
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return noStoreJson({ error: error.message }, { status: 500 });
   }
   if (!data) {
     metric('vault.deleted', 1, { outcome: 'error' });
-    return NextResponse.json({ error: 'Vault item not found' }, { status: 404 });
+    return noStoreJson({ error: 'Vault item not found' }, { status: 404 });
   }
 
   metric('vault.deleted', 1, { outcome: 'success' });
-  return NextResponse.json({ deleted: true, id });
+  return noStoreJson({ deleted: true, id });
 }

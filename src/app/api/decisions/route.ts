@@ -1,5 +1,4 @@
-import { statusForDbError } from '@/lib/api/http';
-import { NextResponse } from 'next/server';
+import { statusForDbError, noStoreJson } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -37,7 +36,7 @@ const PatchDecisionSchema = z.object({
 
 export async function GET() {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const { data, error } = await supabase
     .from('decisions')
@@ -46,18 +45,18 @@ export async function GET() {
     .order('decided_date', { ascending: false })
     .limit(200);
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ decisions: data ?? [] });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  return noStoreJson({ decisions: data ?? [] });
 }
 
 export async function POST(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = CreateDecisionSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid decision fields' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid decision fields' }, { status: 400 });
   }
 
   if (parsed.data.id) {
@@ -68,7 +67,7 @@ export async function POST(request: Request) {
       .eq('user_id', user.id)
       .maybeSingle();
     if (existing) {
-      return NextResponse.json({ decision: existing }, { status: 200 });
+      return noStoreJson({ decision: existing }, { status: 200 });
     }
   }
 
@@ -98,28 +97,28 @@ export async function POST(request: Request) {
         .eq('user_id', user.id)
         .maybeSingle();
       if (raced) {
-        return NextResponse.json({ decision: raced }, { status: 200 });
+        return noStoreJson({ decision: raced }, { status: 200 });
       }
     }
     metric('decisions.created', 1, { outcome: 'error' });
-    return NextResponse.json(
+    return noStoreJson(
       { error: error.message },
       { status: statusForDbError(error.code) },
     );
   }
 
   metric('decisions.created', 1, { outcome: 'success' });
-  return NextResponse.json({ decision: data }, { status: 201 });
+  return noStoreJson({ decision: data }, { status: 201 });
 }
 
 export async function PATCH(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = PatchDecisionSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid decision patch payload' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid decision patch payload' }, { status: 400 });
   }
 
   const { id, ...fields } = parsed.data;
@@ -146,27 +145,27 @@ export async function PATCH(request: Request) {
 
   if (error) {
     metric('decisions.updated', 1, { outcome: 'error' });
-    return NextResponse.json(
+    return noStoreJson(
       { error: error.message },
       { status: statusForDbError(error.code) },
     );
   }
   if (!data) {
     metric('decisions.updated', 1, { outcome: 'error' });
-    return NextResponse.json({ error: 'Decision not found' }, { status: 404 });
+    return noStoreJson({ error: 'Decision not found' }, { status: 404 });
   }
 
   metric('decisions.updated', 1, { outcome: 'success' });
-  return NextResponse.json({ decision: data });
+  return noStoreJson({ decision: data });
 }
 
 export async function DELETE(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const id = new URL(request.url).searchParams.get('id');
   if (!id || !UuidString.safeParse(id).success) {
-    return NextResponse.json({ error: 'Missing or invalid id' }, { status: 400 });
+    return noStoreJson({ error: 'Missing or invalid id' }, { status: 400 });
   }
 
   const { data, error } = await supabase
@@ -179,13 +178,13 @@ export async function DELETE(request: Request) {
 
   if (error) {
     metric('decisions.deleted', 1, { outcome: 'error' });
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return noStoreJson({ error: error.message }, { status: 500 });
   }
   if (!data) {
     metric('decisions.deleted', 1, { outcome: 'error' });
-    return NextResponse.json({ error: 'Decision not found' }, { status: 404 });
+    return noStoreJson({ error: 'Decision not found' }, { status: 404 });
   }
 
   metric('decisions.deleted', 1, { outcome: 'success' });
-  return NextResponse.json({ deleted: true, id });
+  return noStoreJson({ deleted: true, id });
 }

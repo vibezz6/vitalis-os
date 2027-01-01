@@ -1529,13 +1529,13 @@ function LifeOSCard({ data }: { data: OSPayload }) {
           href="/today"
           className={`inline-flex min-h-11 items-center font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS}`}
         >
-          Open Today →
+          Open Lock-In →
         </Link>
         <Link
-          href="/today?view=vault"
+          href="/journal?tab=saved"
           className={`inline-flex min-h-11 items-center font-body text-[13px] text-on-surface-muted transition-colors duration-100 hover:text-on-surface ${FOCUS}`}
         >
-          Open Vault →
+          Saved Links →
         </Link>
         <Link
           href="/journal?view=review"
@@ -2821,7 +2821,7 @@ function ExercisesDataCard({ data }: { data: OSPayload }) {
                         {item.entity === 'daily_entry'
                           ? 'Journal'
                           : item.entity === 'vault_item'
-                            ? 'Vault'
+                            ? 'Saved Link'
                             : 'Workout'}{' '}
                         · {formatRelativeTime(item.deletedAt)}
                       </span>
@@ -2973,9 +2973,9 @@ function VaultWebClipperBlock() {
 
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-container-low/60 p-4 sm:p-5">
-      <h3 className={BLOCK_TITLE}>Vault Web Clipper</h3>
+      <h3 className={BLOCK_TITLE}>Saved Links Web Clipper</h3>
       <p className={CARD_DESC}>
-        Save the page you are reading into Vault. Copy the bookmarklet, then click it from any site.
+        Save any page you are reading straight into Journal → Saved Links. Copy the bookmarklet, then click it from any site.
       </p>
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" onClick={() => void copyBookmarklet()} className={`${BTN_SECONDARY} min-h-11`}>

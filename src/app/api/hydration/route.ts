@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { noStoreJson } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -13,12 +13,12 @@ const CreateHydrationSchema = z.object({
 
 export async function POST(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = CreateHydrationSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid hydration amount' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid hydration amount' }, { status: 400 });
   }
 
   let dayDate = parsed.data.day_date;
@@ -41,7 +41,7 @@ export async function POST(request: Request) {
       .eq('user_id', user.id)
       .maybeSingle();
     if (existing) {
-      return NextResponse.json({ log: existing }, { status: 200 });
+      return noStoreJson({ log: existing }, { status: 200 });
     }
   }
 
@@ -68,22 +68,22 @@ export async function POST(request: Request) {
       .maybeSingle();
     if (raced) {
       metric('hydration.logged', 1, { outcome: 'idempotent' });
-      return NextResponse.json({ log: raced }, { status: 200 });
+      return noStoreJson({ log: raced }, { status: 200 });
     }
   }
 
   if (error) {
     metric('hydration.logged', 1, { outcome: 'error' });
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return noStoreJson({ error: error.message }, { status: 500 });
   }
 
   metric('hydration.logged', 1, { outcome: 'success' });
-  return NextResponse.json({ log: data }, { status: 201 });
+  return noStoreJson({ log: data }, { status: 201 });
 }
 
 export async function DELETE(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const url = new URL(request.url);
   const id = url.searchParams.get('id');
@@ -110,15 +110,15 @@ export async function DELETE(request: Request) {
       .limit(1)
       .maybeSingle();
 
-    if (latestError) return NextResponse.json({ error: latestError.message }, { status: 500 });
-    if (!latest) return NextResponse.json({ deleted: false });
+    if (latestError) return noStoreJson({ error: latestError.message }, { status: 500 });
+    if (!latest) return noStoreJson({ deleted: false });
     const { error: deleteError } = await supabase
       .from('hydration_logs')
       .delete()
       .eq('id', latest.id)
       .eq('user_id', user.id);
-    if (deleteError) return NextResponse.json({ error: deleteError.message }, { status: 500 });
-    return NextResponse.json({ deleted: true, id: latest.id });
+    if (deleteError) return noStoreJson({ error: deleteError.message }, { status: 500 });
+    return noStoreJson({ deleted: true, id: latest.id });
   }
 
   const { error } = await supabase
@@ -127,6 +127,6 @@ export async function DELETE(request: Request) {
     .eq('id', id)
     .eq('user_id', user.id);
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ deleted: true, id });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  return noStoreJson({ deleted: true, id });
 }

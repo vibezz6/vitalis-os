@@ -30,6 +30,7 @@ import {
   type RawHrZoneMinutes,
 } from '@/lib/analytics/physiology';
 import { useWakeLock } from '@/lib/hooks/useWakeLock';
+import { useSimpleMode } from '@/lib/ui/simple-mode';
 import {
   formatDateInTimeZone,
   formatDateLong,
@@ -869,6 +870,7 @@ export default function WorkoutPage() {
 
 function WorkoutWorkspace({ data }: { data: OSPayload }) {
   const { insights } = useOS();
+  const { simpleMode } = useSimpleMode();
   const userId = data.user.id;
   const recovery = toNumber(data.currentVitals.primary?.recovery_score);
   const logRef = useRef<HTMLDivElement>(null);
@@ -1042,13 +1044,13 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
         ) : null}
       </header>
 
-      {!draft && deloadSignal?.active ? (
+      {!simpleMode && !draft && deloadSignal?.active ? (
         <p className="mt-3 font-body text-[13px] text-on-surface-variant">
           Deload signal · {deloadSignal.reason}
         </p>
       ) : null}
 
-      {showStrainBudget && strainBudget.target != null && strainBudget.remaining != null ? (
+      {!simpleMode && showStrainBudget && strainBudget.target != null && strainBudget.remaining != null ? (
         <div className="mt-4 flex flex-col gap-1.5" title={strainBudget.copy ?? undefined}>
           <p className="font-mono text-[13px] tabular-nums text-on-surface">
             Strain {(strainBudget.liveStrain ?? 0).toFixed(1)} / {strainBudget.target.toFixed(1)} ·{' '}
@@ -1067,7 +1069,7 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
         </div>
       ) : null}
 
-      <MuscleBalanceStrip data={data} />
+      {!simpleMode ? <MuscleBalanceStrip data={data} /> : null}
 
       <div className="mt-6 grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
         <div className="order-2 flex min-w-0 flex-col gap-4 lg:order-2">
@@ -1076,7 +1078,7 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
             whoopToSession={pairings.whoopToSession}
             onLogStrength={requestLogWhoop}
           />
-          <WeeklyHrZonesPanel data={data} />
+          {!simpleMode ? <WeeklyHrZonesPanel data={data} /> : null}
         </div>
         <div
           ref={logRef}
@@ -1110,7 +1112,7 @@ function WorkoutWorkspace({ data }: { data: OSPayload }) {
             sessionToWhoop={pairings.sessionToWhoop}
             onRepeat={requestRepeat}
           />
-          <BenchmarksPanel data={data} />
+          {!simpleMode ? <BenchmarksPanel data={data} /> : null}
         </div>
       </div>
     </>
@@ -1598,8 +1600,41 @@ function ElapsedTime({ startedAt }: { startedAt: string }) {
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 15_000);
-    return () => window.clearInterval(id);
+    const isHidden = () =>
+      document.visibilityState === 'hidden' || document.documentElement.dataset.malexBg === '1';
+    let id: number | null = null;
+    const stop = () => {
+      if (id != null) {
+        window.clearInterval(id);
+        id = null;
+      }
+    };
+    const start = () => {
+      if (id != null || isHidden()) return;
+      id = window.setInterval(() => {
+        if (isHidden()) {
+          stop();
+          return;
+        }
+        setNow(Date.now());
+      }, 15_000);
+    };
+    const onVisibility = () => {
+      if (isHidden()) {
+        stop();
+      } else {
+        setNow(Date.now());
+        start();
+      }
+    };
+    start();
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('malex-desktop', onVisibility);
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('malex-desktop', onVisibility);
+    };
   }, []);
 
   const minutes = Math.max(0, Math.floor((now - Date.parse(startedAt)) / 60_000));

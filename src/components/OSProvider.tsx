@@ -4240,6 +4240,13 @@ export function OSProvider({ children }: { children: ReactNode }) {
       writeDismissedFocusId(null);
       writeUnconfirmedFocusId(session.id);
       applyActiveFocus(session, true);
+      postDesktopBridgeMessage('lockInStart', {
+        id: session.id,
+        subject: session.subject,
+        kind: session.kind,
+        mode: session.mode,
+        plannedMin: session.plannedMin,
+      });
     },
     [applyActiveFocus, data?.tasks],
   );
@@ -4252,6 +4259,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       pausedAt: new Date().toISOString(),
     };
     applyActiveFocus(next, true);
+    postDesktopBridgeMessage('lockInPause', { id: activeFocus.id });
   }, [activeFocus, applyActiveFocus]);
 
   const resumeFocus = useCallback(() => {
@@ -4262,6 +4270,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       pausedAt: null,
     };
     applyActiveFocus(next, true);
+    postDesktopBridgeMessage('lockInResume', { id: activeFocus.id });
   }, [activeFocus, applyActiveFocus]);
 
   const discardFocus = useCallback(() => {
@@ -4269,6 +4278,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
     if (outgoingId) writeDismissedFocusId(outgoingId);
     writeUnconfirmedFocusId(null);
     applyActiveFocus(null, true);
+    postDesktopBridgeMessage('lockInStop', { id: outgoingId });
   }, [activeFocus, applyActiveFocus, storedFocus]);
 
   const completeFocus = useCallback(
@@ -4322,6 +4332,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       writeDismissedFocusId(current.id);
       writeUnconfirmedFocusId(null);
       applyActiveFocus(null, true);
+      postDesktopBridgeMessage('lockInStop', { id: current.id });
       return result;
     },
     [activeFocus, applyActiveFocus, data?.tasks, data?.todayDate, logStudySession, serverData?.timezone],

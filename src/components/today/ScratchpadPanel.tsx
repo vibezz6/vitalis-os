@@ -359,7 +359,7 @@ export function ScratchpadPanel() {
     selectionRef.current = null;
     await persistBodyNow(nextBody);
     const message =
-      kind === 'task' ? 'Sent to Inbox · Undo' : kind === 'journal' ? 'Logged to Journal · Undo' : 'Saved to Vault · Undo';
+      kind === 'task' ? 'Sent to Inbox · Undo' : kind === 'journal' ? 'Logged to Journal · Undo' : 'Saved to Saved Links · Undo';
     setNotice({ message, previousBody });
   }
 
@@ -438,7 +438,7 @@ export function ScratchpadPanel() {
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => void promote('vault')}
           >
-            → Vault
+            → Save link
           </button>
         </div>
       ) : null}

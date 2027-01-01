@@ -1,5 +1,4 @@
-import { statusForDbError } from '@/lib/api/http';
-import { NextResponse } from 'next/server';
+import { statusForDbError, noStoreJson } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -35,7 +34,7 @@ const PatchCommitmentSchema = z.object({
 
 export async function GET() {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const { data, error } = await supabase
     .from('commitments')
@@ -44,18 +43,18 @@ export async function GET() {
     .order('next_due_date', { ascending: true })
     .limit(100);
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ commitments: data ?? [] });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  return noStoreJson({ commitments: data ?? [] });
 }
 
 export async function POST(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = CreateCommitmentSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid commitment fields' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid commitment fields' }, { status: 400 });
   }
 
   if (parsed.data.id) {
@@ -66,7 +65,7 @@ export async function POST(request: Request) {
       .eq('user_id', user.id)
       .maybeSingle();
     if (existing) {
-      return NextResponse.json({ commitment: existing }, { status: 200 });
+      return noStoreJson({ commitment: existing }, { status: 200 });
     }
   }
 
@@ -95,28 +94,28 @@ export async function POST(request: Request) {
         .eq('user_id', user.id)
         .maybeSingle();
       if (raced) {
-        return NextResponse.json({ commitment: raced }, { status: 200 });
+        return noStoreJson({ commitment: raced }, { status: 200 });
       }
     }
     metric('commitments.created', 1, { outcome: 'error' });
-    return NextResponse.json(
+    return noStoreJson(
       { error: error.message },
       { status: statusForDbError(error.code) },
     );
   }
 
   metric('commitments.created', 1, { outcome: 'success' });
-  return NextResponse.json({ commitment: data }, { status: 201 });
+  return noStoreJson({ commitment: data }, { status: 201 });
 }
 
 export async function PATCH(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = PatchCommitmentSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid commitment patch payload' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid commitment patch payload' }, { status: 400 });
   }
 
   const { id, ...fields } = parsed.data;
@@ -137,27 +136,27 @@ export async function PATCH(request: Request) {
 
   if (error) {
     metric('commitments.updated', 1, { outcome: 'error' });
-    return NextResponse.json(
+    return noStoreJson(
       { error: error.message },
       { status: statusForDbError(error.code) },
     );
   }
   if (!data) {
     metric('commitments.updated', 1, { outcome: 'error' });
-    return NextResponse.json({ error: 'Commitment not found' }, { status: 404 });
+    return noStoreJson({ error: 'Commitment not found' }, { status: 404 });
   }
 
   metric('commitments.updated', 1, { outcome: 'success' });
-  return NextResponse.json({ commitment: data });
+  return noStoreJson({ commitment: data });
 }
 
 export async function DELETE(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const id = new URL(request.url).searchParams.get('id');
   if (!id || !UuidString.safeParse(id).success) {
-    return NextResponse.json({ error: 'Missing or invalid id' }, { status: 400 });
+    return noStoreJson({ error: 'Missing or invalid id' }, { status: 400 });
   }
 
   const { data, error } = await supabase
@@ -170,13 +169,13 @@ export async function DELETE(request: Request) {
 
   if (error) {
     metric('commitments.deleted', 1, { outcome: 'error' });
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return noStoreJson({ error: error.message }, { status: 500 });
   }
   if (!data) {
     metric('commitments.deleted', 1, { outcome: 'error' });
-    return NextResponse.json({ error: 'Commitment not found' }, { status: 404 });
+    return noStoreJson({ error: 'Commitment not found' }, { status: 404 });
   }
 
   metric('commitments.deleted', 1, { outcome: 'success' });
-  return NextResponse.json({ deleted: true, id });
+  return noStoreJson({ deleted: true, id });
 }

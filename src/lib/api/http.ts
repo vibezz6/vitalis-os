@@ -5,8 +5,18 @@ export const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' } as cons
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-export function noStoreJson(body: unknown, status = 200): NextResponse {
-  return NextResponse.json(body, { status, headers: NO_STORE_HEADERS });
+export function noStoreJson(
+  body: unknown,
+  init: number | { status?: number; headers?: HeadersInit } = 200,
+): NextResponse {
+  if (typeof init === 'number') {
+    return NextResponse.json(body, { status: init, headers: NO_STORE_HEADERS });
+  }
+  const extra = init.headers ? Object.fromEntries(new Headers(init.headers).entries()) : undefined;
+  return NextResponse.json(body, {
+    status: init.status ?? 200,
+    headers: extra ? { ...NO_STORE_HEADERS, ...extra } : NO_STORE_HEADERS,
+  });
 }
 
 export function statusForDbError(code: string | undefined): number {

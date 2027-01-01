@@ -881,12 +881,12 @@ export function HorizonsPanel() {
 
                     <div className="border-t border-outline-subtle py-3">
                       <h3 className="flex items-baseline justify-between gap-2 font-body text-[12px] text-on-surface-muted">
-                        <span>Vault</span>
+                        <span>Saved Links</span>
                         <span className={MONO_CLASS}>{linkedVault.length}</span>
                       </h3>
                       {linkedVault.length === 0 ? (
                         <p className="mt-1 font-body text-[13px] text-on-surface-muted">
-                          No linked vault items.
+                          No saved links attached.
                         </p>
                       ) : (
                         <ul className="mt-1 flex flex-col gap-1">

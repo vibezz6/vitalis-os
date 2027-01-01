@@ -1,5 +1,4 @@
-import { statusForDbError } from '@/lib/api/http';
-import { NextResponse } from 'next/server';
+import { statusForDbError, noStoreJson } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -21,7 +20,7 @@ const CreateBenchmarkSchema = z.object({
 
 export async function GET() {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const { data, error } = await supabase
     .from('benchmarks')
@@ -30,18 +29,18 @@ export async function GET() {
     .order('day_date', { ascending: false })
     .limit(200);
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ benchmarks: data ?? [] });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  return noStoreJson({ benchmarks: data ?? [] });
 }
 
 export async function POST(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = CreateBenchmarkSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid benchmark fields' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid benchmark fields' }, { status: 400 });
   }
 
   if (parsed.data.id) {
@@ -52,7 +51,7 @@ export async function POST(request: Request) {
       .eq('user_id', user.id)
       .maybeSingle();
     if (existing) {
-      return NextResponse.json({ benchmark: existing }, { status: 200 });
+      return noStoreJson({ benchmark: existing }, { status: 200 });
     }
   }
 
@@ -80,27 +79,27 @@ export async function POST(request: Request) {
         .eq('user_id', user.id)
         .maybeSingle();
       if (raced) {
-        return NextResponse.json({ benchmark: raced }, { status: 200 });
+        return noStoreJson({ benchmark: raced }, { status: 200 });
       }
     }
     metric('benchmarks.logged', 1, { outcome: 'error' });
-    return NextResponse.json(
+    return noStoreJson(
       { error: error.message },
       { status: statusForDbError(error.code) },
     );
   }
 
   metric('benchmarks.logged', 1, { outcome: 'success' });
-  return NextResponse.json({ benchmark: data }, { status: 201 });
+  return noStoreJson({ benchmark: data }, { status: 201 });
 }
 
 export async function DELETE(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const id = new URL(request.url).searchParams.get('id');
   if (!id || !UuidString.safeParse(id).success) {
-    return NextResponse.json({ error: 'Missing or invalid id' }, { status: 400 });
+    return noStoreJson({ error: 'Missing or invalid id' }, { status: 400 });
   }
 
   const { data, error } = await supabase
@@ -113,13 +112,13 @@ export async function DELETE(request: Request) {
 
   if (error) {
     metric('benchmarks.deleted', 1, { outcome: 'error' });
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return noStoreJson({ error: error.message }, { status: 500 });
   }
   if (!data) {
     metric('benchmarks.deleted', 1, { outcome: 'error' });
-    return NextResponse.json({ error: 'Benchmark not found' }, { status: 404 });
+    return noStoreJson({ error: 'Benchmark not found' }, { status: 404 });
   }
 
   metric('benchmarks.deleted', 1, { outcome: 'success' });
-  return NextResponse.json({ deleted: true, id });
+  return noStoreJson({ deleted: true, id });
 }

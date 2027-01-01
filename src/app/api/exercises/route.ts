@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { noStoreJson } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -15,7 +15,7 @@ const CreateExerciseSchema = z.object({
 
 export async function GET() {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const { data, error } = await supabase
     .from('custom_exercises')
@@ -23,18 +23,18 @@ export async function GET() {
     .eq('user_id', user.id)
     .order('created_at', { ascending: false });
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ exercises: data ?? [] });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  return noStoreJson({ exercises: data ?? [] });
 }
 
 export async function POST(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = CreateExerciseSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid exercise fields' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid exercise fields' }, { status: 400 });
   }
 
   const baseSlug = parsed.data.name
@@ -56,19 +56,19 @@ export async function POST(request: Request) {
 
   if (error) {
     metric('exercises.created', 1, { outcome: 'error' });
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return noStoreJson({ error: error.message }, { status: 500 });
   }
 
   metric('exercises.created', 1, { outcome: 'success' });
-  return NextResponse.json({ exercise: data }, { status: 201 });
+  return noStoreJson({ exercise: data }, { status: 201 });
 }
 
 export async function DELETE(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const id = new URL(request.url).searchParams.get('id');
-  if (!id) return NextResponse.json({ error: 'Missing id' }, { status: 400 });
+  if (!id) return noStoreJson({ error: 'Missing id' }, { status: 400 });
 
   const { error } = await supabase
     .from('custom_exercises')
@@ -76,6 +76,6 @@ export async function DELETE(request: Request) {
     .eq('id', id)
     .eq('user_id', user.id);
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ deleted: true, id });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  return noStoreJson({ deleted: true, id });
 }

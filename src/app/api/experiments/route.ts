@@ -1,5 +1,4 @@
-import { statusForDbError } from '@/lib/api/http';
-import { NextResponse } from 'next/server';
+import { statusForDbError, noStoreJson } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -41,7 +40,7 @@ const PatchExperimentSchema = z.discriminatedUnion('action', [
 
 export async function GET() {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const [experimentsRes, daysRes] = await Promise.all([
     supabase
@@ -59,13 +58,13 @@ export async function GET() {
   ]);
 
   if (experimentsRes.error) {
-    return NextResponse.json({ error: experimentsRes.error.message }, { status: 500 });
+    return noStoreJson({ error: experimentsRes.error.message }, { status: 500 });
   }
   if (daysRes.error) {
-    return NextResponse.json({ error: daysRes.error.message }, { status: 500 });
+    return noStoreJson({ error: daysRes.error.message }, { status: 500 });
   }
 
-  return NextResponse.json({
+  return noStoreJson({
     experiments: experimentsRes.data ?? [],
     experimentDays: daysRes.data ?? [],
   });
@@ -73,12 +72,12 @@ export async function GET() {
 
 export async function POST(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = CreateExperimentSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid experiment fields' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid experiment fields' }, { status: 400 });
   }
 
   if (parsed.data.id) {
@@ -89,7 +88,7 @@ export async function POST(request: Request) {
       .eq('user_id', user.id)
       .maybeSingle();
     if (existing) {
-      return NextResponse.json({ experiment: existing }, { status: 200 });
+      return noStoreJson({ experiment: existing }, { status: 200 });
     }
   }
 
@@ -118,28 +117,28 @@ export async function POST(request: Request) {
         .eq('user_id', user.id)
         .maybeSingle();
       if (raced) {
-        return NextResponse.json({ experiment: raced }, { status: 200 });
+        return noStoreJson({ experiment: raced }, { status: 200 });
       }
     }
     metric('experiments.created', 1, { outcome: 'error' });
-    return NextResponse.json(
+    return noStoreJson(
       { error: error.message },
       { status: statusForDbError(error.code) },
     );
   }
 
   metric('experiments.created', 1, { outcome: 'success' });
-  return NextResponse.json({ experiment: data }, { status: 201 });
+  return noStoreJson({ experiment: data }, { status: 201 });
 }
 
 export async function PATCH(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = PatchExperimentSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid experiment patch payload' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid experiment patch payload' }, { status: 400 });
   }
 
   const payload = parsed.data;
@@ -165,18 +164,18 @@ export async function PATCH(request: Request) {
 
     if (error) {
       metric('experiments.updated', 1, { outcome: 'error' });
-      return NextResponse.json(
+      return noStoreJson(
         { error: error.message },
         { status: statusForDbError(error.code) },
       );
     }
     if (!data) {
       metric('experiments.updated', 1, { outcome: 'error' });
-      return NextResponse.json({ error: 'Experiment not found' }, { status: 404 });
+      return noStoreJson({ error: 'Experiment not found' }, { status: 404 });
     }
 
     metric('experiments.updated', 1, { outcome: 'success' });
-    return NextResponse.json({ experiment: data });
+    return noStoreJson({ experiment: data });
   }
 
   const { data, error } = await supabase.rpc('log_experiment_day', {
@@ -188,23 +187,23 @@ export async function PATCH(request: Request) {
 
   if (error || !data) {
     metric('experiments.day_logged', 1, { outcome: 'error' });
-    return NextResponse.json(
+    return noStoreJson(
       { error: error?.message || 'Could not log experiment day' },
       { status: statusForDbError(error?.code) },
     );
   }
 
   metric('experiments.day_logged', 1, { outcome: 'success' });
-  return NextResponse.json({ day: data });
+  return noStoreJson({ day: data });
 }
 
 export async function DELETE(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const id = new URL(request.url).searchParams.get('id');
   if (!id || !UuidString.safeParse(id).success) {
-    return NextResponse.json({ error: 'Missing or invalid id' }, { status: 400 });
+    return noStoreJson({ error: 'Missing or invalid id' }, { status: 400 });
   }
 
   const { data, error } = await supabase
@@ -217,13 +216,13 @@ export async function DELETE(request: Request) {
 
   if (error) {
     metric('experiments.deleted', 1, { outcome: 'error' });
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return noStoreJson({ error: error.message }, { status: 500 });
   }
   if (!data) {
     metric('experiments.deleted', 1, { outcome: 'error' });
-    return NextResponse.json({ error: 'Experiment not found' }, { status: 404 });
+    return noStoreJson({ error: 'Experiment not found' }, { status: 404 });
   }
 
   metric('experiments.deleted', 1, { outcome: 'success' });
-  return NextResponse.json({ deleted: true, id });
+  return noStoreJson({ deleted: true, id });
 }

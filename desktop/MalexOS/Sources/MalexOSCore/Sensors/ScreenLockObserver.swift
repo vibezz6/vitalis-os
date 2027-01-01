@@ -1,14 +1,18 @@
+import AppKit
 import CoreGraphics
 import Foundation
 
 @MainActor
 public final class ScreenLockObserver: ScreenLockObserving {
     public private(set) var isLocked: Bool = false
+    public var isPollingTimerActive: Bool { pollTimer != nil }
 
     private let onLocked: () -> Void
     private let onUnlocked: () -> Void
     private var observers: [NSObjectProtocol] = []
+    private var workspaceObservers: [NSObjectProtocol] = []
     private var pollTimer: Timer?
+    private var screensAsleep: Bool = false
     private var lastTransitionAt: Date?
     private var lastTransitionLocked: Bool?
     private let debounceInterval: TimeInterval = 1.0
@@ -21,6 +25,7 @@ public final class ScreenLockObserver: ScreenLockObserving {
 
     public func start() {
         stop()
+        screensAsleep = false
         let center = DistributedNotificationCenter.default()
         observers.append(center.addObserver(
             forName: Notification.Name("com.apple.screenIsLocked"),
@@ -40,6 +45,25 @@ public final class ScreenLockObserver: ScreenLockObserving {
                 self?.apply(locked: false)
             }
         })
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        workspaceObservers.append(wsCenter.addObserver(
+            forName: NSWorkspace.screensDidSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleScreensDidSleep()
+            }
+        })
+        workspaceObservers.append(wsCenter.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleScreensDidWake()
+            }
+        })
         startPollTimer()
         pollSessionLockState()
     }
@@ -50,8 +74,12 @@ public final class ScreenLockObserver: ScreenLockObserving {
             center.removeObserver(observer)
         }
         observers.removeAll()
-        pollTimer?.invalidate()
-        pollTimer = nil
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        for observer in workspaceObservers {
+            wsCenter.removeObserver(observer)
+        }
+        workspaceObservers.removeAll()
+        stopPollTimer()
     }
 
     deinit {
@@ -59,10 +87,28 @@ public final class ScreenLockObserver: ScreenLockObserving {
         for observer in observers {
             center.removeObserver(observer)
         }
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        for observer in workspaceObservers {
+            wsCenter.removeObserver(observer)
+        }
         pollTimer?.invalidate()
     }
 
+    public func handleScreensDidSleep() {
+        screensAsleep = true
+        stopPollTimer()
+    }
+
+    public func handleScreensDidWake() {
+        screensAsleep = false
+        if !observers.isEmpty {
+            startPollTimer()
+        }
+        pollSessionLockState()
+    }
+
     private func startPollTimer() {
+        guard !screensAsleep, pollTimer == nil else { return }
         let timer = Timer(timeInterval: pollInterval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.pollSessionLockState()
@@ -71,6 +117,11 @@ public final class ScreenLockObserver: ScreenLockObserving {
         timer.tolerance = 10.0
         RunLoop.main.add(timer, forMode: .common)
         pollTimer = timer
+    }
+
+    private func stopPollTimer() {
+        pollTimer?.invalidate()
+        pollTimer = nil
     }
 
     private func pollSessionLockState() {

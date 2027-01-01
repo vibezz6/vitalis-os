@@ -34,6 +34,7 @@ export const POST = handleSchedule(async () => {
     }
 
     const nowMs = Date.now();
+    let failedUsers = 0;
     for (const row of connections ?? []) {
       if (row.last_sync_error_code === 'reconnect_required') {
         continue;
@@ -51,7 +52,15 @@ export const POST = handleSchedule(async () => {
         if (err instanceof WhoopSyncError && err.code === 'sync_in_progress') {
           continue;
         }
+        failedUsers += 1;
+        console.error(
+          'WHOOP reconcile user sync failed:',
+          err instanceof WhoopSyncError ? err.code : err instanceof Error ? err.message : 'unknown',
+        );
       }
+    }
+    if (failedUsers > 0) {
+      outcome = 'partial_error';
     }
   } catch (err) {
     outcome = 'error';

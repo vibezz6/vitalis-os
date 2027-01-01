@@ -1,5 +1,4 @@
-import { statusForDbError } from '@/lib/api/http';
-import { NextResponse } from 'next/server';
+import { statusForDbError, noStoreJson } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -18,7 +17,7 @@ const UpsertReviewSchema = z.object({
 
 export async function GET() {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const { data, error } = await supabase
     .from('weekly_reviews')
@@ -27,18 +26,18 @@ export async function GET() {
     .order('week_start_date', { ascending: false })
     .limit(104);
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ reviews: data ?? [] });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  return noStoreJson({ reviews: data ?? [] });
 }
 
 export async function POST(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = UpsertReviewSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid weekly review fields' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid weekly review fields' }, { status: 400 });
   }
 
   const { data, error } = await supabase.rpc('upsert_weekly_review', {
@@ -51,23 +50,23 @@ export async function POST(request: Request) {
 
   if (error || !data) {
     metric('reviews.saved', 1, { outcome: 'error' });
-    return NextResponse.json(
+    return noStoreJson(
       { error: error?.message || 'Could not save weekly review' },
       { status: statusForDbError(error?.code) },
     );
   }
 
   metric('reviews.saved', 1, { outcome: 'success' });
-  return NextResponse.json({ review: data }, { status: 200 });
+  return noStoreJson({ review: data }, { status: 200 });
 }
 
 export async function DELETE(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const weekStartDate = new URL(request.url).searchParams.get('week_start_date');
   if (!weekStartDate || !DateString.safeParse(weekStartDate).success) {
-    return NextResponse.json({ error: 'Missing or invalid week_start_date' }, { status: 400 });
+    return noStoreJson({ error: 'Missing or invalid week_start_date' }, { status: 400 });
   }
 
   const { data, error } = await supabase
@@ -78,7 +77,7 @@ export async function DELETE(request: Request) {
     .select('week_start_date')
     .maybeSingle();
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  if (!data) return NextResponse.json({ error: 'Weekly review not found' }, { status: 404 });
-  return NextResponse.json({ deleted: true, week_start_date: weekStartDate });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (!data) return noStoreJson({ error: 'Weekly review not found' }, { status: 404 });
+  return noStoreJson({ deleted: true, week_start_date: weekStartDate });
 }

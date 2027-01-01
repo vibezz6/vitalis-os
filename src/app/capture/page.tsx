@@ -182,13 +182,13 @@ function CaptureForm({
   if (saved) {
     return (
       <section className="mx-auto mt-6 w-full max-w-lg rounded-2xl border border-outline-subtle bg-surface p-6">
-        <p className="font-headline text-[20px] text-on-surface">Saved to Vault</p>
+        <p className="font-headline text-[20px] text-on-surface">Saved to Saved Links</p>
         <p className="mt-2 font-body text-[14px] text-on-surface-variant">
-          The clip is queued and ready whenever you want to read it.
+          The link is saved in your Journal under Saved Links.
         </p>
         <div className="mt-5 flex flex-wrap items-center gap-2">
-          <Link href="/today?view=vault" className={PRIMARY_PILL_CLASS}>
-            Open Vault →
+          <Link href="/journal?tab=saved" className={PRIMARY_PILL_CLASS}>
+            Open Saved Links →
           </Link>
           <Link href="/" className={SECONDARY_PILL_CLASS}>
             Go Home
@@ -204,7 +204,7 @@ function CaptureForm({
   return (
     <section className="mx-auto mt-6 w-full max-w-lg rounded-2xl border border-outline-subtle bg-surface p-6">
       <p className="font-mono text-[11px] text-on-surface-muted">Web clipper</p>
-      <h1 className="mt-1 font-headline text-[28px] leading-[34px] text-on-surface">Save to Vault</h1>
+      <h1 className="mt-1 font-headline text-[28px] leading-[34px] text-on-surface">Save a link</h1>
       <p className="mt-1.5 font-body text-[14px] text-on-surface-variant">
         Capture a link, title, and a short note. Shared pages land here automatically.
       </p>
@@ -329,12 +329,12 @@ function CaptureForm({
 
         {!data ? (
           <p role="status" className="font-body text-[12px] text-on-surface-muted">
-            Loading vault…
+            Loading saved links…
           </p>
         ) : null}
 
         <button type="submit" disabled={!canSave} className={`${PRIMARY_PILL_CLASS} w-full sm:w-auto`}>
-          {saving ? 'Saving…' : 'Save to Vault'}
+          {saving ? 'Saving…' : 'Save link'}
         </button>
       </form>
     </section>

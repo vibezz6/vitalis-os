@@ -1,5 +1,4 @@
-import { statusForDbError } from '@/lib/api/http';
-import { NextResponse } from 'next/server';
+import { statusForDbError, noStoreJson } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -30,7 +29,7 @@ const PatchHabitSchema = z.object({
 
 export async function GET() {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const { data, error } = await supabase
     .from('habits')
@@ -40,18 +39,18 @@ export async function GET() {
     .order('created_at', { ascending: true })
     .limit(80);
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ habits: data ?? [] });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  return noStoreJson({ habits: data ?? [] });
 }
 
 export async function POST(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = CreateHabitSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid habit fields' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid habit fields' }, { status: 400 });
   }
 
   if (parsed.data.id) {
@@ -62,7 +61,7 @@ export async function POST(request: Request) {
       .eq('user_id', user.id)
       .maybeSingle();
     if (existing) {
-      return NextResponse.json({ habit: existing }, { status: 200 });
+      return noStoreJson({ habit: existing }, { status: 200 });
     }
   }
 
@@ -92,34 +91,34 @@ export async function POST(request: Request) {
         .eq('user_id', user.id)
         .maybeSingle();
       if (raced) {
-        return NextResponse.json({ habit: raced }, { status: 200 });
+        return noStoreJson({ habit: raced }, { status: 200 });
       }
     }
     metric('habits.created', 1, { outcome: 'error' });
     if (error.code === '23505') {
-      return NextResponse.json(
+      return noStoreJson(
         { error: 'An active habit with that name already exists.' },
         { status: 409 },
       );
     }
-    return NextResponse.json(
+    return noStoreJson(
       { error: error.message },
       { status: statusForDbError(error.code) },
     );
   }
 
   metric('habits.created', 1, { outcome: 'success' });
-  return NextResponse.json({ habit: data }, { status: 201 });
+  return noStoreJson({ habit: data }, { status: 201 });
 }
 
 export async function PATCH(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = PatchHabitSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid habit update' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid habit update' }, { status: 400 });
   }
 
   const { data: existing, error: existingError } = await supabase
@@ -130,9 +129,9 @@ export async function PATCH(request: Request) {
     .maybeSingle();
 
   if (existingError) {
-    return NextResponse.json({ error: existingError.message }, { status: 500 });
+    return noStoreJson({ error: existingError.message }, { status: 500 });
   }
-  if (!existing) return NextResponse.json({ error: 'Habit not found' }, { status: 404 });
+  if (!existing) return noStoreJson({ error: 'Habit not found' }, { status: 404 });
 
   const nextCadence = parsed.data.cadence ?? existing.cadence;
   let nextTarget = parsed.data.target_days_per_week ?? existing.target_days_per_week;
@@ -166,30 +165,30 @@ export async function PATCH(request: Request) {
 
   if (error) {
     if (error.code === '23505') {
-      return NextResponse.json(
+      return noStoreJson(
         { error: 'An active habit with that name already exists.' },
         { status: 409 },
       );
     }
-    return NextResponse.json(
+    return noStoreJson(
       { error: error.message },
       { status: statusForDbError(error.code) },
     );
   }
-  if (!data) return NextResponse.json({ error: 'Habit not found' }, { status: 404 });
-  return NextResponse.json({ habit: data });
+  if (!data) return noStoreJson({ error: 'Habit not found' }, { status: 404 });
+  return noStoreJson({ habit: data });
 }
 
 export async function DELETE(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const url = new URL(request.url);
   const id = url.searchParams.get('id');
   const hard = url.searchParams.get('hard') === '1';
 
   if (!id || !UuidString.safeParse(id).success) {
-    return NextResponse.json({ error: 'Missing or invalid id' }, { status: 400 });
+    return noStoreJson({ error: 'Missing or invalid id' }, { status: 400 });
   }
 
   if (hard) {
@@ -201,9 +200,9 @@ export async function DELETE(request: Request) {
       .select('id')
       .maybeSingle();
 
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    if (!data) return NextResponse.json({ error: 'Habit not found' }, { status: 404 });
-    return NextResponse.json({ deleted: true, id });
+    if (error) return noStoreJson({ error: error.message }, { status: 500 });
+    if (!data) return noStoreJson({ error: 'Habit not found' }, { status: 404 });
+    return noStoreJson({ deleted: true, id });
   }
 
   const { data, error } = await supabase
@@ -214,7 +213,7 @@ export async function DELETE(request: Request) {
     .select('*')
     .maybeSingle();
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  if (!data) return NextResponse.json({ error: 'Habit not found' }, { status: 404 });
-  return NextResponse.json({ habit: data });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (!data) return noStoreJson({ error: 'Habit not found' }, { status: 404 });
+  return noStoreJson({ habit: data });
 }

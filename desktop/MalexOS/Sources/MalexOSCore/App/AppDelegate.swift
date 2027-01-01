@@ -13,7 +13,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
     private var dispatcher: QuickActionDispatcher?
     private var statusItem: StatusItemController?
     private var spotlight: SpotlightHUDController?
-    private var focusPill: FloatingFocusPillController?
     private var activityMonitor: ActivityMonitorService?
     private var hotKeyCenter: HotKeyCenter?
     private var ocr: ScreenOCRService?
@@ -375,29 +374,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             }
         )
         self.spotlight = spotlight
-
-        let focusPill = FloatingFocusPillController(
-            onPauseResume: { [weak self] in
-                Task { @MainActor in
-                    _ = await self?.dispatcher?.pauseOrResumeFocus(currentStatus: self?.poller?.latestStatus)
-                }
-            },
-            onStop: { [weak self] in
-                Task { @MainActor in
-                    _ = await self?.dispatcher?.stopFocus(rating: nil)
-                }
-            },
-            onStopWithRating: { [weak self] rating in
-                Task { @MainActor in
-                    _ = await self?.dispatcher?.stopFocus(rating: rating)
-                }
-            },
-            onOpenMain: { [weak self] in
-                self?.mainWindow?.showMainWindow()
-            }
-        )
-        focusPill.setEnabled(false)
-        self.focusPill = focusPill
 
         let frontmostTracker = FrontmostAppTracker()
         frontmostTracker.start()
@@ -873,7 +849,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         focusIdle?.handleStatus(status)
         spotlight?.updateHabits(status.habits.items)
         spotlight?.updateOpenMits(status.tasks.resolvedOpenMits, localHour: status.circadian.localHour)
-        focusPill?.update(status: status)
+        topLockInBar?.updateFromServerStatus(status)
     }
 
     private func undoLastBottle() async {
@@ -1131,6 +1107,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             let plannedMin = payload["plannedMin"] as? Int
             _ = lockInEngine?.start(customSubject: subject, kind: kind, mode: mode, plannedMin: plannedMin)
             topLockInBar?.refresh()
+        case "lockInPause":
+            lockInEngine?.pause()
+            topLockInBar?.refresh()
+        case "lockInResume":
+            lockInEngine?.resume()
+            topLockInBar?.refresh()
         case "lockInStop":
             _ = lockInEngine?.finish(focusRating: nil, notes: nil)
             topLockInBar?.refresh()
@@ -1194,13 +1176,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             topLockInBar?.refresh()
             toast?.show("Kept off-screen time · Lock-In resumed")
         case .pauseResumeFocus:
+            if lockInEngine?.phase == .running {
+                lockInEngine?.pause()
+                topLockInBar?.refresh()
+            } else if lockInEngine?.phase == .paused {
+                lockInEngine?.resume()
+                topLockInBar?.refresh()
+            }
             Task { @MainActor in _ = await self.dispatcher?.pauseOrResumeFocus(currentStatus: self.poller?.latestStatus) }
         case .stopFocus(let rating):
             _ = lockInEngine?.finish(focusRating: rating, notes: nil)
+            topLockInBar?.refresh()
             Task { @MainActor in _ = await self.dispatcher?.stopFocus(rating: rating) }
         case .extendFocus(let minutes):
             Task { @MainActor in await self.performExtendFocus(minutes: minutes) }
         case .startMitFocus(let title, let taskId):
+            _ = lockInEngine?.start(customSubject: title, kind: "deep_work", mode: "countdown", plannedMin: 50, taskId: taskId)
+            topLockInBar?.refresh()
             Task { @MainActor in
                 _ = await self.dispatcher?.startFocus(
                     subject: title,

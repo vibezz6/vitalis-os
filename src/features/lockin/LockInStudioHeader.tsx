@@ -80,13 +80,6 @@ export function LockInStudioHeader() {
       kind: preset.kind,
       subject,
     });
-    postDesktopBridgeMessage('lockInStart', {
-      presetKey: showCustomInput ? 'custom' : preset.key,
-      subject,
-      kind: preset.kind,
-      mode: preset.defaultMode,
-      plannedMin: preset.defaultMode === 'stopwatch' ? null : preset.defaultPlannedMin,
-    });
     showToast({ message: `Lock-In started · ${subject}` });
   }
 
@@ -94,7 +87,6 @@ export function LockInStudioHeader() {
     if (!activeFocus || submitting) return;
     setSubmitting(true);
     try {
-      postDesktopBridgeMessage('lockInStop', { id: activeFocus.id });
       const res = await completeFocus({ focusRating: 5 });
       if (res.ok) {
         showToast({ message: `Session verified & logged · ${activeFocus.subject}` });

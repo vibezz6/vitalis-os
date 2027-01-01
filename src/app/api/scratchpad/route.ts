@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { noStoreJson } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -9,7 +9,7 @@ const PatchScratchpadSchema = z.object({
 
 export async function GET() {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const { data, error } = await supabase
     .from('scratchpad')
@@ -17,18 +17,18 @@ export async function GET() {
     .eq('user_id', user.id)
     .maybeSingle();
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ scratchpad: data ?? null });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  return noStoreJson({ scratchpad: data ?? null });
 }
 
 export async function PATCH(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = PatchScratchpadSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid scratchpad payload' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid scratchpad payload' }, { status: 400 });
   }
 
   const nowIso = new Date().toISOString();
@@ -43,9 +43,9 @@ export async function PATCH(request: Request) {
 
   if (error) {
     metric('scratchpad.saved', 1, { outcome: 'error' });
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return noStoreJson({ error: error.message }, { status: 500 });
   }
 
   metric('scratchpad.saved', 1, { outcome: 'success' });
-  return NextResponse.json({ scratchpad: data });
+  return noStoreJson({ scratchpad: data });
 }

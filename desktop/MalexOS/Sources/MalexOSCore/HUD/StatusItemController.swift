@@ -777,7 +777,7 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
     private func handleToggleFocusPill() {
         model.focusPillEnabled.toggle()
         onToggleFocusPill()
-        showFeedback(model.focusPillEnabled ? "Focus Pill on" : "Focus Pill off")
+        showFeedback(model.focusPillEnabled ? "Top Lock-In Bar on" : "Top Lock-In Bar off")
     }
 
     private func handleOpenSpotlight() {

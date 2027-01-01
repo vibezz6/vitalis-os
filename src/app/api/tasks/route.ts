@@ -1,5 +1,4 @@
-import { statusForDbError } from '@/lib/api/http';
-import { NextResponse } from 'next/server';
+import { statusForDbError, noStoreJson } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -114,7 +113,7 @@ function withPrioritizedTask<T extends { id: string }>(rows: T[] | null, priorit
 
 export async function GET() {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const { data: profile } = await supabase
     .from('profiles')
@@ -133,18 +132,18 @@ export async function GET() {
     .order('created_at', { ascending: false })
     .limit(400);
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ tasks: data ?? [] });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  return noStoreJson({ tasks: data ?? [] });
 }
 
 export async function POST(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = CreateTaskSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid task fields' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid task fields' }, { status: 400 });
   }
 
   if (parsed.data.id) {
@@ -155,7 +154,7 @@ export async function POST(request: Request) {
       .eq('user_id', user.id)
       .maybeSingle();
     if (existing) {
-      return NextResponse.json({ task: existing }, { status: 200 });
+      return noStoreJson({ task: existing }, { status: 200 });
     }
   }
 
@@ -198,11 +197,11 @@ export async function POST(request: Request) {
         .eq('user_id', user.id)
         .maybeSingle();
       if (raced) {
-        return NextResponse.json({ task: raced }, { status: 200 });
+        return noStoreJson({ task: raced }, { status: 200 });
       }
     }
     metric('tasks.created', 1, { outcome: 'error' });
-    return NextResponse.json(
+    return noStoreJson(
       { error: error.message },
       { status: statusForDbError(error.code) },
     );
@@ -210,7 +209,7 @@ export async function POST(request: Request) {
 
   if (!wantsPriority) {
     metric('tasks.created', 1, { outcome: 'success' });
-    return NextResponse.json({ task: data }, { status: 201 });
+    return noStoreJson({ task: data }, { status: 201 });
   }
 
   const { data: prioritized, error: priorityError } = await supabase.rpc('set_task_priority', {
@@ -222,7 +221,7 @@ export async function POST(request: Request) {
   if (priorityError || !prioritized) {
     await supabase.from('tasks').delete().eq('id', data.id).eq('user_id', user.id);
     metric('tasks.created', 1, { outcome: 'error' });
-    return NextResponse.json(
+    return noStoreJson(
       { error: priorityError?.message || 'Could not set task priority' },
       { status: statusForDbError(priorityError?.code) },
     );
@@ -235,11 +234,11 @@ export async function POST(request: Request) {
   );
   if (scopeError) {
     metric('tasks.created', 1, { outcome: 'error' });
-    return NextResponse.json({ error: scopeError.message }, { status: 500 });
+    return noStoreJson({ error: scopeError.message }, { status: 500 });
   }
 
   metric('tasks.created', 1, { outcome: 'success' });
-  return NextResponse.json(
+  return noStoreJson(
     { task: prioritized, tasks: withPrioritizedTask(refreshedScopeTasks, prioritized) },
     { status: 201 },
   );
@@ -247,12 +246,12 @@ export async function POST(request: Request) {
 
 export async function PATCH(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = PatchTaskSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid task patch payload' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid task patch payload' }, { status: 400 });
   }
 
   const payload = parsed.data;
@@ -291,13 +290,13 @@ export async function PATCH(request: Request) {
       .maybeSingle();
 
     if (error) {
-      return NextResponse.json(
+      return noStoreJson(
         { error: error.message },
         { status: statusForDbError(error.code) },
       );
     }
-    if (!data) return NextResponse.json({ error: 'Task not found' }, { status: 404 });
-    return NextResponse.json({ task: data });
+    if (!data) return noStoreJson({ error: 'Task not found' }, { status: 404 });
+    return noStoreJson({ task: data });
   }
 
   if (payload.action === 'complete') {
@@ -309,7 +308,7 @@ export async function PATCH(request: Request) {
 
     if (error || !data) {
       metric('tasks.completed', 1, { outcome: 'error' });
-      return NextResponse.json(
+      return noStoreJson(
         { error: error?.message || 'Could not update task completion' },
         { status: statusForDbError(error?.code) },
       );
@@ -331,7 +330,7 @@ export async function PATCH(request: Request) {
     }
 
     metric('tasks.completed', 1, { outcome: 'success' });
-    return NextResponse.json({ task: data, spawnedTask, removedSpawnId });
+    return noStoreJson({ task: data, spawnedTask, removedSpawnId });
   }
 
   if (payload.action === 'priority') {
@@ -342,7 +341,7 @@ export async function PATCH(request: Request) {
     });
 
     if (error || !data) {
-      return NextResponse.json(
+      return noStoreJson(
         { error: error?.message || 'Could not set task priority' },
         { status: statusForDbError(error?.code) },
       );
@@ -354,9 +353,9 @@ export async function PATCH(request: Request) {
       data.scheduled_date,
     );
     if (scopeError) {
-      return NextResponse.json({ error: scopeError.message }, { status: 500 });
+      return noStoreJson({ error: scopeError.message }, { status: 500 });
     }
-    return NextResponse.json({ task: data, tasks: withPrioritizedTask(refreshedScopeTasks, data) });
+    return noStoreJson({ task: data, tasks: withPrioritizedTask(refreshedScopeTasks, data) });
   }
 
   if (payload.action === 'reorder') {
@@ -365,12 +364,12 @@ export async function PATCH(request: Request) {
     });
 
     if (error) {
-      return NextResponse.json(
+      return noStoreJson(
         { error: error.message },
         { status: statusForDbError(error.code) },
       );
     }
-    return NextResponse.json({ tasks: data ?? [] });
+    return noStoreJson({ tasks: data ?? [] });
   }
 
   const { data, error } = await supabase.rpc('rollover_open_tasks', {
@@ -378,21 +377,21 @@ export async function PATCH(request: Request) {
   });
 
   if (error) {
-    return NextResponse.json(
+    return noStoreJson(
       { error: error.message },
       { status: statusForDbError(error.code) },
     );
   }
-  return NextResponse.json({ tasks: data ?? [] });
+  return noStoreJson({ tasks: data ?? [] });
 }
 
 export async function DELETE(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const id = new URL(request.url).searchParams.get('id');
   if (!id || !UuidString.safeParse(id).success) {
-    return NextResponse.json({ error: 'Missing or invalid id' }, { status: 400 });
+    return noStoreJson({ error: 'Missing or invalid id' }, { status: 400 });
   }
 
   const { data, error } = await supabase
@@ -403,7 +402,7 @@ export async function DELETE(request: Request) {
     .select('id')
     .maybeSingle();
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  if (!data) return NextResponse.json({ error: 'Task not found' }, { status: 404 });
-  return NextResponse.json({ deleted: true, id });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (!data) return noStoreJson({ error: 'Task not found' }, { status: 404 });
+  return noStoreJson({ deleted: true, id });
 }

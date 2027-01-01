@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { noStoreJson } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -52,7 +52,7 @@ const PatchStudySchema = CreateStudySchema.omit({ id: true }).partial().extend({
 
 export async function GET(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const dayDate = new URL(request.url).searchParams.get('day_date');
   let query = supabase
@@ -68,18 +68,18 @@ export async function GET(request: Request) {
   }
 
   const { data, error } = await query;
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ sessions: data ?? [] });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  return noStoreJson({ sessions: data ?? [] });
 }
 
 export async function POST(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = CreateStudySchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid study session fields' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid study session fields' }, { status: 400 });
   }
 
   if (parsed.data.id) {
@@ -90,7 +90,7 @@ export async function POST(request: Request) {
       .eq('user_id', user.id)
       .maybeSingle();
     if (existing) {
-      return NextResponse.json({ session: existing }, { status: 200 });
+      return noStoreJson({ session: existing }, { status: 200 });
     }
   }
 
@@ -131,25 +131,25 @@ export async function POST(request: Request) {
         .eq('user_id', user.id)
         .maybeSingle();
       if (raced) {
-        return NextResponse.json({ session: raced }, { status: 200 });
+        return noStoreJson({ session: raced }, { status: 200 });
       }
     }
     metric('study.logged', 1, { outcome: 'error' });
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return noStoreJson({ error: error.message }, { status: 500 });
   }
 
   metric('study.logged', 1, { outcome: 'success' });
-  return NextResponse.json({ session: data }, { status: 201 });
+  return noStoreJson({ session: data }, { status: 201 });
 }
 
 export async function PATCH(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = PatchStudySchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid study session update' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid study session update' }, { status: 400 });
   }
 
   const { id, ...patch } = parsed.data;
@@ -161,16 +161,16 @@ export async function PATCH(request: Request) {
     .select('*')
     .single();
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ session: data });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  return noStoreJson({ session: data });
 }
 
 export async function DELETE(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const id = new URL(request.url).searchParams.get('id');
-  if (!id) return NextResponse.json({ error: 'Missing id' }, { status: 400 });
+  if (!id) return noStoreJson({ error: 'Missing id' }, { status: 400 });
 
   const { error } = await supabase
     .from('study_sessions')
@@ -178,6 +178,6 @@ export async function DELETE(request: Request) {
     .eq('id', id)
     .eq('user_id', user.id);
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ deleted: true, id });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  return noStoreJson({ deleted: true, id });
 }

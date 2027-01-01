@@ -26,7 +26,9 @@ import {
   SEGMENTED_WRAP_CLASS,
 } from '@/components/ui/tokens';
 import { formatDateShort, getClientTodayDate } from '@/lib/format';
+import { DEFAULT_LOCK_IN_PRESETS, sanitizeLockInPresets } from '@/lib/lockin/presets';
 import { buildSearchIndex, querySearchIndex, type OSSearchResult } from '@/lib/os/search';
+import { useSimpleMode } from '@/lib/ui/simple-mode';
 import type { Goal, Task, VaultKind } from '@/types/os';
 
 const PILL_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full border border-outline-subtle bg-surface px-3 font-body text-[12px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`;
@@ -61,7 +63,7 @@ const SEARCH_GROUP_ORDER = [
   'Commands',
   'Tasks',
   'Journal',
-  'Vault',
+  'Saved Links',
   'Focus',
   'Workout',
   'Horizons',
@@ -80,7 +82,7 @@ function searchGroupLabel(row: PaletteRow): string {
     case 'review':
       return 'Journal';
     case 'vault':
-      return 'Vault';
+      return 'Saved Links';
     case 'study':
       return 'Focus';
     case 'workout':
@@ -97,7 +99,7 @@ function searchGroupLabel(row: PaletteRow): string {
     case 'commitment':
       return 'Commitments';
     default:
-      return 'Vault';
+      return 'Saved Links';
   }
 }
 
@@ -269,7 +271,9 @@ export function QuickCapturePalette({
     completeFocus,
     discardFocus,
     syncWhoop,
+    updateProfile,
   } = useOS();
+  const { simpleMode, setSimpleMode } = useSimpleMode();
   const titleId = useId();
   const noteInputId = useId();
   const searchInputId = useId();
@@ -376,6 +380,25 @@ export function QuickCapturePalette({
       });
     }
     if (!activeFocus) {
+      const presets = data?.profile.lock_in_presets
+        ? sanitizeLockInPresets(data.profile.lock_in_presets)
+        : [...DEFAULT_LOCK_IN_PRESETS];
+      for (const preset of presets.slice(0, 2)) {
+        list.push({
+          id: `cmd-lockin-${preset.key}`,
+          label: `Start Lock-In: ${preset.label}`,
+          run: () => {
+            setCommandError(null);
+            startFocus({
+              subject: preset.label,
+              mode: preset.defaultMode,
+              plannedMin: preset.defaultMode === 'stopwatch' ? null : preset.defaultPlannedMin,
+              kind: preset.kind,
+            });
+            closePalette();
+          },
+        });
+      }
       list.push(
         {
           id: 'cmd-focus',
@@ -395,6 +418,28 @@ export function QuickCapturePalette({
         },
       );
     }
+    list.push(
+      {
+        id: 'cmd-simple-mode',
+        label: simpleMode ? 'Turn Simple Mode off (Standard)' : 'Turn Simple Mode on',
+        run: () => {
+          const next = !simpleMode;
+          setSimpleMode(next);
+          void updateProfile({ simple_mode: next });
+          closePalette();
+        },
+      },
+      {
+        id: 'cmd-sleep-mode',
+        label: 'Enter Sleep Mode (Night Sanctuary)',
+        run: () => {
+          closePalette();
+          window.dispatchEvent(
+            new CustomEvent('malex-desktop', { detail: { name: 'openSleepSanctuary' } }),
+          );
+        },
+      },
+    );
     if (data?.whoop.connected) {
       list.push({
         id: 'cmd-whoop',
@@ -412,9 +457,9 @@ export function QuickCapturePalette({
     list.push(
       {
         id: 'cmd-vault',
-        label: 'Open Vault',
+        label: 'Open Saved Links',
         run: () => {
-          router.push('/today?view=vault');
+          router.push('/journal?tab=saved');
           closePalette();
         },
       },
@@ -468,9 +513,12 @@ export function QuickCapturePalette({
     data,
     logWater,
     router,
+    setSimpleMode,
+    simpleMode,
     startFocus,
     syncWhoop,
     todayDate,
+    updateProfile,
   ]);
 
   const searchRows = useMemo<PaletteRow[]>(() => {
@@ -1237,19 +1285,19 @@ export function QuickCapturePalette({
                   onClick={close}
                   className={`inline-flex min-h-11 items-center text-on-surface underline-offset-2 hover:underline ${FOCUS_CLASS}`}
                 >
-                  Open Today →
+                  Open Lock-In →
                 </Link>
               </p>
             ) : null}
             {mode === 'link' && linkSaved ? (
               <p className="font-body text-[12px] text-on-surface-variant">
-                Saved to Vault ·{' '}
+                Saved to Saved Links ·{' '}
                 <Link
-                  href="/today?view=vault"
+                  href="/journal?tab=saved"
                   onClick={close}
                   className={`inline-flex min-h-11 items-center text-on-surface underline-offset-2 hover:underline ${FOCUS_CLASS}`}
                 >
-                  Open Vault →
+                  Open Saved Links →
                 </Link>
               </p>
             ) : null}

@@ -1,5 +1,4 @@
-import { statusForDbError } from '@/lib/api/http';
-import { NextResponse } from 'next/server';
+import { statusForDbError, noStoreJson } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -70,7 +69,7 @@ const PatchGoalSchema = z.discriminatedUnion('action', [
 
 export async function GET() {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const [goalsRes, milestonesRes] = await Promise.all([
     supabase
@@ -90,13 +89,13 @@ export async function GET() {
   ]);
 
   if (goalsRes.error) {
-    return NextResponse.json({ error: goalsRes.error.message }, { status: 500 });
+    return noStoreJson({ error: goalsRes.error.message }, { status: 500 });
   }
   if (milestonesRes.error) {
-    return NextResponse.json({ error: milestonesRes.error.message }, { status: 500 });
+    return noStoreJson({ error: milestonesRes.error.message }, { status: 500 });
   }
 
-  return NextResponse.json({
+  return noStoreJson({
     goals: goalsRes.data ?? [],
     milestones: milestonesRes.data ?? [],
   });
@@ -104,14 +103,14 @@ export async function GET() {
 
 export async function POST(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
 
   if (body && typeof body === 'object' && 'action' in body && body.action === 'create_milestone') {
     const parsed = CreateMilestoneSchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: 'Invalid milestone fields' }, { status: 400 });
+      return noStoreJson({ error: 'Invalid milestone fields' }, { status: 400 });
     }
 
     if (parsed.data.id) {
@@ -122,7 +121,7 @@ export async function POST(request: Request) {
         .eq('user_id', user.id)
         .maybeSingle();
       if (existing) {
-        return NextResponse.json({ milestone: existing }, { status: 200 });
+        return noStoreJson({ milestone: existing }, { status: 200 });
       }
     }
 
@@ -148,21 +147,21 @@ export async function POST(request: Request) {
           .eq('user_id', user.id)
           .maybeSingle();
         if (raced) {
-          return NextResponse.json({ milestone: raced }, { status: 200 });
+          return noStoreJson({ milestone: raced }, { status: 200 });
         }
       }
-      return NextResponse.json(
+      return noStoreJson(
         { error: error.message },
         { status: statusForDbError(error.code) },
       );
     }
 
-    return NextResponse.json({ milestone: data }, { status: 201 });
+    return noStoreJson({ milestone: data }, { status: 201 });
   }
 
   const parsed = CreateGoalSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid goal fields' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid goal fields' }, { status: 400 });
   }
 
   if (parsed.data.id) {
@@ -173,7 +172,7 @@ export async function POST(request: Request) {
       .eq('user_id', user.id)
       .maybeSingle();
     if (existing) {
-      return NextResponse.json({ goal: existing }, { status: 200 });
+      return noStoreJson({ goal: existing }, { status: 200 });
     }
   }
 
@@ -204,28 +203,28 @@ export async function POST(request: Request) {
         .eq('user_id', user.id)
         .maybeSingle();
       if (raced) {
-        return NextResponse.json({ goal: raced }, { status: 200 });
+        return noStoreJson({ goal: raced }, { status: 200 });
       }
     }
     metric('goals.created', 1, { outcome: 'error' });
-    return NextResponse.json(
+    return noStoreJson(
       { error: error.message },
       { status: statusForDbError(error.code) },
     );
   }
 
   metric('goals.created', 1, { outcome: 'success' });
-  return NextResponse.json({ goal: data }, { status: 201 });
+  return noStoreJson({ goal: data }, { status: 201 });
 }
 
 export async function PATCH(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = PatchGoalSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid goal patch payload' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid goal patch payload' }, { status: 400 });
   }
 
   const payload = parsed.data;
@@ -254,18 +253,18 @@ export async function PATCH(request: Request) {
 
     if (error) {
       metric('goals.updated', 1, { outcome: 'error' });
-      return NextResponse.json(
+      return noStoreJson(
         { error: error.message },
         { status: statusForDbError(error.code) },
       );
     }
     if (!data) {
       metric('goals.updated', 1, { outcome: 'error' });
-      return NextResponse.json({ error: 'Goal not found' }, { status: 404 });
+      return noStoreJson({ error: 'Goal not found' }, { status: 404 });
     }
 
     metric('goals.updated', 1, { outcome: 'success' });
-    return NextResponse.json({ goal: data });
+    return noStoreJson({ goal: data });
   }
 
   if (payload.action === 'increment_goal') {
@@ -276,14 +275,14 @@ export async function PATCH(request: Request) {
 
     if (error || !data) {
       metric('goals.updated', 1, { outcome: 'error' });
-      return NextResponse.json(
+      return noStoreJson(
         { error: error?.message || 'Could not increment goal' },
         { status: statusForDbError(error?.code) },
       );
     }
 
     metric('goals.updated', 1, { outcome: 'success' });
-    return NextResponse.json({ goal: data });
+    return noStoreJson({ goal: data });
   }
 
   if (payload.action === 'toggle_milestone') {
@@ -294,12 +293,12 @@ export async function PATCH(request: Request) {
     });
 
     if (error || !data) {
-      return NextResponse.json(
+      return noStoreJson(
         { error: error?.message || 'Could not update milestone' },
         { status: statusForDbError(error?.code) },
       );
     }
-    return NextResponse.json({ milestone: data });
+    return noStoreJson({ milestone: data });
   }
 
   const { action: _action, id, ...fields } = payload;
@@ -316,25 +315,25 @@ export async function PATCH(request: Request) {
     .maybeSingle();
 
   if (error) {
-    return NextResponse.json(
+    return noStoreJson(
       { error: error.message },
       { status: statusForDbError(error.code) },
     );
   }
-  if (!data) return NextResponse.json({ error: 'Milestone not found' }, { status: 404 });
-  return NextResponse.json({ milestone: data });
+  if (!data) return noStoreJson({ error: 'Milestone not found' }, { status: 404 });
+  return noStoreJson({ milestone: data });
 }
 
 export async function DELETE(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const url = new URL(request.url);
   const id = url.searchParams.get('id');
   const type = url.searchParams.get('type');
 
   if (!id || !UuidString.safeParse(id).success) {
-    return NextResponse.json({ error: 'Missing or invalid id' }, { status: 400 });
+    return noStoreJson({ error: 'Missing or invalid id' }, { status: 400 });
   }
 
   if (type === 'milestone') {
@@ -346,9 +345,9 @@ export async function DELETE(request: Request) {
       .select('id')
       .maybeSingle();
 
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    if (!data) return NextResponse.json({ error: 'Milestone not found' }, { status: 404 });
-    return NextResponse.json({ deleted: true, id });
+    if (error) return noStoreJson({ error: error.message }, { status: 500 });
+    if (!data) return noStoreJson({ error: 'Milestone not found' }, { status: 404 });
+    return noStoreJson({ deleted: true, id });
   }
 
   const { data, error } = await supabase
@@ -359,7 +358,7 @@ export async function DELETE(request: Request) {
     .select('id')
     .maybeSingle();
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  if (!data) return NextResponse.json({ error: 'Goal not found' }, { status: 404 });
-  return NextResponse.json({ deleted: true, id });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  if (!data) return noStoreJson({ error: 'Goal not found' }, { status: 404 });
+  return noStoreJson({ deleted: true, id });
 }

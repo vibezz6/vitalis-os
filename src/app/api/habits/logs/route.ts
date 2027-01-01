@@ -1,5 +1,4 @@
-import { statusForDbError } from '@/lib/api/http';
-import { NextResponse } from 'next/server';
+import { statusForDbError, noStoreJson } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -24,7 +23,7 @@ const SetHabitExemptSchema = z.object({
 
 export async function GET(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const url = new URL(request.url);
   const from = url.searchParams.get('from');
@@ -32,20 +31,20 @@ export async function GET(request: Request) {
   const limitRaw = url.searchParams.get('limit');
 
   if (from && !DateString.safeParse(from).success) {
-    return NextResponse.json({ error: 'Invalid from date' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid from date' }, { status: 400 });
   }
   if (to && !DateString.safeParse(to).success) {
-    return NextResponse.json({ error: 'Invalid to date' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid to date' }, { status: 400 });
   }
   if (from && to && from > to) {
-    return NextResponse.json({ error: 'from must be on or before to' }, { status: 400 });
+    return noStoreJson({ error: 'from must be on or before to' }, { status: 400 });
   }
 
   let limit = 500;
   if (limitRaw != null) {
     const parsedLimit = Number(limitRaw);
     if (!Number.isInteger(parsedLimit) || parsedLimit < 1) {
-      return NextResponse.json({ error: 'Invalid limit' }, { status: 400 });
+      return noStoreJson({ error: 'Invalid limit' }, { status: 400 });
     }
     limit = Math.min(parsedLimit, 2500);
   }
@@ -61,13 +60,13 @@ export async function GET(request: Request) {
   if (to) query = query.lte('day_date', to);
 
   const { data, error } = await query;
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ logs: data ?? [] });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
+  return noStoreJson({ logs: data ?? [] });
 }
 
 export async function POST(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
 
@@ -75,7 +74,7 @@ export async function POST(request: Request) {
     const exemptParsed = SetHabitExemptSchema.safeParse(body);
     if (!exemptParsed.success) {
       metric('habits.exempt.saved', 1, { outcome: 'error' });
-      return NextResponse.json({ error: 'Invalid habit exemption fields' }, { status: 400 });
+      return noStoreJson({ error: 'Invalid habit exemption fields' }, { status: 400 });
     }
 
     if (exemptParsed.data.exempt_reason === null) {
@@ -89,14 +88,14 @@ export async function POST(request: Request) {
 
       if (clearErr) {
         metric('habits.exempt.saved', 1, { outcome: 'error' });
-        return NextResponse.json(
+        return noStoreJson(
           { error: clearErr.message || 'Could not clear habit exemption' },
           { status: statusForDbError(clearErr.code) },
         );
       }
 
       metric('habits.exempt.saved', 1, { outcome: 'success' });
-      return NextResponse.json({ log: null, cleared: true });
+      return noStoreJson({ log: null, cleared: true });
     }
 
     const { data, error } = await supabase.rpc('set_habit_log_exempt', {
@@ -107,19 +106,19 @@ export async function POST(request: Request) {
 
     if (error || !data) {
       metric('habits.exempt.saved', 1, { outcome: 'error' });
-      return NextResponse.json(
+      return noStoreJson(
         { error: error?.message || 'Could not save habit exemption' },
         { status: statusForDbError(error?.code) },
       );
     }
 
     metric('habits.exempt.saved', 1, { outcome: 'success' });
-    return NextResponse.json({ log: data });
+    return noStoreJson({ log: data });
   }
 
   const parsed = ToggleHabitLogSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid habit log fields' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid habit log fields' }, { status: 400 });
   }
 
   const { data, error } = await supabase.rpc('toggle_habit_log', {
@@ -131,12 +130,12 @@ export async function POST(request: Request) {
 
   if (error || !data) {
     metric('habits.toggled', 1, { outcome: 'error' });
-    return NextResponse.json(
+    return noStoreJson(
       { error: error?.message || 'Could not toggle habit log' },
       { status: statusForDbError(error?.code) },
     );
   }
 
   metric('habits.toggled', 1, { outcome: 'success' });
-  return NextResponse.json({ log: data });
+  return noStoreJson({ log: data });
 }

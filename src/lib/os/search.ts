@@ -104,7 +104,7 @@ function clip(text: string, max = 88): string {
 }
 
 function capitalizeKind(kind: string): string {
-  if (!kind) return 'Vault';
+  if (!kind) return 'Saved Links';
   return kind.charAt(0).toUpperCase() + kind.slice(1);
 }
 
@@ -224,7 +224,7 @@ function collectDocs(data: OSPayload): SearchDoc[] {
       kind: 'vault',
       title: item.title,
       subtitle: [item.url, item.status, item.notes].filter(Boolean).join(' · ') || capitalizeKind(item.kind),
-      href: '/today?view=vault',
+      href: '/journal?tab=saved',
       badge: capitalizeKind(item.kind),
       date: item.created_at,
       body: [item.title, item.url ?? '', item.notes ?? '', item.kind, item.status].join('\n'),

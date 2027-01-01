@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { noStoreJson } from '@/lib/api/http';
 import { z } from 'zod';
 import { metric } from '@vercel/functions';
 import { getAuthenticatedOwner } from '@/lib/supabase/auth';
@@ -157,7 +157,7 @@ async function recomputePrsForSlugs(
 
 export async function GET() {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const { data: sessions, error } = await supabase
     .from('workout_sessions')
@@ -167,7 +167,7 @@ export async function GET() {
     .order('started_at', { ascending: false })
     .limit(150);
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) return noStoreJson({ error: error.message }, { status: 500 });
 
   const sessionIds = (sessions ?? []).map((session) => session.id);
   let sets: WorkoutSet[] = [];
@@ -181,7 +181,7 @@ export async function GET() {
         .order('set_number', { ascending: true })
         .order('id', { ascending: true }),
     );
-    if (setsError) return NextResponse.json({ error: setsError.message }, { status: 500 });
+    if (setsError) return noStoreJson({ error: setsError.message }, { status: 500 });
     sets = setRows ?? [];
   }
 
@@ -192,7 +192,7 @@ export async function GET() {
     setsBySession.set(set.session_id, list);
   }
 
-  return NextResponse.json({
+  return noStoreJson({
     sessions: (sessions ?? []).map((session) => ({
       ...session,
       sets: setsBySession.get(session.id) ?? [],
@@ -202,12 +202,12 @@ export async function GET() {
 
 export async function POST(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = CreateWorkoutSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json(
+    return noStoreJson(
       { error: 'Please complete at least one valid set before finishing.' },
       { status: 400 },
     );
@@ -230,7 +230,7 @@ export async function POST(request: Request) {
         .eq('session_id', existingSession.id)
         .eq('user_id', user.id)
         .order('set_number', { ascending: true });
-      return NextResponse.json(
+      return noStoreJson(
         { session: { ...existingSession, sets: existingSets ?? [] }, newPrs: [], baselinesLogged: [] },
         { status: 200 },
       );
@@ -387,7 +387,7 @@ export async function POST(request: Request) {
 
   if (sessionErr || !session) {
     metric('workouts.saved', 1, { outcome: 'error' });
-    return NextResponse.json(
+    return noStoreJson(
       { error: sessionErr?.message || 'Failed to save session' },
       { status: 500 },
     );
@@ -409,7 +409,7 @@ export async function POST(request: Request) {
     // Clean up orphaned empty session row
     await supabase.from('workout_sessions').delete().eq('id', session.id).eq('user_id', user.id);
     metric('workouts.saved', 1, { outcome: 'error' });
-    return NextResponse.json({ error: setsErr.message }, { status: 500 });
+    return noStoreJson({ error: setsErr.message }, { status: 500 });
   }
 
   const newPrs: Array<{ exerciseSlug: string; exerciseName: string; reason: string }> = [];
@@ -443,7 +443,7 @@ export async function POST(request: Request) {
     metric('workouts.pr_achieved', newPrs.length, { outcome: 'success' });
   }
 
-  return NextResponse.json(
+  return noStoreJson(
     { session: { ...session, sets: insertedSets ?? [] }, newPrs },
     { status: 201 },
   );
@@ -451,13 +451,13 @@ export async function POST(request: Request) {
 
 export async function PATCH(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const body = await request.json().catch(() => null);
   const parsed = PatchWorkoutSchema.safeParse(body);
   if (!parsed.success) {
     metric('workouts.updated', 1, { outcome: 'error' });
-    return NextResponse.json({ error: 'Invalid workout edit payload' }, { status: 400 });
+    return noStoreJson({ error: 'Invalid workout edit payload' }, { status: 400 });
   }
 
   const { id, title, notes, sets } = parsed.data;
@@ -472,11 +472,11 @@ export async function PATCH(request: Request) {
 
   if (sessionLookupErr) {
     metric('workouts.updated', 1, { outcome: 'error' });
-    return NextResponse.json({ error: sessionLookupErr.message }, { status: 500 });
+    return noStoreJson({ error: sessionLookupErr.message }, { status: 500 });
   }
   if (!existingSession) {
     metric('workouts.updated', 1, { outcome: 'error' });
-    return NextResponse.json({ error: 'Workout session not found' }, { status: 404 });
+    return noStoreJson({ error: 'Workout session not found' }, { status: 404 });
   }
 
   const { data: oldSets, error: oldSetsErr } = await supabase
@@ -487,7 +487,7 @@ export async function PATCH(request: Request) {
 
   if (oldSetsErr) {
     metric('workouts.updated', 1, { outcome: 'error' });
-    return NextResponse.json({ error: oldSetsErr.message }, { status: 500 });
+    return noStoreJson({ error: oldSetsErr.message }, { status: 500 });
   }
 
   const preservedSets = oldSets ?? [];
@@ -542,7 +542,7 @@ export async function PATCH(request: Request) {
 
   if (updateErr || !updatedSession) {
     metric('workouts.updated', 1, { outcome: 'error' });
-    return NextResponse.json(
+    return noStoreJson(
       { error: updateErr?.message || 'Failed to update session' },
       { status: 500 },
     );
@@ -556,7 +556,7 @@ export async function PATCH(request: Request) {
 
   if (deleteSetsErr) {
     metric('workouts.updated', 1, { outcome: 'error' });
-    return NextResponse.json({ error: deleteSetsErr.message }, { status: 500 });
+    return noStoreJson({ error: deleteSetsErr.message }, { status: 500 });
   }
 
   const { data: insertedSets, error: insertSetsErr } = await supabase
@@ -586,25 +586,25 @@ export async function PATCH(request: Request) {
       await supabase.from('workout_sets').insert(preservedSets);
     }
     metric('workouts.updated', 1, { outcome: 'error' });
-    return NextResponse.json({ error: insertSetsErr.message }, { status: 500 });
+    return noStoreJson({ error: insertSetsErr.message }, { status: 500 });
   }
 
   await recomputePrsForSlugs(supabase, user.id, allAffectedSlugs);
 
   metric('workouts.updated', 1, { outcome: 'success' });
-  return NextResponse.json({
+  return noStoreJson({
     session: { ...updatedSession, sets: insertedSets ?? [] },
   });
 }
 
 export async function DELETE(request: Request) {
   const { supabase, user } = await getAuthenticatedOwner();
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user) return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
 
   const url = new URL(request.url);
   const id = url.searchParams.get('id');
   const permanent = url.searchParams.get('permanent') === '1';
-  if (!id) return NextResponse.json({ error: 'Missing id' }, { status: 400 });
+  if (!id) return noStoreJson({ error: 'Missing id' }, { status: 400 });
 
   // Capture affected exercise slugs before delete so PRs stay accurate
   const { data: affectedSets } = await supabase
@@ -622,7 +622,7 @@ export async function DELETE(request: Request) {
       .eq('id', id)
       .eq('user_id', user.id);
 
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (error) return noStoreJson({ error: error.message }, { status: 500 });
   } else {
     const { data, error } = await supabase
       .from('workout_sessions')
@@ -633,10 +633,10 @@ export async function DELETE(request: Request) {
       .select('id')
       .maybeSingle();
 
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    if (!data) return NextResponse.json({ error: 'Workout session not found' }, { status: 404 });
+    if (error) return noStoreJson({ error: error.message }, { status: 500 });
+    if (!data) return noStoreJson({ error: 'Workout session not found' }, { status: 404 });
   }
 
   await recomputePrsForSlugs(supabase, user.id, affectedSlugs);
-  return NextResponse.json({ deleted: true, id });
+  return noStoreJson({ deleted: true, id });
 }

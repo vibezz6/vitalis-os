@@ -295,7 +295,7 @@ public struct PreferencesView: View {
             }
 
             section("HUD") {
-                Toggle("Floating Focus Pill", isOn: Binding(
+                Toggle("Top Lock-In Bar", isOn: Binding(
                     get: { config.focusPillEnabled },
                     set: { newValue in
                         config.focusPillEnabled = newValue

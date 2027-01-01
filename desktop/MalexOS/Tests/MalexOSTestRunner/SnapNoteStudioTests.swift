@@ -258,9 +258,9 @@ enum SnapNoteStudioTests {
             )
         }
 
-        t.test("HUDToastCopy.snapSaved names Journal, Vault, Tasks, Scratchpad, and Mac Snaps") {
+        t.test("HUDToastCopy.snapSaved names Journal, Saved Links, Tasks, Scratchpad, and Mac Snaps") {
             try t.expectEqual(HUDToastCopy.snapSaved(destination: .journal), "Saved snap to Journal")
-            try t.expectEqual(HUDToastCopy.snapSaved(destination: .vault), "Saved snap to Vault")
+            try t.expectEqual(HUDToastCopy.snapSaved(destination: .vault), "Saved snap to Saved Links")
             try t.expectEqual(HUDToastCopy.snapSaved(destination: .task), "Saved snap to Tasks")
             try t.expectEqual(HUDToastCopy.snapSaved(destination: .scratchpad), "Saved snap to Scratchpad")
             try t.expectEqual(HUDToastCopy.snapSaved(destination: .localOnly), "Saved snap to Mac Snaps")

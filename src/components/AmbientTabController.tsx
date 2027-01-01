@@ -450,7 +450,7 @@ export function AmbientTabController() {
             />
           ) : (
             <span
-              className="inline-block h-2 w-2 shrink-0 rounded-full bg-on-surface motion-safe:animate-pulse"
+              className="inline-block h-2 w-2 shrink-0 rounded-full bg-recovery-green"
               aria-hidden="true"
             />
           )}
@@ -522,7 +522,7 @@ export function AmbientTabController() {
                 End & log
               </button>
               <Link href="/today" className={QUIET_PILL_CLASS}>
-                Open Today
+                Open Lock-In
               </Link>
             </>
           )}

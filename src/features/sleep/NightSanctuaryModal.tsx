@@ -85,7 +85,7 @@ export function NightSanctuaryModal({ open, onClose }: NightSanctuaryModalProps)
     }
   }, [open]);
 
-  // 1-minute wall-clock tick ONLY while Night Sanctuary is open (near-0% GPU, PPR-safe)
+  // 1-minute wall-clock tick ONLY while Night Sanctuary is open (near-0% GPU, snaps on wake)
   useEffect(() => {
     if (!open) return;
     const immediateId = window.setTimeout(() => setNowDate(new Date()), 0);
@@ -95,10 +95,15 @@ export function NightSanctuaryModal({ open, onClose }: NightSanctuaryModalProps)
       setNowDate(new Date());
       intervalId = window.setInterval(() => setNowDate(new Date()), 60_000);
     }, msToNextMinute);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') setNowDate(new Date());
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       window.clearTimeout(immediateId);
       window.clearTimeout(timeoutId);
       if (intervalId != null) window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [open]);
 
@@ -111,11 +116,16 @@ export function NightSanctuaryModal({ open, onClose }: NightSanctuaryModalProps)
     startedForOpenRef.current = true;
 
     const plannedWakeAt = alarmEnabled ? nextAlarmISO(alarmTime, new Date()) : null;
+    const desktopOwned = isMalexDesktopApp();
     postDesktopBridgeMessage('sleepModeStart', {
       alarmTime,
       alarmEnabled,
       soundName: 'WarmBell',
     });
+
+    // When running inside the native macOS app, SleepSanctuaryEngine owns the API POST/PATCH
+    // with accurate closed-app telemetry and alarm state — avoid creating a duplicate ghost row.
+    if (desktopOwned) return;
 
     void fetch('/api/sleep/sanctuary', {
       method: 'POST',
@@ -153,19 +163,22 @@ export function NightSanctuaryModal({ open, onClose }: NightSanctuaryModalProps)
       if (busy) return;
       setBusy(true);
       try {
+        const desktopOwned = isMalexDesktopApp();
         postDesktopBridgeMessage(
           wakeSource === 'whoop_early' ? 'sleepModeWhoopEarly' : 'sleepModeDismiss',
           { sessionId: activeSession?.id ?? null },
         );
 
-        await fetch('/api/sleep/sanctuary', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            id: activeSession?.id,
-            wake_source: wakeSource,
-          }),
-        }).catch(() => undefined);
+        if (!desktopOwned) {
+          await fetch('/api/sleep/sanctuary', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              id: activeSession?.id,
+              wake_source: wakeSource,
+            }),
+          }).catch(() => undefined);
+        }
 
         setActiveSession(null);
         onClose();

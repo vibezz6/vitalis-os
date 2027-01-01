@@ -5,9 +5,15 @@ import MalexOSCore
 private final class MockAppCloser: ExternalAppClosing {
     var report = AppCloseReport(closedCount: 3, keptOpenNames: ["Spotify"], refusedToQuitNames: [])
     var lastWhitelist: Set<String> = []
+    var callCount = 0
+    var delayNanoseconds: UInt64 = 0
 
     func closeNonWhitelistedApps(whitelistBundleIDs: Set<String>, graceTimeoutSec: TimeInterval) async -> AppCloseReport {
+        callCount += 1
         lastWhitelist = whitelistBundleIDs
+        if delayNanoseconds > 0 {
+            try? await Task.sleep(nanoseconds: delayNanoseconds)
+        }
         return report
     }
 }
@@ -433,6 +439,73 @@ enum V2EnginesTests {
             // Even when stale + trackingPaused + 4/8 bottles, Simple Mode shows strictly "● 82%"
             let simpleIdle = HUDTitleFormatter.plainTitle(status: status, simpleMode: true)
             try t.expectEqual(simpleIdle, "● 82%")
+        }
+
+        t.test("SleepSanctuaryEngine coalesces concurrent enterSleepMode calls during .entering without crashing") {
+            try MainActor.assumeIsolated {
+                let cal: Calendar = {
+                    var c = Calendar(identifier: .gregorian)
+                    c.timeZone = TimeZone(identifier: "America/New_York")!
+                    return c
+                }()
+                let clock = MutableClock(cal.date(from: DateComponents(year: 2027, month: 1, day: 1, hour: 23, minute: 15))!)
+
+                let closer = MockAppCloser()
+                closer.delayNanoseconds = 40_000_000
+                let power = MockPowerGuard()
+                let player = MockAlarmPlayer()
+                let engine = SleepSanctuaryEngine(
+                    appCloser: closer,
+                    powerGuard: power,
+                    soundPlayer: player,
+                    nowProvider: { clock.now },
+                    calendarProvider: { cal }
+                )
+
+                var firstResult: SleepSanctuaryLiveState?
+                var secondResult: SleepSanctuaryLiveState?
+                let alarm = SleepAlarmSpec(hour: 7, minute: 0, enabled: true)
+
+                Task { @MainActor in
+                    firstResult = await engine.enterSleepMode(
+                        alarm: alarm,
+                        whitelistBundleIDs: ["com.spotify.client"],
+                        sessionId: "sleep-concurrent-1"
+                    )
+                }
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 5_000_000)
+                    secondResult = await engine.enterSleepMode(
+                        alarm: alarm,
+                        whitelistBundleIDs: ["com.spotify.client"],
+                        sessionId: "sleep-concurrent-2"
+                    )
+                }
+
+                try t.expect(waitUntil(timeout: 2) { firstResult != nil && secondResult != nil })
+                try t.expectEqual(firstResult?.sessionId, "sleep-concurrent-1")
+                try t.expectEqual(secondResult?.sessionId, "sleep-concurrent-1")
+                try t.expectEqual(closer.callCount, 1)
+                _ = engine.dismiss(wakeSource: .manual)
+                try t.expect(!power.hasActiveAssertion)
+            }
+        }
+
+        t.test("ScreenLockObserver suspends 60s poll timer on display sleep and restores on wake") {
+            try MainActor.assumeIsolated {
+                let observer = ScreenLockObserver()
+                observer.start()
+                try t.expect(observer.isPollingTimerActive, "poll timer should run while display is awake")
+
+                observer.handleScreensDidSleep()
+                try t.expect(!observer.isPollingTimerActive, "poll timer must stop completely during display sleep")
+
+                observer.handleScreensDidWake()
+                try t.expect(observer.isPollingTimerActive, "poll timer must resume on display wake")
+
+                observer.stop()
+                try t.expect(!observer.isPollingTimerActive, "poll timer must clear on stop()")
+            }
         }
     }
 }

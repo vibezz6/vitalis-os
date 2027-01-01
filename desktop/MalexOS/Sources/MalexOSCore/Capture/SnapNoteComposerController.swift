@@ -28,7 +28,7 @@ public enum SnapNoteDestination: String, Sendable, CaseIterable, Equatable {
     public var pillTitle: String {
         switch self {
         case .journal: return "⌘1 Journal"
-        case .vault: return "⌘2 Vault"
+        case .vault: return "⌘2 Link"
         case .task: return "⌘3 Task"
         case .scratchpad: return "⌘4 Scratch"
         case .localOnly: return "⌘5 Local"

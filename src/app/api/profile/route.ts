@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { noStoreJson } from '@/lib/api/http';
 import { metric } from '@vercel/functions';
 import { z } from 'zod';
 import { getDesktopOrSessionOwner } from '@/lib/supabase/desktop-auth';
@@ -26,7 +26,7 @@ const ProfilePatchSchema = z.object({
 export async function PATCH(request: Request) {
   const startedAt = performance.now();
   const auth = await getDesktopOrSessionOwner(request);
-  if (!auth.user) return NextResponse.json({ error: auth.error }, { status: auth.status });
+  if (!auth.user) return noStoreJson({ error: auth.error }, { status: auth.status });
   const { supabase, user, mode } = auth;
 
   try {
@@ -34,12 +34,12 @@ export async function PATCH(request: Request) {
     const parsed = ProfilePatchSchema.safeParse(body);
     if (!parsed.success) {
       metric('profile.update', 1, { outcome: 'invalid', mode });
-      return NextResponse.json({ error: 'Invalid profile settings' }, { status: 400 });
+      return noStoreJson({ error: 'Invalid profile settings' }, { status: 400 });
     }
 
     if (parsed.data.timezone && !isValidTimeZone(parsed.data.timezone)) {
       metric('profile.update', 1, { outcome: 'invalid_tz', mode });
-      return NextResponse.json({ error: 'Invalid IANA timezone name' }, { status: 400 });
+      return noStoreJson({ error: 'Invalid IANA timezone name' }, { status: 400 });
     }
 
     const patch: Record<string, unknown> = {
@@ -104,10 +104,10 @@ export async function PATCH(request: Request) {
 
     if (error) {
       metric('profile.update', 1, { outcome: 'error', mode });
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return noStoreJson({ error: error.message }, { status: 500 });
     }
     metric('profile.update', 1, { outcome: 'success', mode });
-    return NextResponse.json({ profile: data });
+    return noStoreJson({ profile: data });
   } finally {
     metric('profile.update.duration_ms', performance.now() - startedAt, { mode });
   }

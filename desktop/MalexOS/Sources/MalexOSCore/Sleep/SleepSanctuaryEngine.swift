@@ -481,6 +481,7 @@ public final class SleepSanctuaryEngine: ObservableObject {
     public var onExitedSleep: ((SleepSanctuaryCompletion) -> Void)?
 
     private var alarmTimer: DispatchSourceTimer?
+    private var enteringTask: Task<SleepSanctuaryLiveState, Never>?
 
     public init(
         appCloser: ExternalAppClosing? = nil,
@@ -507,31 +508,44 @@ public final class SleepSanctuaryEngine: ObservableObject {
         whitelistBundleIDs: Set<String>,
         sessionId: String = UUID().uuidString.lowercased()
     ) async -> SleepSanctuaryLiveState {
-        guard !phase.isActive else {
-            return phase.liveState!
+        if let existing = phase.liveState {
+            return existing
         }
+        if let inFlight = enteringTask {
+            return await inFlight.value
+        }
+
         phase = .entering
-        let startedAt = nowProvider()
-        let report = await appCloser.closeNonWhitelistedApps(
-            whitelistBundleIDs: whitelistBundleIDs,
-            graceTimeoutSec: 5.0
-        )
+        let task = Task<SleepSanctuaryLiveState, Never> { @MainActor in
+            let startedAt = self.nowProvider()
+            let report = await self.appCloser.closeNonWhitelistedApps(
+                whitelistBundleIDs: whitelistBundleIDs,
+                graceTimeoutSec: 5.0
+            )
 
-        let wakeAt: Date? = alarm.enabled
-            ? alarm.nextAlarmDate(after: startedAt, calendar: calendarProvider())
-            : nil
+            let wakeAt: Date? = alarm.enabled
+                ? alarm.nextAlarmDate(after: startedAt, calendar: self.calendarProvider())
+                : nil
 
-        let live = SleepSanctuaryLiveState(
-            sessionId: sessionId,
-            startedAt: startedAt,
-            alarm: alarm,
-            plannedWakeAt: wakeAt,
-            closeReport: report
-        )
-        phase = .sleeping(live)
-        armAlarmIfNeeded(for: live)
-        onEnteredSleep?(live)
-        return live
+            let live = SleepSanctuaryLiveState(
+                sessionId: sessionId,
+                startedAt: startedAt,
+                alarm: alarm,
+                plannedWakeAt: wakeAt,
+                closeReport: report
+            )
+            self.enteringTask = nil
+            // If dismissed mid-entry, stay inactive and never arm an orphaned alarm.
+            guard self.phase == .entering else {
+                return live
+            }
+            self.phase = .sleeping(live)
+            self.armAlarmIfNeeded(for: live)
+            self.onEnteredSleep?(live)
+            return live
+        }
+        enteringTask = task
+        return await task.value
     }
 
     /// Updates the editable wake alarm while already inside Night Sanctuary.
