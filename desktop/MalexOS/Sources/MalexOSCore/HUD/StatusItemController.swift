@@ -2,48 +2,62 @@ import AppKit
 import Combine
 import SwiftUI
 
+/// Bounded FIFO set of completed focus session IDs so multi-month 24/7 uptime
+/// cannot accumulate unbounded memory while still preventing duplicate completion chimes.
+public struct BoundedFocusIdHistory: Equatable, Sendable {
+    public let maxEntries: Int
+    private var ordered: [String] = []
+    private var membership: Set<String> = []
+
+    public init(maxEntries: Int = 64) {
+        self.maxEntries = max(1, maxEntries)
+    }
+
+    public var count: Int { ordered.count }
+    public var ids: [String] { ordered }
+
+    public func contains(_ id: String) -> Bool {
+        membership.contains(id)
+    }
+
+    @discardableResult
+    public mutating func insert(_ id: String) -> Bool {
+        guard !id.isEmpty, !membership.contains(id) else { return false }
+        ordered.append(id)
+        membership.insert(id)
+        trimToCapacity()
+        return true
+    }
+
+    public mutating func prune(retaining activeId: String?) {
+        guard let activeId else {
+            trimToCapacity()
+            return
+        }
+        let hadActive = membership.contains(activeId)
+        trimToCapacity()
+        if hadActive && !membership.contains(activeId) {
+            insert(activeId)
+        }
+    }
+
+    public mutating func removeAll() {
+        ordered.removeAll(keepingCapacity: false)
+        membership.removeAll(keepingCapacity: false)
+    }
+
+    private mutating func trimToCapacity() {
+        while ordered.count > maxEntries {
+            let evicted = ordered.removeFirst()
+            membership.remove(evicted)
+        }
+    }
+}
+
 @MainActor
 public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDelegate, NSMenuDelegate {
-    private let onHydrateBottle: () -> Void
-    private let onToggleFocus: () -> Void
-    private let onOpenSpotlight: () -> Void
-    private let onScreenOCR: (pid_t?) -> Void
-    private let onRegionOCR: (pid_t?) -> Void
-    private let onLockMorningPlan: (Bool) -> Void
-    private let onKeepMit1: () -> Void
-    private let onCloseDay: () -> Void
-    private let onSaveDayCheckin: (Int?, Int?) -> Void
-    private let onHarvestUnlogged: () -> Void
-    private let onTogglePause: () -> Void
-    private let onToggleHologram: () -> Void
-    private let onOpenMain: () -> Void
-    private let onOpenPreferences: () -> Void
-    private let onQuit: () -> Void
-    private let onHydrateHalf: () -> Void
-    private let onHydrateUndo: () -> Void
-    private let onToggleHabit: (String, Bool) -> Void
-    private let onStartFocusPreset: (String, String, Int?) -> Void
-    private let onPauseResumeFocus: () -> Void
-    private let onStopFocusWithRating: (Int?) -> Void
-    private let onCompleteTask: (String) -> Void
-    private let onStartMitFocus: (String, String) -> Void
-    private let onSyncWhoop: () -> Void
-    private let onToggleFocusPill: () -> Void
-    private let onInlineCaptureNote: (String) -> Void
-    private let onInlineCaptureTask: (String, Bool) -> Void
-    private let onInlineAppendScratchpad: (String) -> Void
-    private let onExtendFocus: () -> Void
-    private let onCopySnapImage: (String) -> Void
-    private let onCopySnapText: (String) -> Void
-    private let onRevealSnap: (String) -> Void
-    private let onDeleteSnap: (String) -> Void
-    private let onOpenSnapsFolder: () -> Void
+    private let onCommand: (MalexCommand) -> Void
     private let onLoadSnapThumbnail: (String) -> NSImage?
-    private let onStartLockInPreset: (LockInPreset) -> Void
-    private let onEnterSleepMode: () -> Void
-    private let onTrimIdleAndResume: () -> Void
-    private let onKeepIdleAndResume: () -> Void
-    private let onSetSimpleMode: (Bool) -> Void
     private let recentSnapsProvider: @Sendable () -> [SnapIndexEntry]
     private let snapTodayCountProvider: @Sendable () -> Int
     private let externalPIDProvider: () -> pid_t?
@@ -61,102 +75,28 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
     private var frozenCapturePID: pid_t?
     private var lastFormattedTitleKey: String?
     private var screensAsleep = false
-    private var completedFocusIds: Set<String> = []
+    private var completedFocusIds = BoundedFocusIdHistory(maxEntries: 64)
     private var cancellables: Set<AnyCancellable> = []
     private var popoverKeyMonitor: Any?
     private var popoverObservers: [NSObjectProtocol] = []
     private var recentSnapsRefreshGeneration = 0
+    private var recentSnapsTask: Task<Void, Never>?
+    private var snapTriggerTask: Task<Void, Never>?
 
     public var presentedStatus: DesktopStatus? { currentStatus }
 
     public init(
-        onHydrateBottle: @escaping () -> Void = {},
-        onToggleFocus: @escaping () -> Void = {},
-        onOpenSpotlight: @escaping () -> Void = {},
-        onScreenOCR: @escaping (pid_t?) -> Void = { _ in },
-        onRegionOCR: @escaping (pid_t?) -> Void = { _ in },
-        onLockMorningPlan: @escaping (Bool) -> Void = { _ in },
-        onKeepMit1: @escaping () -> Void = {},
-        onCloseDay: @escaping () -> Void = {},
-        onSaveDayCheckin: @escaping (Int?, Int?) -> Void = { _, _ in },
-        onHarvestUnlogged: @escaping () -> Void = {},
-        onTogglePause: @escaping () -> Void = {},
-        onToggleHologram: @escaping () -> Void = {},
-        onOpenMain: @escaping () -> Void = {},
-        onOpenPreferences: @escaping () -> Void = {},
-        onQuit: @escaping () -> Void = {},
-        onHydrateHalf: @escaping () -> Void = {},
-        onHydrateUndo: @escaping () -> Void = {},
-        onToggleHabit: @escaping (String, Bool) -> Void = { _, _ in },
-        onStartFocusPreset: @escaping (String, String, Int?) -> Void = { _, _, _ in },
-        onPauseResumeFocus: @escaping () -> Void = {},
-        onStopFocusWithRating: @escaping (Int?) -> Void = { _ in },
-        onCompleteTask: @escaping (String) -> Void = { _ in },
-        onStartMitFocus: @escaping (String, String) -> Void = { _, _ in },
-        onSyncWhoop: @escaping () -> Void = {},
-        onToggleFocusPill: @escaping () -> Void = {},
-        onInlineCaptureNote: @escaping (String) -> Void = { _ in },
-        onInlineCaptureTask: @escaping (String, Bool) -> Void = { _, _ in },
-        onInlineAppendScratchpad: @escaping (String) -> Void = { _ in },
-        onExtendFocus: @escaping () -> Void = {},
-        onCopySnapImage: @escaping (String) -> Void = { _ in },
-        onCopySnapText: @escaping (String) -> Void = { _ in },
-        onRevealSnap: @escaping (String) -> Void = { _ in },
-        onDeleteSnap: @escaping (String) -> Void = { _ in },
-        onOpenSnapsFolder: @escaping () -> Void = {},
+        onCommand: @escaping (MalexCommand) -> Void = { _ in },
         onLoadSnapThumbnail: @escaping (String) -> NSImage? = { _ in nil },
         recentSnapsProvider: @escaping @Sendable () -> [SnapIndexEntry] = { [] },
         snapTodayCountProvider: @escaping @Sendable () -> Int = { 0 },
-        externalPIDProvider: @escaping () -> pid_t? = { nil },
-        onStartLockInPreset: @escaping (LockInPreset) -> Void = { _ in },
-        onEnterSleepMode: @escaping () -> Void = {},
-        onTrimIdleAndResume: @escaping () -> Void = {},
-        onKeepIdleAndResume: @escaping () -> Void = {},
-        onSetSimpleMode: @escaping (Bool) -> Void = { _ in }
+        externalPIDProvider: @escaping () -> pid_t? = { nil }
     ) {
-        self.onHydrateBottle = onHydrateBottle
-        self.onToggleFocus = onToggleFocus
-        self.onOpenSpotlight = onOpenSpotlight
-        self.onScreenOCR = onScreenOCR
-        self.onRegionOCR = onRegionOCR
-        self.onLockMorningPlan = onLockMorningPlan
-        self.onKeepMit1 = onKeepMit1
-        self.onCloseDay = onCloseDay
-        self.onSaveDayCheckin = onSaveDayCheckin
-        self.onHarvestUnlogged = onHarvestUnlogged
-        self.onTogglePause = onTogglePause
-        self.onToggleHologram = onToggleHologram
-        self.onOpenMain = onOpenMain
-        self.onOpenPreferences = onOpenPreferences
-        self.onQuit = onQuit
-        self.onHydrateHalf = onHydrateHalf
-        self.onHydrateUndo = onHydrateUndo
-        self.onToggleHabit = onToggleHabit
-        self.onStartFocusPreset = onStartFocusPreset
-        self.onPauseResumeFocus = onPauseResumeFocus
-        self.onStopFocusWithRating = onStopFocusWithRating
-        self.onCompleteTask = onCompleteTask
-        self.onStartMitFocus = onStartMitFocus
-        self.onSyncWhoop = onSyncWhoop
-        self.onToggleFocusPill = onToggleFocusPill
-        self.onInlineCaptureNote = onInlineCaptureNote
-        self.onInlineCaptureTask = onInlineCaptureTask
-        self.onInlineAppendScratchpad = onInlineAppendScratchpad
-        self.onExtendFocus = onExtendFocus
-        self.onCopySnapImage = onCopySnapImage
-        self.onCopySnapText = onCopySnapText
-        self.onRevealSnap = onRevealSnap
-        self.onDeleteSnap = onDeleteSnap
-        self.onOpenSnapsFolder = onOpenSnapsFolder
+        self.onCommand = onCommand
         self.onLoadSnapThumbnail = onLoadSnapThumbnail
         self.recentSnapsProvider = recentSnapsProvider
         self.snapTodayCountProvider = snapTodayCountProvider
         self.externalPIDProvider = externalPIDProvider
-        self.onStartLockInPreset = onStartLockInPreset
-        self.onEnterSleepMode = onEnterSleepMode
-        self.onTrimIdleAndResume = onTrimIdleAndResume
-        self.onKeepIdleAndResume = onKeepIdleAndResume
-        self.onSetSimpleMode = onSetSimpleMode
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.popover = NSPopover()
         self.model = MenuBarPopoverModel()
@@ -184,6 +124,9 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
 
     deinit {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        cancellables.removeAll()
+        snapTriggerTask?.cancel()
+        recentSnapsTask?.cancel()
         focusTickTimer?.invalidate()
         focusCompletionTimer?.invalidate()
         if let popoverKeyMonitor {
@@ -192,63 +135,21 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         for observer in popoverObservers {
             NotificationCenter.default.removeObserver(observer)
         }
-    }
-
-    /// v2 Command-bus convenience initializer — eliminates 38-closure plumbing at call sites.
-    public convenience init(
-        onCommand: @escaping (MalexCommand) -> Void,
-        onLoadSnapThumbnail: @escaping (String) -> NSImage? = { _ in nil },
-        recentSnapsProvider: @escaping @Sendable () -> [SnapIndexEntry] = { [] },
-        snapTodayCountProvider: @escaping @Sendable () -> Int = { 0 },
-        externalPIDProvider: @escaping () -> pid_t? = { nil }
-    ) {
-        self.init(
-            onHydrateBottle: { onCommand(.hydrateBottle) },
-            onToggleFocus: { onCommand(.toggleFocus) },
-            onOpenSpotlight: { onCommand(.openSpotlight) },
-            onScreenOCR: { pid in onCommand(.captureSnapWindow(targetAppPID: pid)) },
-            onRegionOCR: { pid in onCommand(.captureSnapRegion(targetAppPID: pid)) },
-            onLockMorningPlan: { promote in onCommand(.lockMorningPlan(promoteYesterdayDrafts: promote)) },
-            onKeepMit1: { onCommand(.keepMit1) },
-            onCloseDay: { onCommand(.closeDay) },
-            onSaveDayCheckin: { day, energy in onCommand(.saveDayCheckin(dayRating: day, energyLevel: energy)) },
-            onHarvestUnlogged: { onCommand(.harvestUnloggedDeepWork) },
-            onTogglePause: { onCommand(.toggleTrackingPause) },
-            onToggleHologram: { onCommand(.toggleHologram) },
-            onOpenMain: { onCommand(.openMainWindow(path: nil)) },
-            onOpenPreferences: { onCommand(.openPreferences) },
-            onQuit: { onCommand(.quitApp) },
-            onHydrateHalf: { onCommand(.hydrateHalf) },
-            onHydrateUndo: { onCommand(.hydrateUndo) },
-            onToggleHabit: { id, done in onCommand(.toggleHabit(habitId: id, completed: done)) },
-            onStartFocusPreset: { subject, mode, planned in
-                onCommand(.startFocusPreset(subject: subject, mode: mode, plannedMin: planned))
-            },
-            onPauseResumeFocus: { onCommand(.pauseResumeFocus) },
-            onStopFocusWithRating: { rating in onCommand(.stopFocus(rating: rating)) },
-            onCompleteTask: { taskId in onCommand(.completeTask(taskId: taskId)) },
-            onStartMitFocus: { title, taskId in onCommand(.startMitFocus(title: title, taskId: taskId)) },
-            onSyncWhoop: { onCommand(.syncWhoop) },
-            onToggleFocusPill: { onCommand(.toggleFocusPill) },
-            onInlineCaptureNote: { text in onCommand(.inlineCaptureNote(text)) },
-            onInlineCaptureTask: { title, isPriority in onCommand(.inlineCaptureTask(title: title, isPriority: isPriority)) },
-            onInlineAppendScratchpad: { text in onCommand(.inlineAppendScratchpad(text)) },
-            onExtendFocus: { onCommand(.extendFocus(minutes: 5)) },
-            onCopySnapImage: { id in onCommand(.copySnapImage(id: id)) },
-            onCopySnapText: { id in onCommand(.copySnapText(id: id)) },
-            onRevealSnap: { id in onCommand(.revealSnap(id: id)) },
-            onDeleteSnap: { id in onCommand(.deleteSnap(id: id)) },
-            onOpenSnapsFolder: { onCommand(.openSnapsFolder) },
-            onLoadSnapThumbnail: onLoadSnapThumbnail,
-            recentSnapsProvider: recentSnapsProvider,
-            snapTodayCountProvider: snapTodayCountProvider,
-            externalPIDProvider: externalPIDProvider,
-            onStartLockInPreset: { preset in onCommand(.startLockInPreset(preset)) },
-            onEnterSleepMode: { onCommand(.enterSleepMode) },
-            onTrimIdleAndResume: { onCommand(.trimLockInIdle) },
-            onKeepIdleAndResume: { onCommand(.keepLockInIdle) },
-            onSetSimpleMode: { enabled in onCommand(.setSimpleMode(enabled)) }
-        )
+        let popover = self.popover
+        let statusItem = self.statusItem
+        let teardownAppKit: @MainActor () -> Void = {
+            popover.delegate = nil
+            statusItem.menu?.delegate = nil
+            statusItem.menu = nil
+            NSStatusBar.system.removeStatusItem(statusItem)
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { teardownAppKit() }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { teardownAppKit() }
+            }
+        }
     }
 
     /// Stable popover size: width 384, height `min(620, visibleFrame.height - 16)`.
@@ -289,7 +190,7 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         model.now = Date()
         model.isRitualActionInFlight = false
         model.isHarvestInFlight = false
-        pruneCompletedFocusIds(active: status.focus.active)
+        completedFocusIds.prune(retaining: status.focus.active?.id)
         refreshTitle()
         maybeFireFocusComplete(now: Date())
         syncFocusTickTimer()
@@ -307,7 +208,7 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         model.lastError = lastError
         model.trackingPaused = status.desktop.trackingPaused
         model.now = Date()
-        pruneCompletedFocusIds(active: status.focus.active)
+        completedFocusIds.prune(retaining: status.focus.active?.id)
         // Cached reload must not chime for a session that already ended before load.
         if let active = status.focus.active,
            HUDTitleFormatter.plannedFocusHasElapsed(focus: active, now: Date()) {
@@ -335,7 +236,7 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
             model.feedback = lastError
             model.feedbackIsError = true
         }
-        pruneCompletedFocusIds(active: currentStatus?.focus.active)
+        completedFocusIds.prune(retaining: currentStatus?.focus.active?.id)
         refreshTitle()
         if currentStatus?.focus.active == nil {
             stopFocusTickTimer()
@@ -376,6 +277,10 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         model.focusPillEnabled = enabled
     }
 
+    public func applyLockInIdlePrompt(awaySeconds: Int?) {
+        model.lockInIdleAwaySeconds = awaySeconds
+    }
+
     public func showFeedback(_ message: String, isError: Bool = false) {
         model.feedback = message
         model.feedbackIsError = isError
@@ -411,10 +316,12 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         let generation = recentSnapsRefreshGeneration
         let snapsProvider = recentSnapsProvider
         let countProvider = snapTodayCountProvider
-        Task { @MainActor [weak self] in
+        recentSnapsTask?.cancel()
+        recentSnapsTask = Task { @MainActor [weak self] in
             let loaded = await Task.detached(priority: .utility) {
                 (snapsProvider(), countProvider())
             }.value
+            guard !Task.isCancelled else { return }
             guard let self, self.recentSnapsRefreshGeneration == generation else { return }
             self.model.recentSnaps = loaded.0
             self.model.snapTodayCount = loaded.1
@@ -424,6 +331,144 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
     public func closePopover() {
         popover.performClose(nil)
         removePopoverKeyMonitor()
+    }
+
+    /// Unified popover/menu command dispatcher that applies local HUD feedback,
+    /// in-flight guards, and popover dismissal before forwarding onto `onCommand`.
+    public func dispatchCommand(_ command: MalexCommand) {
+        switch command {
+        case .hydrateBottle:
+            showFeedback("Logging bottle…")
+            onCommand(command)
+        case .hydrateHalf:
+            showFeedback("Logging half bottle…")
+            onCommand(command)
+        case .hydrateUndo:
+            showFeedback("Undoing last bottle…")
+            onCommand(command)
+        case .toggleFocus:
+            let starting = currentStatus?.focus.active == nil
+            showFeedback(starting ? "Starting focus…" : "Stopping focus…")
+            onCommand(command)
+        case .startFocusPreset(_, _, let plannedMin):
+            if let plannedMin {
+                showFeedback("Starting \(plannedMin)m focus…")
+            } else {
+                showFeedback("Starting focus…")
+            }
+            onCommand(command)
+        case .startLockInPreset(let preset):
+            showFeedback("Locking in · \(preset.label)…")
+            onCommand(command)
+        case .trimLockInIdle:
+            model.lockInIdleAwaySeconds = nil
+            onCommand(command)
+        case .keepLockInIdle:
+            model.lockInIdleAwaySeconds = nil
+            onCommand(command)
+        case .pauseResumeFocus:
+            let paused = currentStatus?.focus.active?.pausedAt != nil
+            showFeedback(paused ? "Resuming focus…" : "Pausing focus…")
+            onCommand(command)
+        case .stopFocus:
+            showFeedback("Finishing focus…")
+            onCommand(command)
+        case .extendFocus(let minutes):
+            showFeedback("Extending focus \(minutes)m…")
+            onCommand(command)
+        case .startMitFocus:
+            showFeedback("Starting 50m focus…")
+            onCommand(command)
+        case .toggleFocusPill:
+            model.focusPillEnabled.toggle()
+            onCommand(command)
+            showFeedback(model.focusPillEnabled ? "Top Lock-In Bar on" : "Top Lock-In Bar off")
+        case .toggleHabit(_, let completed):
+            showFeedback(completed ? "Checking habit…" : "Updating habit…")
+            onCommand(command)
+        case .completeTask:
+            showFeedback("Completing MIT…")
+            onCommand(command)
+        case .openSpotlight:
+            closePopover()
+            onCommand(command)
+        case .captureSnapWindow(let explicitPID):
+            triggerSnapFromPopover(region: false, explicitPID: explicitPID)
+        case .captureSnapRegion(let explicitPID):
+            triggerSnapFromPopover(region: true, explicitPID: explicitPID)
+        case .inlineCaptureNote:
+            showFeedback("Saving note…")
+            onCommand(command)
+        case .inlineCaptureTask(_, let isPriority):
+            showFeedback(isPriority ? "Adding MIT…" : "Saving task…")
+            onCommand(command)
+        case .inlineAppendScratchpad:
+            showFeedback("Appending scratchpad…")
+            onCommand(command)
+        case .copySnapImage:
+            onCommand(command)
+            showFeedback("Copied snap image")
+        case .copySnapText:
+            onCommand(command)
+            showFeedback("Copied snap text")
+        case .revealSnap:
+            onCommand(command)
+        case .deleteSnap:
+            onCommand(command)
+            refreshRecentSnaps()
+            showFeedback("Deleted snap")
+        case .openSnapsFolder:
+            onCommand(command)
+        case .syncWhoop:
+            showFeedback("Syncing WHOOP…")
+            onCommand(command)
+        case .lockMorningPlan(let promote):
+            guard !model.isRitualActionInFlight else { return }
+            model.isRitualActionInFlight = true
+            showFeedback(promote ? "Locking plan and promoting drafts…" : "Locking morning plan…")
+            onCommand(command)
+        case .keepMit1:
+            guard !model.isRitualActionInFlight else { return }
+            model.isRitualActionInFlight = true
+            showFeedback("Keeping MIT 1…")
+            onCommand(command)
+        case .closeDay:
+            closePopover()
+            onCommand(command)
+        case .saveDayCheckin:
+            guard !model.isRitualActionInFlight else { return }
+            model.isRitualActionInFlight = true
+            showFeedback("Saving check-in…")
+            onCommand(command)
+        case .harvestUnloggedDeepWork:
+            guard !model.isHarvestInFlight else { return }
+            model.isHarvestInFlight = true
+            showFeedback("Saving unlogged deep work…")
+            onCommand(command)
+        case .enterSleepMode:
+            closePopover()
+            onCommand(command)
+        case .exitSleepMode:
+            onCommand(command)
+        case .setSimpleMode:
+            onCommand(command)
+        case .toggleTrackingPause:
+            showFeedback(model.trackingPaused ? "Resuming tracking…" : "Pausing tracking…")
+            onCommand(command)
+        case .toggleHologram:
+            onCommand(command)
+            model.hologramVisible = AppConfig.shared.hologramVisible
+            showFeedback(model.hologramVisible ? "Hologram on" : "Hologram off")
+        case .openMainWindow:
+            closePopover()
+            onCommand(command)
+        case .openPreferences:
+            closePopover()
+            onCommand(command)
+        case .quitApp:
+            closePopover()
+            onCommand(command)
+        }
     }
 
     private func configureStatusItem() {
@@ -481,55 +526,10 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
 
         let view = MenuBarPopoverView(
             model: model,
-            onHydrateBottle: { [weak self] in self?.handleHydrate() },
-            onHydrateHalf: { [weak self] in self?.handleHydrateHalf() },
-            onHydrateUndo: { [weak self] in self?.handleHydrateUndo() },
-            onToggleFocus: { [weak self] in self?.handleToggleFocus() },
-            onToggleHabit: { [weak self] habitId, completed in
-                self?.handleToggleHabit(habitId: habitId, completed: completed)
+            onCommand: { [weak self] command in
+                self?.dispatchCommand(command)
             },
-            onStartFocusPreset: { [weak self] subject, mode, plannedMin in
-                self?.handleStartFocusPreset(subject: subject, mode: mode, plannedMin: plannedMin)
-            },
-            onPauseResumeFocus: { [weak self] in self?.handlePauseResumeFocus() },
-            onStopFocusWithRating: { [weak self] rating in self?.handleStopFocusWithRating(rating) },
-            onCompleteTask: { [weak self] taskId in self?.handleCompleteTask(taskId) },
-            onStartMitFocus: { [weak self] title, taskId in
-                self?.handleStartMitFocus(title: title, taskId: taskId)
-            },
-            onSyncWhoop: { [weak self] in self?.handleSyncWhoop() },
-            onToggleFocusPill: { [weak self] in self?.handleToggleFocusPill() },
-            onOpenSpotlight: { [weak self] in self?.handleOpenSpotlight() },
-            onScreenOCR: { [weak self] in self?.handleScreenOCR() },
-            onRegionOCR: { [weak self] in self?.handleRegionOCR() },
-            onLockMorningPlan: { [weak self] promote in self?.handleLockMorningPlan(promote: promote) },
-            onKeepMit1: { [weak self] in self?.handleKeepMit1() },
-            onCloseDay: { [weak self] in self?.handleCloseDay() },
-            onSaveDayCheckin: { [weak self] day, energy in
-                self?.handleSaveDayCheckin(dayRating: day, energyLevel: energy)
-            },
-            onHarvestUnlogged: { [weak self] in self?.handleHarvestUnlogged() },
-            onTogglePause: { [weak self] in self?.handleTogglePause() },
-            onToggleHologram: { [weak self] in self?.handleToggleHologram() },
-            onOpenMain: { [weak self] in self?.handleOpenMain() },
-            onOpenPreferences: { [weak self] in self?.handleOpenPreferences() },
-            onQuit: { [weak self] in self?.handleQuit() },
-            onInlineCaptureNote: { [weak self] text in self?.handleInlineCaptureNote(text) },
-            onInlineCaptureTask: { [weak self] title, isPriority in
-                self?.handleInlineCaptureTask(title, isPriority: isPriority)
-            },
-            onInlineAppendScratchpad: { [weak self] text in self?.handleInlineAppendScratchpad(text) },
-            onExtendFocus: { [weak self] in self?.handleExtendFocus() },
-            onCopySnapImage: { [weak self] id in self?.handleCopySnapImage(id) },
-            onCopySnapText: { [weak self] id in self?.handleCopySnapText(id) },
-            onRevealSnap: { [weak self] id in self?.handleRevealSnap(id) },
-            onDeleteSnap: { [weak self] id in self?.handleDeleteSnap(id) },
-            onOpenSnapsFolder: { [weak self] in self?.handleOpenSnapsFolder() },
-            onLoadSnapThumbnail: onLoadSnapThumbnail,
-            onStartLockInPreset: { [weak self] preset in self?.handleStartLockInPreset(preset) },
-            onEnterSleepMode: { [weak self] in self?.handleEnterSleepMode() },
-            onTrimIdleAndResume: { [weak self] in self?.handleTrimIdleAndResume() },
-            onKeepIdleAndResume: { [weak self] in self?.handleKeepIdleAndResume() }
+            onLoadSnapThumbnail: onLoadSnapThumbnail
         )
         let hosting = NSHostingController(rootView: view)
         hosting.view.wantsLayer = true
@@ -637,7 +637,9 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
     }
 
     public func menuDidClose(_ menu: NSMenu) {
+        menu.delegate = nil
         statusItem.menu = nil
+        frozenCapturePID = nil
     }
 
     public func popoverDidShow(_ notification: Notification) {
@@ -650,6 +652,7 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         model.popoverIsOpen = false
         removePopoverKeyMonitor()
         clearPopoverObservers()
+        frozenCapturePID = nil
         refreshRecentSnaps()
     }
 
@@ -713,294 +716,76 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         popoverObservers.removeAll()
     }
 
-    private func handleHydrate() {
-        showFeedback("Logging bottle…")
-        onHydrateBottle()
-    }
-
-    private func handleHydrateHalf() {
-        showFeedback("Logging half bottle…")
-        onHydrateHalf()
-    }
-
-    private func handleHydrateUndo() {
-        showFeedback("Undoing last bottle…")
-        onHydrateUndo()
-    }
-
-    private func handleToggleFocus() {
-        let starting = currentStatus?.focus.active == nil
-        showFeedback(starting ? "Starting focus…" : "Stopping focus…")
-        onToggleFocus()
-    }
-
-    private func handleToggleHabit(habitId: String, completed: Bool) {
-        showFeedback(completed ? "Checking habit…" : "Updating habit…")
-        onToggleHabit(habitId, completed)
-    }
-
-    private func handleStartFocusPreset(subject: String, mode: String, plannedMin: Int?) {
-        if let plannedMin {
-            showFeedback("Starting \(plannedMin)m focus…")
-        } else {
-            showFeedback("Starting focus…")
-        }
-        onStartFocusPreset(subject, mode, plannedMin)
-    }
-
-    private func handlePauseResumeFocus() {
-        let paused = currentStatus?.focus.active?.pausedAt != nil
-        showFeedback(paused ? "Resuming focus…" : "Pausing focus…")
-        onPauseResumeFocus()
-    }
-
-    private func handleStopFocusWithRating(_ rating: Int?) {
-        showFeedback("Finishing focus…")
-        onStopFocusWithRating(rating)
-    }
-
-    private func handleCompleteTask(_ taskId: String) {
-        showFeedback("Completing MIT…")
-        onCompleteTask(taskId)
-    }
-
-    private func handleStartMitFocus(title: String, taskId: String) {
-        showFeedback("Starting 50m focus…")
-        onStartMitFocus(title, taskId)
-    }
-
-    private func handleSyncWhoop() {
-        showFeedback("Syncing WHOOP…")
-        onSyncWhoop()
-    }
-
-    private func handleToggleFocusPill() {
-        model.focusPillEnabled.toggle()
-        onToggleFocusPill()
-        showFeedback(model.focusPillEnabled ? "Top Lock-In Bar on" : "Top Lock-In Bar off")
-    }
-
-    private func handleOpenSpotlight() {
-        popover.performClose(nil)
-        onOpenSpotlight()
-    }
-
-    private func handleScreenOCR() {
-        triggerSnapFromPopover(region: false)
-    }
-
-    private func handleRegionOCR() {
-        triggerSnapFromPopover(region: true)
-    }
-
-    private func triggerSnapFromPopover(region: Bool) {
-        let targetPID = frozenCapturePID ?? externalPIDProvider()
+    private func triggerSnapFromPopover(region: Bool, explicitPID: pid_t?) {
+        let targetPID = explicitPID ?? frozenCapturePID ?? externalPIDProvider()
         closePopover()
-        Task { @MainActor [weak self] in
+        snapTriggerTask?.cancel()
+        snapTriggerTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 120_000_000)
-            guard let self else { return }
+            guard !Task.isCancelled, let self else { return }
             if region {
-                self.onRegionOCR(targetPID)
+                self.onCommand(.captureSnapRegion(targetAppPID: targetPID))
             } else {
-                self.onScreenOCR(targetPID)
+                self.onCommand(.captureSnapWindow(targetAppPID: targetPID))
             }
         }
     }
 
-    private func handleInlineCaptureNote(_ text: String) {
-        showFeedback("Saving note…")
-        onInlineCaptureNote(text)
-    }
-
-    private func handleInlineCaptureTask(_ title: String, isPriority: Bool) {
-        showFeedback(isPriority ? "Adding MIT…" : "Saving task…")
-        onInlineCaptureTask(title, isPriority)
-    }
-
-    private func handleInlineAppendScratchpad(_ text: String) {
-        showFeedback("Appending scratchpad…")
-        onInlineAppendScratchpad(text)
-    }
-
-    private func handleExtendFocus() {
-        showFeedback("Extending focus 5m…")
-        onExtendFocus()
-    }
-
-    private func handleCopySnapImage(_ id: String) {
-        onCopySnapImage(id)
-        showFeedback("Copied snap image")
-    }
-
-    private func handleCopySnapText(_ id: String) {
-        onCopySnapText(id)
-        showFeedback("Copied snap text")
-    }
-
-    private func handleRevealSnap(_ id: String) {
-        onRevealSnap(id)
-    }
-
-    private func handleDeleteSnap(_ id: String) {
-        onDeleteSnap(id)
-        refreshRecentSnaps()
-        showFeedback("Deleted snap")
-    }
-
-    private func handleOpenSnapsFolder() {
-        onOpenSnapsFolder()
-    }
-
-    private func handleLockMorningPlan(promote: Bool) {
-        guard !model.isRitualActionInFlight else { return }
-        model.isRitualActionInFlight = true
-        showFeedback(promote ? "Locking plan and promoting drafts…" : "Locking morning plan…")
-        onLockMorningPlan(promote)
-    }
-
-    private func handleKeepMit1() {
-        guard !model.isRitualActionInFlight else { return }
-        model.isRitualActionInFlight = true
-        showFeedback("Keeping MIT 1…")
-        onKeepMit1()
-    }
-
-    private func handleCloseDay() {
-        popover.performClose(nil)
-        onCloseDay()
-    }
-
-    private func handleSaveDayCheckin(dayRating: Int?, energyLevel: Int?) {
-        guard !model.isRitualActionInFlight else { return }
-        model.isRitualActionInFlight = true
-        showFeedback("Saving check-in…")
-        onSaveDayCheckin(dayRating, energyLevel)
-    }
-
-    private func handleHarvestUnlogged() {
-        guard !model.isHarvestInFlight else { return }
-        model.isHarvestInFlight = true
-        showFeedback("Saving unlogged deep work…")
-        onHarvestUnlogged()
-    }
-
-    private func handleTogglePause() {
-        showFeedback(model.trackingPaused ? "Resuming tracking…" : "Pausing tracking…")
-        onTogglePause()
-    }
-
-    private func handleToggleHologram() {
-        onToggleHologram()
-        model.hologramVisible = AppConfig.shared.hologramVisible
-        showFeedback(model.hologramVisible ? "Hologram on" : "Hologram off")
-    }
-
-    private func handleOpenMain() {
-        popover.performClose(nil)
-        onOpenMain()
-    }
-
-    private func handleOpenPreferences() {
-        popover.performClose(nil)
-        onOpenPreferences()
-    }
-
-    private func handleQuit() {
-        popover.performClose(nil)
-        onQuit()
-    }
-
     @objc private func menuSnapRegion() {
-        onRegionOCR(frozenCapturePID ?? externalPIDProvider())
-    }
-
-    @objc private func menuSnapWindow() {
-        onScreenOCR(frozenCapturePID ?? externalPIDProvider())
+        onCommand(.captureSnapRegion(targetAppPID: frozenCapturePID ?? externalPIDProvider()))
     }
 
     @objc private func menuQuickCapture() {
-        onOpenSpotlight()
+        onCommand(.openSpotlight)
     }
 
     @objc private func menuHydrateBottle() {
-        handleHydrate()
-    }
-
-    @objc private func menuHydrateHalf() {
-        handleHydrateHalf()
+        dispatchCommand(.hydrateBottle)
     }
 
     @objc private func menuFocusAction() {
         switch HUDTitleFormatter.nextFocusHotKeyAction(for: currentStatus?.focus.active) {
         case .start:
-            handleStartFocusPreset(subject: "Deep work", mode: "pomodoro", plannedMin: 25)
+            dispatchCommand(.startFocusPreset(subject: "Deep work", mode: "pomodoro", plannedMin: 25))
         case .pause, .resume:
-            handlePauseResumeFocus()
+            dispatchCommand(.pauseResumeFocus)
         }
-    }
-
-    public func applyLockInIdlePrompt(awaySeconds: Int?) {
-        model.lockInIdleAwaySeconds = awaySeconds
-    }
-
-    private func handleStartLockInPreset(_ preset: LockInPreset) {
-        showFeedback("Locking in · \(preset.label)…")
-        onStartLockInPreset(preset)
-    }
-
-    private func handleEnterSleepMode() {
-        popover.performClose(nil)
-        onEnterSleepMode()
-    }
-
-    private func handleTrimIdleAndResume() {
-        model.lockInIdleAwaySeconds = nil
-        onTrimIdleAndResume()
-    }
-
-    private func handleKeepIdleAndResume() {
-        model.lockInIdleAwaySeconds = nil
-        onKeepIdleAndResume()
     }
 
     @objc private func menuLockInMalexMath() {
         if let preset = LockInPreset.defaults.first(where: { $0.key == "malex-math" }) {
-            handleStartLockInPreset(preset)
+            dispatchCommand(.startLockInPreset(preset))
         }
     }
 
     @objc private func menuLockInGedPrep() {
         if let preset = LockInPreset.defaults.first(where: { $0.key == "ged-prep" }) {
-            handleStartLockInPreset(preset)
+            dispatchCommand(.startLockInPreset(preset))
         }
     }
 
     @objc private func menuEnterSleepMode() {
-        handleEnterSleepMode()
+        dispatchCommand(.enterSleepMode)
     }
 
     @objc private func menuToggleSimpleMode() {
-        onSetSimpleMode(!AppConfig.shared.simpleMode)
+        onCommand(.setSimpleMode(!AppConfig.shared.simpleMode))
     }
 
     @objc private func menuSyncWhoop() {
-        handleSyncWhoop()
-    }
-
-    @objc private func menuOpenSnapsFolder() {
-        handleOpenSnapsFolder()
+        dispatchCommand(.syncWhoop)
     }
 
     @objc private func menuOpenMain() {
-        onOpenMain()
+        onCommand(.openMainWindow(path: nil))
     }
 
     @objc private func menuOpenPreferences() {
-        onOpenPreferences()
+        onCommand(.openPreferences)
     }
 
     @objc private func menuQuit() {
-        onQuit()
+        onCommand(.quitApp)
     }
 
     private func refreshTitle() {
@@ -1119,14 +904,6 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         if !stillRunning {
             stopFocusTickTimer()
             stopFocusCompletionTimer()
-        }
-    }
-
-    private func pruneCompletedFocusIds(active: DesktopStatus.ActiveFocus?) {
-        if let active {
-            completedFocusIds = completedFocusIds.filter { $0 == active.id }
-        } else {
-            completedFocusIds.removeAll()
         }
     }
 

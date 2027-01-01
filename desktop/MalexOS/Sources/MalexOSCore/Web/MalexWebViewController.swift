@@ -28,6 +28,7 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
     public private(set) var lifecycleState: WebShellLifecycleState = .liveVisible
     public private(set) var lastTrustedPath: String?
     public private(set) var lastHibernatedAt: Date?
+    public private(set) var lastCacheHygieneAt: Date?
     public private(set) var lastAuthWakeAt: Date?
     public private(set) var lastTokenRenewAt: Date?
     public private(set) var lastTokenRenewSource: String?
@@ -45,6 +46,8 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
     nonisolated(unsafe) private var scriptControllerForTeardown: WKUserContentController?
     private var overlay: NSView?
     private var urlObservation: NSKeyValueObservation?
+    private var urlPairDebounceTask: Task<Void, Never>?
+    private var lastAutoPairObservedURL: String?
     private var pairingRequested = false
     private var pairInFlight = false
     private var didReloadAfterTermination = false
@@ -76,12 +79,22 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
     }
 
     deinit {
+        urlObservation?.invalidate()
+        urlObservation = nil
+        urlPairDebounceTask?.cancel()
+        hibernateTimer?.invalidate()
+        hibernateTimer = nil
         pairTimeoutTask?.cancel()
         hideGraceTask?.cancel()
         hibernateRetryTask?.cancel()
         if let continuation = freshTokenContinuation {
             freshTokenContinuation = nil
             continuation.resume(returning: .transientFailure("Web shell deallocated."))
+        }
+        let pendingWaiters = navigationWaiters
+        navigationWaiters.removeAll()
+        for waiter in pendingWaiters {
+            waiter.resume()
         }
         let controller = scriptControllerForTeardown
         let handlerName = DesktopJSBridge.handlerName
@@ -253,6 +266,32 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
             lastNavigationFinished = true
         }
         beginHibernationIfIdle()
+    }
+
+    /// Builds the WKWebView custom user-agent suffix from the app bundle version (CFBundleShortVersionString).
+    nonisolated public static func desktopUserAgentApplicationName(bundle: Bundle = .main) -> String {
+        let raw = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let version = trimmed.isEmpty ? "1.0.0" : trimmed
+        return "MalexOSDesktop/\(version)"
+    }
+
+    /// Transient WebKit caches safe to sweep during hibernation without touching
+    /// auth cookies, localStorage, sessionStorage, or IndexedDB.
+    nonisolated public static let hibernationTransientCacheTypes: Set<String> = [
+        WKWebsiteDataTypeMemoryCache,
+        WKWebsiteDataTypeFetchCache
+    ]
+
+    /// Runs transient URLCache + WebKit memory cache sweeps on first hibernation
+    /// and at most once per `minimumInterval` (default 6h) during multi-day uptime.
+    nonisolated public static func shouldRunHibernationCacheHygiene(
+        lastCleanedAt: Date?,
+        now: Date = Date(),
+        minimumInterval: TimeInterval = 6 * 3600
+    ) -> Bool {
+        guard let lastCleanedAt else { return true }
+        return now.timeIntervalSince(lastCleanedAt) >= minimumInterval
     }
 
     nonisolated public static func canHibernate(
@@ -624,8 +663,22 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
         }
         rememberTrustedPath(from: webView?.url)
         tearDownWebView()
-        lastHibernatedAt = Date()
+        let now = Date()
+        lastHibernatedAt = now
+        performHibernationMemoryHygieneIfDue(now: now)
         lifecycleState = .hibernated
+    }
+
+    private func performHibernationMemoryHygieneIfDue(now: Date) {
+        guard Self.shouldRunHibernationCacheHygiene(lastCleanedAt: lastCacheHygieneAt, now: now) else {
+            return
+        }
+        lastCacheHygieneAt = now
+        URLCache.shared.removeAllCachedResponses()
+        WKWebsiteDataStore.default().removeData(
+            ofTypes: Self.hibernationTransientCacheTypes,
+            modifiedSince: .distantPast
+        ) {}
     }
 
     private func renewAccessToken() async -> TokenRenewalOutcome {
@@ -790,7 +843,7 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
     private func makeWebView() -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = WKWebsiteDataStore.default()
-        configuration.applicationNameForUserAgent = "MalexOSDesktop/1.0.0"
+        configuration.applicationNameForUserAgent = Self.desktopUserAgentApplicationName()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
 
@@ -815,6 +868,9 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
     private func tearDownWebView() {
         urlObservation?.invalidate()
         urlObservation = nil
+        urlPairDebounceTask?.cancel()
+        urlPairDebounceTask = nil
+        lastAutoPairObservedURL = nil
         if let controller = webView?.configuration.userContentController ?? scriptControllerForTeardown {
             controller.removeScriptMessageHandler(forName: DesktopJSBridge.handlerName)
         }
@@ -851,12 +907,38 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
 
     private func observeURL() {
         urlObservation?.invalidate()
+        urlPairDebounceTask?.cancel()
+        urlPairDebounceTask = nil
         guard let webView else { return }
         urlObservation = webView.observe(\.url, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in
-                self?.rememberTrustedPath(from: self?.webView?.url)
-                self?.attemptAutoPairIfNeeded()
+                guard let self else { return }
+                let currentURL = self.webView?.url
+                self.rememberTrustedPath(from: currentURL)
+                self.scheduleDebouncedAutoPairIfNeeded(for: currentURL)
             }
+        }
+    }
+
+    private func scheduleDebouncedAutoPairIfNeeded(for url: URL?) {
+        guard let url, isTrustedHost(url) else { return }
+        guard DesktopJSBridge.isEligiblePairingPath(url.path) else { return }
+        guard pairingRequested || keychain.load() == nil else {
+            urlPairDebounceTask?.cancel()
+            urlPairDebounceTask = nil
+            return
+        }
+        guard !pairInFlight else { return }
+        let urlString = url.absoluteString
+        if !pairingRequested && lastAutoPairObservedURL == urlString {
+            return
+        }
+        lastAutoPairObservedURL = urlString
+        urlPairDebounceTask?.cancel()
+        urlPairDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, let self, !self.pairInFlight else { return }
+            self.attemptAutoPairIfNeeded()
         }
     }
 
@@ -957,6 +1039,9 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
             try keychain.save(credentials)
             config.persistDeviceId(deviceId)
             pairingRequested = false
+            lastAutoPairObservedURL = nil
+            urlPairDebounceTask?.cancel()
+            urlPairDebounceTask = nil
             lastTokenRenewAt = Date()
             if lastTokenRenewSource == nil {
                 lastTokenRenewSource = isWindowVisible ? "visible" : (lifecycleState == .authWake ? "authWake" : "hidden")

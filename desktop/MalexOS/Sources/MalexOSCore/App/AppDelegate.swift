@@ -6,36 +6,36 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
     private var activityToken: NSObjectProtocol?
     private var singleInstanceLock: SingleInstanceLock?
 
-    private var config: AppConfig?
-    private var keychain: KeychainStore?
-    private var api: DesktopAPIClient?
-    private var poller: StatusPoller?
-    private var dispatcher: QuickActionDispatcher?
-    private var statusItem: StatusItemController?
-    private var spotlight: SpotlightHUDController?
-    private var activityMonitor: ActivityMonitorService?
-    private var hotKeyCenter: HotKeyCenter?
-    private var ocr: ScreenOCRService?
-    private var frontmostTracker: FrontmostAppTracker?
-    private var archiveStore: SnapArchiveStore?
-    private var circadian: CircadianGuard?
-    private var mirror: ObsidianMirror?
-    private var hologram: AmbientHologramController?
-    private var permissions: PermissionCenter?
-    private var webController: MalexWebViewController?
-    private var mainWindow: MainWindowController?
-    private var preferencesWindow: PreferencesWindowController?
-    private var toast: HUDToastController?
-    private var eveningSheet: EveningShutdownSheetController?
-    private var screenLockObserver: ScreenLockObserver?
-    private var presentationGuard: PresentationGuard?
-    private var focusLock: FocusLockController?
-    private var focusIdle: FocusIdleController?
-    private var sleepSanctuary: SleepSanctuaryEngine?
-    private var nightSanctuaryWindow: NightSanctuaryWindowController?
-    private var lockInEngine: LockInSessionEngine?
-    private var topLockInBar: TopLockInBarController?
-    private var lastPolledAt: Date?
+    var config: AppConfig?
+    var keychain: KeychainStore?
+    var api: DesktopAPIClient?
+    var poller: StatusPoller?
+    var dispatcher: QuickActionDispatcher?
+    var statusItem: StatusItemController?
+    var spotlight: SpotlightHUDController?
+    var activityMonitor: ActivityMonitorService?
+    var hotKeyCenter: HotKeyCenter?
+    var ocr: ScreenOCRService?
+    var frontmostTracker: FrontmostAppTracker?
+    var archiveStore: SnapArchiveStore?
+    var circadian: CircadianGuard?
+    var mirror: ObsidianMirror?
+    var hologram: AmbientHologramController?
+    var permissions: PermissionCenter?
+    var webController: MalexWebViewController?
+    var mainWindow: MainWindowController?
+    var preferencesWindow: PreferencesWindowController?
+    var toast: HUDToastController?
+    var eveningSheet: EveningShutdownSheetController?
+    var screenLockObserver: ScreenLockObserver?
+    var presentationGuard: PresentationGuard?
+    var focusLock: FocusLockController?
+    var focusIdle: FocusIdleController?
+    var sleepSanctuary: SleepSanctuaryEngine?
+    var nightSanctuaryWindow: NightSanctuaryWindowController?
+    var lockInEngine: LockInSessionEngine?
+    var topLockInBar: TopLockInBarController?
+    var lastPolledAt: Date?
     private var lastStatusFingerprint: StatusSyncFingerprint?
     private var lastResumedEventAt: Date?
     private var webDataPollTask: Task<Void, Never>?
@@ -638,41 +638,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         singleInstanceLock = nil
     }
 
-    public func handleNotificationAction(_ actionID: String) {
-        switch actionID {
-        case NotificationActionID.startFocus:
-            circadian?.notifyFocusNudgeAccepted()
-            Task { @MainActor in
-                await self.startDeepWorkFocusFromShortcut()
-            }
-        case NotificationActionID.resumeFocus:
-            Task { @MainActor in
-                _ = await self.resumePausedFocus(showToast: true)
-            }
-        case NotificationActionID.hydrateBottle:
-            Task { @MainActor in
-                await self.logBottleFromNotification(half: false)
-            }
-        case NotificationActionID.hydrateHalf:
-            Task { @MainActor in
-                await self.logBottleFromNotification(half: true)
-            }
-        case NotificationActionID.openToday:
-            mainWindow?.load(path: "/today")
-        case NotificationActionID.lockMorningPlan:
-            Task { @MainActor in
-                await self.lockMorningPlan(promoteYesterdayDrafts: true)
-            }
-        case NotificationActionID.keepMit1:
-            Task { @MainActor in
-                await self.keepMit1()
-            }
-        case NotificationActionID.closeDay:
-            presentEveningShutdown()
-        default:
-            break
-        }
-    }
 
     @objc public func showPreferences() {
         preferencesWindow?.showPreferences()
@@ -701,7 +666,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         mainWindow?.window?.performClose(nil)
     }
 
-    private func applyStatus(_ status: DesktopStatus, fromPoller: Bool = false) {
+    func applyStatus(_ status: DesktopStatus, fromPoller: Bool = false) {
         if !fromPoller {
             poller?.applyExternalStatus(status)
         }
@@ -852,34 +817,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         topLockInBar?.updateFromServerStatus(status)
     }
 
-    private func undoLastBottle() async {
-        let result = await dispatcher?.hydrateUndo()
-        guard case .success(let status) = result else { return }
-        let hydration = status?.hydration ?? poller?.latestStatus?.hydration
-        if let hydration {
-            toast?.show("Undo · \(HUDTitleFormatter.formatBottles(hydration.todayBottles))/\(hydration.goalBottles)")
-        } else {
-            toast?.show("Undo last bottle")
-        }
-    }
-
-    private func logBottleFromNotification(half: Bool) async {
-        guard isPaired() else {
-            toast?.show(HUDToastCopy.pairFirst)
-            return
-        }
-        let result = half ? await dispatcher?.hydrateHalf() : await dispatcher?.hydrateBottle()
-        guard case .success(let status) = result else { return }
-        let hydration = status?.hydration ?? poller?.latestStatus?.hydration
-        guard let hydration else { return }
-        toast?.show(
-            HUDToastCopy.bottle(
-                todayBottles: hydration.todayBottles,
-                goalBottles: hydration.goalBottles,
-                half: half
-            )
-        )
-    }
 
     private func hibernateHiddenWindow() {
         mainWindow?.window?.orderOut(nil)
@@ -887,502 +824,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         webController?.hibernateNowIfHidden()
     }
 
-    private func captureSnap(mode: SnapCaptureMode, targetAppPID: pid_t?) {
-        statusItem?.closePopover()
-        let resolved = frontmostTracker?.resolvedCapturePID(explicit: targetAppPID) ?? targetAppPID
-        ocr?.captureSnap(mode: mode, targetAppPID: resolved)
-    }
-
-    private func performInlineCaptureNote(_ text: String) async {
-        guard isPaired() else {
-            statusItem?.showFeedback(HUDToastCopy.pairFirst, isError: true)
-            return
-        }
-        let result = await dispatcher?.captureNote(text)
-        switch result {
-        case .success:
-            statusItem?.showFeedback("Saved note")
-            statusItem?.markInlineCaptureSucceeded()
-        case .failure(let error):
-            statusItem?.showFeedback(error.localizedDescription, isError: true)
-        case .none:
-            break
-        }
-    }
-
-    private func performInlineCaptureTask(_ title: String, isPriority: Bool) async {
-        guard isPaired() else {
-            statusItem?.showFeedback(HUDToastCopy.pairFirst, isError: true)
-            return
-        }
-        let result = await dispatcher?.captureTask(title, isPriority: isPriority)
-        switch result {
-        case .success:
-            statusItem?.showFeedback(isPriority ? "Saved MIT" : "Saved task")
-            if isPriority {
-                statusItem?.markMitAddSucceeded()
-            } else {
-                statusItem?.markInlineCaptureSucceeded()
-            }
-        case .failure(let error):
-            let message = error.localizedDescription
-            if isPriority, message.localizedCaseInsensitiveContains("MIT slots") {
-                statusItem?.showFeedback("All 3 MIT slots are taken for today.", isError: true)
-            } else {
-                statusItem?.showFeedback(message, isError: true)
-            }
-        case .none:
-            break
-        }
-    }
-
-    private func performInlineAppendScratchpad(_ text: String) async {
-        guard isPaired() else {
-            statusItem?.showFeedback(HUDToastCopy.pairFirst, isError: true)
-            return
-        }
-        let result = await dispatcher?.appendScratchpad(text: text)
-        switch result {
-        case .success:
-            statusItem?.showFeedback("Appended scratchpad")
-            statusItem?.markInlineCaptureSucceeded()
-            statusItem?.markScratchpadAppendSucceeded()
-        case .failure(let error):
-            statusItem?.showFeedback(error.localizedDescription, isError: true)
-        case .none:
-            break
-        }
-    }
-
-    private func performExtendFocus(minutes: Int = 5) async {
-        guard isPaired() else {
-            statusItem?.showFeedback(HUDToastCopy.pairFirst, isError: true)
-            return
-        }
-        let result = await dispatcher?.extendFocus(minutes: minutes)
-        switch result {
-        case .success:
-            statusItem?.showFeedback("Extended focus +\(minutes)m")
-        case .failure(let error):
-            statusItem?.showFeedback(error.localizedDescription, isError: true)
-        case .none:
-            break
-        }
-    }
-
-    private func presentEveningShutdown() {
-        if eveningSheet == nil, let dispatcher {
-            eveningSheet = EveningShutdownSheetController(
-                dispatcher: dispatcher,
-                onToast: { [weak self] text in
-                    self?.toast?.show(text)
-                }
-            )
-        }
-        eveningSheet?.present(status: poller?.latestStatus)
-    }
-
-    private func lockMorningPlan(promoteYesterdayDrafts: Bool) async {
-        defer { statusItem?.setRitualActionInFlight(false) }
-        guard isPaired() else {
-            toast?.show(HUDToastCopy.pairFirst)
-            return
-        }
-        let result = await dispatcher?.saveMorningRitual(promoteYesterdayDrafts: promoteYesterdayDrafts)
-        guard case .success = result else { return }
-        toast?.show(promoteYesterdayDrafts ? "Morning plan locked · drafts promoted" : "Morning plan locked")
-    }
-
-    private func keepMit1() async {
-        defer { statusItem?.setRitualActionInFlight(false) }
-        guard isPaired() else {
-            toast?.show(HUDToastCopy.pairFirst)
-            return
-        }
-        let result = await dispatcher?.trimMitsToSlot1()
-        guard case .success = result else { return }
-        toast?.show("Kept MIT 1")
-    }
-
-    private func saveInlineDayCheckin(dayRating: Int?, energyLevel: Int?) async {
-        defer { statusItem?.setRitualActionInFlight(false) }
-        guard isPaired() else {
-            toast?.show(HUDToastCopy.pairFirst)
-            return
-        }
-        let result = await dispatcher?.saveDayCheckin(dayRating: dayRating, energyLevel: energyLevel)
-        guard case .success = result else { return }
-        if let dayRating {
-            toast?.show("Day \(dayRating)")
-        } else if let energyLevel {
-            toast?.show("Energy \(energyLevel)")
-        }
-    }
-
-    private func harvestUnloggedDeepWork() async {
-        defer { statusItem?.setHarvestInFlight(false) }
-        guard isPaired() else {
-            toast?.show(HUDToastCopy.pairFirst)
-            return
-        }
-        guard let status = poller?.latestStatus else { return }
-        let unlogged = HUDTitleFormatter.unloggedDeepWorkMinutes(status: status)
-        guard unlogged >= 25 else { return }
-        let minutes = QuickActionDispatcher.clampedUntrackedFocusMinutes(unlogged)
-        let result = await dispatcher?.logUntrackedFocus(durationMin: minutes)
-        guard case .success = result else { return }
-        toast?.show("Saved +\(minutes)m Mac deep work")
-    }
-
-    private func handleMorningWake() {
-        Task { @MainActor [weak self] in
-            guard let self, let api = self.api else { return }
-            guard var fresh = try? await api.fetchStatus() else { return }
-            self.lastPolledAt = Date()
-            self.applyStatus(fresh)
-            if fresh.wakeBriefing.firstMorningSyncNeeded {
-                _ = try? await api.postWhoopSync()
-                if let synced = try? await api.fetchStatus() {
-                    fresh = synced
-                    self.lastPolledAt = Date()
-                    self.applyStatus(synced)
-                }
-            }
-            self.circadian?.handleMorningWake(status: fresh, skipWhoopSync: true)
-            self.mirror?.syncToday(dayDate: fresh.todayDate, force: true)
-        }
-    }
-
-    private func setSimpleModeFromNative(_ enabled: Bool) {
-        config?.simpleMode = enabled
-        let payloadJSON = enabled ? "{\"enabled\":true}" : "{\"enabled\":false}"
-        mainWindow?.evaluateDesktopEvent("simpleModeChanged", payloadJSON: payloadJSON)
-        statusItem?.showFeedback(enabled ? "Simple Mode on" : "Calm Standard mode")
-        Task { @MainActor [weak self] in
-            guard let self, let api = self.api else { return }
-            try? await api.setSimpleMode(enabled)
-        }
-    }
-
-    private func handleWebCommand(type: String, payload: [String: Any]) {
-        switch type {
-        case "sleepModeStart":
-            guard let config else { return }
-            var alarm = config.sleepAlarmSpec
-            if let hhmm = payload["alarmTime"] as? String, let parsed = SleepAlarmSpec.parseHHMM(hhmm) {
-                alarm.hour = parsed.hour
-                alarm.minute = parsed.minute
-            }
-            if let enabled = payload["alarmEnabled"] as? Bool {
-                alarm.enabled = enabled
-            }
-            Task { @MainActor in
-                _ = await self.sleepSanctuary?.enterSleepMode(
-                    alarm: alarm,
-                    whitelistBundleIDs: Set(config.sleepKeepOpenBundleIDs)
-                )
-            }
-        case "sleepModeUpdateAlarm":
-            guard let config else { return }
-            var alarm = config.sleepAlarmSpec
-            if let hhmm = payload["alarmTime"] as? String, let parsed = SleepAlarmSpec.parseHHMM(hhmm) {
-                alarm.hour = parsed.hour
-                alarm.minute = parsed.minute
-                config.sleepWakeHour = parsed.hour
-                config.sleepWakeMinute = parsed.minute
-            }
-            if let enabled = payload["alarmEnabled"] as? Bool {
-                alarm.enabled = enabled
-                config.sleepAlarmEnabled = enabled
-            }
-            sleepSanctuary?.updateAlarm(alarm)
-        case "sleepModeWhoopEarly":
-            _ = sleepSanctuary?.dismissForWhoopEarlyWake()
-        case "sleepModeDismiss":
-            _ = sleepSanctuary?.dismiss(wakeSource: .manual)
-        case "lockInStart":
-            let subject = (payload["subject"] as? String) ?? "Lock-In"
-            let kind = (payload["kind"] as? String) ?? "study"
-            let mode = (payload["mode"] as? String) ?? "stopwatch"
-            let plannedMin = payload["plannedMin"] as? Int
-            _ = lockInEngine?.start(customSubject: subject, kind: kind, mode: mode, plannedMin: plannedMin)
-            topLockInBar?.refresh()
-        case "lockInPause":
-            lockInEngine?.pause()
-            topLockInBar?.refresh()
-        case "lockInResume":
-            lockInEngine?.resume()
-            topLockInBar?.refresh()
-        case "lockInStop":
-            _ = lockInEngine?.finish(focusRating: nil, notes: nil)
-            topLockInBar?.refresh()
-        case "openSnap":
-            captureSnap(
-                mode: .region,
-                targetAppPID: frontmostTracker?.resolvedCapturePID(explicit: nil)
-            )
-        case "setSimpleMode", "syncSimpleModeFromWeb":
-            if let enabled = payload["enabled"] as? Bool, let config = self.config {
-                if config.simpleMode != enabled {
-                    config.simpleMode = enabled
-                }
-            }
-        default:
-            break
-        }
-    }
-
-    public func dispatchCommand(_ command: MalexCommand) {
-        switch command {
-        case .hydrateBottle:
-            Task { @MainActor in _ = await self.dispatcher?.hydrateBottle() }
-        case .hydrateHalf:
-            Task { @MainActor in _ = await self.dispatcher?.hydrateHalf() }
-        case .hydrateUndo:
-            Task { @MainActor in await self.undoLastBottle() }
-        case .toggleFocus:
-            Task { @MainActor in _ = await self.dispatcher?.toggleFocus(currentStatus: self.poller?.latestStatus) }
-        case .startFocusPreset(let subject, let mode, let plannedMin):
-            _ = lockInEngine?.start(customSubject: subject, kind: "deep_work", mode: mode, plannedMin: plannedMin)
-            Task { @MainActor in
-                _ = await self.dispatcher?.startFocus(
-                    subject: subject,
-                    kind: "deep_work",
-                    mode: mode,
-                    plannedMin: plannedMin
-                )
-            }
-        case .startLockInPreset(let preset):
-            _ = lockInEngine?.start(preset: preset)
-            if let launch = preset.launchUrl, let url = URL(string: launch) {
-                NSWorkspace.shared.open(url)
-            }
-            Task { @MainActor in
-                _ = await self.dispatcher?.startFocus(
-                    subject: preset.label,
-                    kind: preset.kind,
-                    mode: preset.defaultMode,
-                    plannedMin: preset.defaultMode == "stopwatch" ? nil : preset.defaultPlannedMin
-                )
-            }
-        case .trimLockInIdle:
-            lockInEngine?.trimIdleAndResume()
-            statusItem?.applyLockInIdlePrompt(awaySeconds: nil)
-            topLockInBar?.refresh()
-            toast?.show("Trimmed idle time · Lock-In resumed")
-        case .keepLockInIdle:
-            lockInEngine?.keepIdleAndResume()
-            statusItem?.applyLockInIdlePrompt(awaySeconds: nil)
-            topLockInBar?.refresh()
-            toast?.show("Kept off-screen time · Lock-In resumed")
-        case .pauseResumeFocus:
-            if lockInEngine?.phase == .running {
-                lockInEngine?.pause()
-                topLockInBar?.refresh()
-            } else if lockInEngine?.phase == .paused {
-                lockInEngine?.resume()
-                topLockInBar?.refresh()
-            }
-            Task { @MainActor in _ = await self.dispatcher?.pauseOrResumeFocus(currentStatus: self.poller?.latestStatus) }
-        case .stopFocus(let rating):
-            _ = lockInEngine?.finish(focusRating: rating, notes: nil)
-            topLockInBar?.refresh()
-            Task { @MainActor in _ = await self.dispatcher?.stopFocus(rating: rating) }
-        case .extendFocus(let minutes):
-            Task { @MainActor in await self.performExtendFocus(minutes: minutes) }
-        case .startMitFocus(let title, let taskId):
-            _ = lockInEngine?.start(customSubject: title, kind: "deep_work", mode: "countdown", plannedMin: 50, taskId: taskId)
-            topLockInBar?.refresh()
-            Task { @MainActor in
-                _ = await self.dispatcher?.startFocus(
-                    subject: title,
-                    kind: "deep_work",
-                    mode: "countdown",
-                    plannedMin: 50,
-                    taskId: taskId
-                )
-            }
-        case .toggleFocusPill:
-            guard let config else { return }
-            let next = !config.focusPillEnabled
-            config.focusPillEnabled = next
-            topLockInBar?.isEnabled = next
-            statusItem?.applyFocusPillEnabled(next)
-        case .toggleHabit(let habitId, let completed):
-            Task { @MainActor in _ = await self.dispatcher?.toggleHabit(habitId: habitId, completed: completed) }
-        case .completeTask(let taskId):
-            Task { @MainActor in _ = await self.dispatcher?.completeTask(taskId: taskId, done: true) }
-        case .openSpotlight:
-            spotlight?.toggleSpotlight()
-        case .captureSnapWindow(let pid):
-            captureSnap(mode: .window, targetAppPID: pid)
-        case .captureSnapRegion(let pid):
-            captureSnap(mode: .region, targetAppPID: pid)
-        case .inlineCaptureNote(let text):
-            Task { @MainActor in await self.performInlineCaptureNote(text) }
-        case .inlineCaptureTask(let title, let isPriority):
-            Task { @MainActor in await self.performInlineCaptureTask(title, isPriority: isPriority) }
-        case .inlineAppendScratchpad(let text):
-            Task { @MainActor in await self.performInlineAppendScratchpad(text) }
-        case .copySnapImage(let id):
-            _ = archiveStore?.copyImageToPasteboard(id: id)
-        case .copySnapText(let id):
-            _ = archiveStore?.copyTextToPasteboard(id: id)
-        case .revealSnap(let id):
-            archiveStore?.revealInFinder(id: id)
-        case .deleteSnap(let id):
-            try? archiveStore?.deleteSnap(id: id)
-            statusItem?.refreshRecentSnaps()
-        case .openSnapsFolder:
-            archiveStore?.openFolder()
-        case .syncWhoop:
-            Task { @MainActor in _ = await self.dispatcher?.syncWhoop() }
-        case .lockMorningPlan(let promote):
-            Task { @MainActor in await self.lockMorningPlan(promoteYesterdayDrafts: promote) }
-        case .keepMit1:
-            Task { @MainActor in await self.keepMit1() }
-        case .closeDay:
-            presentEveningShutdown()
-        case .saveDayCheckin(let dayRating, let energyLevel):
-            Task { @MainActor in await self.saveInlineDayCheckin(dayRating: dayRating, energyLevel: energyLevel) }
-        case .harvestUnloggedDeepWork:
-            Task { @MainActor in await self.harvestUnloggedDeepWork() }
-        case .enterSleepMode:
-            Task { @MainActor in
-                guard let config = self.config else { return }
-                _ = await self.sleepSanctuary?.enterSleepMode(
-                    alarm: config.sleepAlarmSpec,
-                    whitelistBundleIDs: Set(config.sleepKeepOpenBundleIDs)
-                )
-            }
-        case .exitSleepMode(let source):
-            let wakeSource = SleepWakeSource(rawValue: source) ?? .manual
-            _ = sleepSanctuary?.dismiss(wakeSource: wakeSource)
-        case .setSimpleMode(let enabled):
-            setSimpleModeFromNative(enabled)
-        case .toggleTrackingPause:
-            toggleTrackingPause()
-        case .toggleHologram:
-            guard let hologram else { return }
-            let next = !hologram.isVisible
-            hologram.setVisible(next)
-            config?.hologramVisible = next
-        case .openMainWindow(let path):
-            if let path {
-                mainWindow?.load(path: path)
-            } else {
-                mainWindow?.showMainWindow()
-            }
-        case .openPreferences:
-            showPreferences()
-        case .quitApp:
-            NSApp.terminate(nil)
-        }
-    }
-
-    private func applyTrackingEnabled(_ enabled: Bool) {
-        guard let activityMonitor else { return }
-        activityMonitor.start()
-        activityMonitor.setPaused(!enabled)
-        if !enabled {
-            activityMonitor.flushNow()
-        }
-        statusItem?.applyTrackingPaused(!enabled)
-    }
-
-    private func toggleTrackingPause() {
-        guard let activityMonitor else { return }
-        let next = !activityMonitor.isPaused
-        activityMonitor.setPaused(next)
-        statusItem?.applyTrackingPaused(next)
-        Task { @MainActor in
-            _ = await dispatcher?.setTrackingPaused(next)
-        }
-    }
-
-    private func isPaired() -> Bool {
-        keychain?.hasCredentials() == true
-    }
-
-    private func handleBottleHotKey() {
-        guard isPaired() else {
-            toast?.show(HUDToastCopy.pairFirst)
-            return
-        }
-        Task { @MainActor in
-            let result = await dispatcher?.hydrateBottle()
-            guard case .success(let status) = result else { return }
-            let hydration = status?.hydration ?? poller?.latestStatus?.hydration
-            guard let hydration else { return }
-            toast?.show(
-                HUDToastCopy.bottle(
-                    todayBottles: hydration.todayBottles,
-                    goalBottles: hydration.goalBottles,
-                    half: false
-                )
-            )
-        }
-    }
-
-    private func handleFocusHotKey() {
-        guard isPaired() else {
-            toast?.show(HUDToastCopy.pairFirst)
-            return
-        }
-        Task { @MainActor in
-            switch HUDTitleFormatter.nextFocusHotKeyAction(for: poller?.latestStatus?.focus.active) {
-            case .start:
-                await startDeepWorkFocusFromShortcut()
-            case .pause:
-                _ = await pauseRunningFocus(showToast: true)
-            case .resume:
-                _ = await resumePausedFocus(showToast: true)
-            }
-        }
-    }
-
-    private func startDeepWorkFocusFromShortcut() async {
-        guard isPaired() else {
-            toast?.show(HUDToastCopy.pairFirst)
-            return
-        }
-        if poller?.latestStatus?.focus.active != nil {
-            return
-        }
-        let result = await dispatcher?.startFocus(
-            subject: "Deep work",
-            kind: "deep_work",
-            mode: "stopwatch"
-        )
-        guard case .success = result else { return }
-        toast?.show(HUDToastCopy.focusStarted(subject: "Deep work"))
-    }
-
-    @discardableResult
-    private func pauseRunningFocus(showToast: Bool = false) async -> Bool {
-        guard let active = poller?.latestStatus?.focus.active, active.pausedAt == nil else {
-            return false
-        }
-        let result = await dispatcher?.pauseOrResumeFocus(currentStatus: poller?.latestStatus)
-        guard case .success = result else { return false }
-        if showToast {
-            toast?.show(HUDToastCopy.focusPaused)
-        }
-        return true
-    }
-
-    @discardableResult
-    private func resumePausedFocus(showToast: Bool = false) async -> Bool {
-        guard let active = poller?.latestStatus?.focus.active, active.pausedAt != nil else {
-            return false
-        }
-        let result = await dispatcher?.pauseOrResumeFocus(currentStatus: poller?.latestStatus)
-        guard case .success = result else { return false }
-        if showToast {
-            toast?.show(HUDToastCopy.focusResumed)
-        }
-        return true
-    }
 
     private func installMainMenu() {
         let mainMenu = NSMenu()

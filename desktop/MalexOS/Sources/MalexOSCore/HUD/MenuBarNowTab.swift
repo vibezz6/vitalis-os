@@ -1,0 +1,396 @@
+import SwiftUI
+
+extension MenuBarPopoverView {
+    // MARK: - Now
+
+    var nowTab: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            inlineQuickCapture
+            focusPowerCard
+            mitCard
+            compactHabitsCard
+            compactHydrationBar
+            snapActionStrip
+        }
+    }
+
+    private var inlineQuickCapture: some View {
+        HStack(spacing: 6) {
+            TextField("Quick note, task, or scratch…", text: $captureDraft)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .foregroundStyle(ObsidianTokens.primaryText)
+                .onSubmit(submitInlineCapture)
+                .onKeyPress(.tab) {
+                    captureMode = captureMode.next()
+                    return .handled
+                }
+            HStack(spacing: 3) {
+                ForEach(InlineCaptureMode.allCases, id: \.self) { mode in
+                    Button(mode.title) {
+                        captureMode = mode
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(captureMode == mode ? ObsidianTokens.primaryText : ObsidianTokens.mutedText)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(captureMode == mode ? ObsidianTokens.surfaceContainer : Color.clear)
+                    .clipShape(Capsule())
+                }
+            }
+            Button("↵", action: submitInlineCapture)
+                .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 32)
+        .background(ObsidianTokens.surfaceLow)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(ObsidianTokens.hairlineSubtle, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func submitInlineCapture() {
+        let trimmed = captureDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        switch captureMode {
+        case .note:
+            onCommand(.inlineCaptureNote(trimmed))
+        case .task:
+            onCommand(.inlineCaptureTask(title: trimmed, isPriority: false))
+        case .scratch:
+            onCommand(.inlineAppendScratchpad(trimmed))
+        }
+    }
+
+    private var focusPowerCard: some View {
+        let active = model.status?.focus.active
+        return CompactCard {
+            VStack(alignment: .leading, spacing: 6) {
+                if let active {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(ObsidianTokens.primaryText)
+                            .frame(width: 6, height: 6)
+                            .opacity(active.pausedAt == nil ? 0.95 : 0.35)
+                        Text(active.subject)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(ObsidianTokens.primaryText)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    HStack(spacing: 8) {
+                        Text(liveFocusClock(active))
+                            .font(.system(size: 28, weight: .medium, design: .monospaced))
+                            .foregroundStyle(ObsidianTokens.primaryText)
+                            .monospacedDigit()
+                        Spacer(minLength: 0)
+                        if active.mode == "pomodoro" || active.mode == "countdown" {
+                            Button("+5m") { onCommand(.extendFocus(minutes: 5)) }
+                                .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
+                        }
+                        Button(active.pausedAt == nil ? "Pause" : "Resume") {
+                            onCommand(.pauseResumeFocus)
+                        }
+                        .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
+                        Button("Stop") {
+                            onCommand(.stopFocus(rating: nil))
+                        }
+                        .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
+                    }
+                } else {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                        ForEach(Array(LockInPreset.defaults.prefix(4))) { preset in
+                            Button {
+                                onCommand(.startLockInPreset(preset))
+                            } label: {
+                                Text(preset.label)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(ObsidianTokens.primaryText)
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity, minHeight: 24)
+                            }
+                            .buttonStyle(ObsidianPillButtonStyle(minHeight: 24))
+                        }
+                    }
+                }
+                if let away = model.lockInIdleAwaySeconds {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(ObsidianTokens.recoveryAmber)
+                            .frame(width: 6, height: 6)
+                        Text(TopLockInBarFormatter.formatAwayBanner(awaySeconds: away))
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundStyle(ObsidianTokens.primaryText)
+                        Spacer(minLength: 0)
+                        Button("Trim") { onCommand(.trimLockInIdle) }
+                            .buttonStyle(ObsidianPillButtonStyle(minHeight: 20))
+                        Button("Keep") { onCommand(.keepLockInIdle) }
+                            .buttonStyle(ObsidianPillButtonStyle(minHeight: 20))
+                    }
+                    .padding(.top, 2)
+                }
+            }
+        }
+    }
+
+    private var mitCard: some View {
+        let mits = Array((model.status?.tasks.resolvedOpenMits ?? []).prefix(3))
+        let completed = model.status?.tasks.mitCompleted ?? 0
+        let planned = model.status?.tasks.mitPlanned ?? 0
+        let canAdd = planned < 3 && mits.count < 3
+        return CompactCard {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("MITs")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(ObsidianTokens.mutedText)
+                    Spacer()
+                    Text("\(completed)/3")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(ObsidianTokens.mutedText)
+                        .monospacedDigit()
+                }
+                ForEach(Array(mits.enumerated()), id: \.offset) { index, mit in
+                    mitRow(mit, index: index)
+                }
+                if canAdd {
+                    HStack(spacing: 6) {
+                        TextField("+ Add MIT", text: $mitDraft)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12))
+                            .foregroundStyle(ObsidianTokens.primaryText)
+                            .onSubmit(submitMit)
+                        Button("Add", action: submitMit)
+                            .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
+                    }
+                    .frame(height: 26)
+                }
+            }
+        }
+    }
+
+    private func submitMit() {
+        let trimmed = mitDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        onCommand(.inlineCaptureTask(title: trimmed, isPriority: true))
+    }
+
+    func mitRow(_ mit: DesktopStatus.OpenMitItem, index: Int) -> some View {
+        let slot = mit.slot ?? (index + 1)
+        let hoverKey = mit.id.isEmpty ? mit.title : mit.id
+        return HStack(spacing: 8) {
+            Text(String(format: "%02d", slot))
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundStyle(ObsidianTokens.mutedText)
+                .frame(width: 18, alignment: .leading)
+            if !mit.id.isEmpty {
+                Button {
+                    onCommand(.completeTask(taskId: mit.id))
+                } label: {
+                    Circle()
+                        .stroke(ObsidianTokens.hairline, lineWidth: 1)
+                        .frame(width: 14, height: 14)
+                }
+                .buttonStyle(.plain)
+                .help("Complete MIT")
+            } else {
+                Circle()
+                    .stroke(ObsidianTokens.hairline, lineWidth: 1)
+                    .frame(width: 14, height: 14)
+            }
+            Text(mit.title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(ObsidianTokens.primaryText)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            if !mit.id.isEmpty, hoveredMitID == hoverKey {
+                Button("Focus") {
+                    onCommand(.startMitFocus(title: mit.title, taskId: mit.id))
+                }
+                .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
+            }
+        }
+        .padding(.horizontal, 6)
+        .frame(height: 30)
+        .background(hoveredMitID == hoverKey ? ObsidianTokens.surfaceContainer : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .onHover { hovering in
+            hoveredMitID = hovering ? hoverKey : (hoveredMitID == hoverKey ? nil : hoveredMitID)
+        }
+    }
+
+    @ViewBuilder
+    private var compactHabitsCard: some View {
+        let items = model.status?.habits.items ?? []
+        let hour = model.status?.circadian.localHour ?? Calendar.current.component(.hour, from: model.now)
+        let window = HUDTitleFormatter.habitWindow(forHour: hour)
+        let currentItems = items.filter { HUDTitleFormatter.resolvedHabitWindow($0.timeOfDay) == window }
+        let remaining = currentItems.filter { !$0.isSettled }.count
+        let visibleCurrent = habitsExpanded ? currentItems : Array(currentItems.prefix(3))
+        let hiddenCount = max(0, currentItems.count - 3)
+
+        if !items.isEmpty {
+            CompactCard {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text("\(window.title) · \(remaining) left")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(ObsidianTokens.mutedText)
+                        Spacer(minLength: 0)
+                        habitScopePill("Now", selected: !showAllHabits) {
+                            showAllHabits = false
+                        }
+                        habitScopePill("All", selected: showAllHabits) {
+                            showAllHabits = true
+                        }
+                    }
+                    if showAllHabits {
+                        ForEach(HUDTitleFormatter.groupedHabits(items, localHour: hour), id: \.window) { group in
+                            Text(group.window.title)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(ObsidianTokens.mutedText)
+                                .padding(.top, 2)
+                            ForEach(group.items) { habit in
+                                compactHabitRow(habit)
+                            }
+                        }
+                    } else {
+                        ForEach(visibleCurrent) { habit in
+                            compactHabitRow(habit)
+                        }
+                        if hiddenCount > 0 {
+                            Button(habitsExpanded ? "Show less" : "+\(hiddenCount) more") {
+                                habitsExpanded.toggle()
+                            }
+                            .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func habitScopePill(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(.plain)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(selected ? ObsidianTokens.primaryText : ObsidianTokens.mutedText)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(selected ? ObsidianTokens.surfaceContainer : Color.clear)
+            .clipShape(Capsule())
+    }
+
+    private func compactHabitRow(_ habit: DesktopStatus.HabitItem) -> some View {
+        let settled = habit.isSettled
+        return Button {
+            onCommand(.toggleHabit(habitId: habit.id, completed: !habit.completed))
+        } label: {
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 3)
+                    .stroke(settled ? ObsidianTokens.mutedText : ObsidianTokens.hairline, lineWidth: 1)
+                    .background(
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(settled ? ObsidianTokens.mutedText.opacity(0.35) : Color.clear)
+                    )
+                    .frame(width: 12, height: 12)
+                Text(habit.name)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(settled ? ObsidianTokens.mutedText : ObsidianTokens.primaryText)
+                    .strikethrough(settled, color: ObsidianTokens.mutedText)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .frame(height: 24)
+            .padding(.horizontal, 4)
+        }
+        .buttonStyle(ObsidianRowButtonStyle())
+    }
+
+    private var compactHydrationBar: some View {
+        let today = model.status?.hydration.todayBottles
+        let goal = model.status?.hydration.goalBottles
+        let label: String = {
+            guard let today, let goal else { return "—/—" }
+            return "\(HUDTitleFormatter.formatBottles(today))/\(goal)"
+        }()
+        let segments = max(goal ?? 8, 1)
+        let progress: Double = {
+            guard let today, let goal, goal > 0 else { return 0 }
+            return min(1, today / Double(goal))
+        }()
+        let canUndo = (today ?? 0) > 0
+
+        return CompactCard {
+            HStack(spacing: 8) {
+                Text("Hydration")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(ObsidianTokens.mutedText)
+                Text(label)
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .foregroundStyle(ObsidianTokens.waterCyan)
+                    .monospacedDigit()
+                ObsidianSegmentedBar(
+                    progress: progress,
+                    segments: segments,
+                    fill: ObsidianTokens.waterCyan
+                )
+                .frame(maxWidth: .infinity)
+                Button("+½") { onCommand(.hydrateHalf) }
+                    .buttonStyle(ObsidianPillButtonStyle(tint: ObsidianTokens.waterCyan, minHeight: 22))
+                Button("+1") { onCommand(.hydrateBottle) }
+                    .buttonStyle(ObsidianPillButtonStyle(tint: ObsidianTokens.waterCyan, minHeight: 22))
+                if canUndo {
+                    Button("Undo") { onCommand(.hydrateUndo) }
+                        .buttonStyle(ObsidianPillButtonStyle(tint: ObsidianTokens.waterCyan, minHeight: 22))
+                }
+            }
+            .frame(minHeight: 28)
+        }
+    }
+
+    private var snapActionStrip: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 6) {
+                capturePill("Snap Region", keycap: "⌘⇧R") {
+                    onCommand(.captureSnapRegion(targetAppPID: nil))
+                }
+                capturePill("Snap Window", keycap: "⌘⇧V") {
+                    onCommand(.captureSnapWindow(targetAppPID: nil))
+                }
+            }
+            HStack(spacing: 10) {
+                Button("Spotlight ⌥Space") { onCommand(.openSpotlight) }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(ObsidianTokens.mutedText)
+                Spacer(minLength: 0)
+                Button("Close Day") { onCommand(.closeDay) }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(ObsidianTokens.mutedText)
+            }
+            .padding(.horizontal, 2)
+        }
+    }
+
+    private func capturePill(_ title: String, keycap: String?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(ObsidianTokens.primaryText)
+                Spacer(minLength: 0)
+                if let keycap {
+                    ObsidianKeycap(keycap)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 32)
+        }
+        .buttonStyle(ObsidianRowButtonStyle())
+    }
+}
