@@ -823,6 +823,7 @@ export type Database = {
           manifesto: string
           max_hr: number
           rest_target_pct: number
+          simple_mode: boolean
           sleep_default_wake_hhmm: string
           sleep_keep_open_apps: NonNullable<Json>
           timezone: string | null
@@ -847,6 +848,7 @@ export type Database = {
           manifesto?: string
           max_hr?: number
           rest_target_pct?: number
+          simple_mode?: boolean
           sleep_default_wake_hhmm?: string
           sleep_keep_open_apps?: NonNullable<Json>
           timezone?: string | null
@@ -870,6 +872,7 @@ export type Database = {
           manifesto?: string
           max_hr?: number
           rest_target_pct?: number
+          simple_mode?: boolean
           sleep_default_wake_hhmm?: string
           sleep_keep_open_apps?: NonNullable<Json>
           timezone?: string | null

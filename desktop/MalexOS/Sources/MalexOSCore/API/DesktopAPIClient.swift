@@ -151,6 +151,16 @@ public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
         try await send(method: "GET", path: "/api/integrations/malex-math")
     }
 
+    public func setSimpleMode(_ enabled: Bool) async throws {
+        struct ProfileSimpleModePatch: Encodable { let simple_mode: Bool }
+        struct ProfilePatchAck: Decodable {}
+        let _: ProfilePatchAck = try await send(
+            method: "PATCH",
+            path: "/api/profile",
+            body: ProfileSimpleModePatch(simple_mode: enabled)
+        )
+    }
+
     private func send<Response: Decodable>(
         method: String,
         path: String,

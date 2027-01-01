@@ -350,7 +350,7 @@ export async function buildDesktopStatusPayload(
   const { data: profile, error: profileError } = await supabase
     .from('profiles')
     .select(
-      'display_name, timezone, water_bottle_ml, daily_water_goal_bottles, daily_water_goal_ml, active_focus, max_hr',
+      'display_name, timezone, water_bottle_ml, daily_water_goal_bottles, daily_water_goal_ml, active_focus, max_hr, simple_mode',
     )
     .eq('id', userId)
     .maybeSingle();
@@ -746,6 +746,9 @@ export async function buildDesktopStatusPayload(
     yesterdayMac,
     recentNotes: recentNotesFromQuickNotes(todayEntry?.quick_notes),
     scratchpadPreview: scratchpadPreviewFromBody(scratchpadRes.data?.body),
+    preferences: {
+      simpleMode: Boolean(profile?.simple_mode),
+    },
   };
 }
 

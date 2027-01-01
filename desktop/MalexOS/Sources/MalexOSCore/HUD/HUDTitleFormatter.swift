@@ -45,8 +45,17 @@ public enum HUDTitleFormatter {
         offline: Bool = false,
         style: MenuBarStyle = .full,
         showExtras: Bool = true,
-        cachedOffline: Bool = false
+        cachedOffline: Bool = false,
+        simpleMode: Bool = false
     ) -> String {
+        if simpleMode {
+            if offline || status == nil { return "● —" }
+            guard let status else { return "● —" }
+            if let active = status.focus.active {
+                return "● \(focusClockSegment(active, now: now))"
+            }
+            return "● \(recoveryText(status.vitals.recoveryScore))"
+        }
         if offline || status == nil {
             return offlinePlainTitle
         }
@@ -88,10 +97,37 @@ public enum HUDTitleFormatter {
         offline: Bool = false,
         style: MenuBarStyle = .full,
         showExtras: Bool = true,
-        cachedOffline: Bool = false
+        cachedOffline: Bool = false,
+        simpleMode: Bool = false
     ) -> NSAttributedString {
         let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         let result = NSMutableAttributedString()
+
+        if simpleMode {
+            if offline || status == nil {
+                result.append(NSAttributedString(
+                    string: "● —",
+                    attributes: [.font: font, .foregroundColor: color(hex: mutedGreyHex)]
+                ))
+                return result
+            }
+            guard let status else { return result }
+            let dotColor = recoveryDotColor(
+                zone: status.vitals.recoveryZone,
+                recoveryScore: status.vitals.recoveryScore
+            )
+            result.append(NSAttributedString(
+                string: "●",
+                attributes: [.font: font, .foregroundColor: dotColor]
+            ))
+            let primary = status.focus.active.map { focusClockSegment($0, now: now) }
+                ?? recoveryText(status.vitals.recoveryScore)
+            result.append(NSAttributedString(
+                string: " \(primary)",
+                attributes: [.font: font, .foregroundColor: color(hex: onSurfaceHex)]
+            ))
+            return result
+        }
 
         if offline || status == nil {
             result.append(NSAttributedString(

@@ -99,6 +99,7 @@ export async function GET(request: Request) {
       timezone,
       profile: {
         displayName: profile.display_name,
+        simpleMode: Boolean(profile.simple_mode),
         sleepDefaultWakeHhmm: profile.sleep_default_wake_hhmm,
         sleepKeepOpenApps: profile.sleep_keep_open_apps,
         lockInPresets: sanitizeLockInPresets(profile.lock_in_presets),

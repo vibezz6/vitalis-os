@@ -25,6 +25,7 @@ import { ShortcutCheatSheet } from '@/components/ShortcutCheatSheet';
 import { ToastProvider, useToast } from '@/components/ui/ToastProvider';
 import { FOCUS_CLASS, KEYCAP_CLASS } from '@/components/ui/tokens';
 import { NightSanctuaryModal } from '@/features/sleep/NightSanctuaryModal';
+import { useSimpleMode } from '@/lib/ui/simple-mode';
 import {
   formatLastSyncedCompact,
   getRecoveryBgClass,
@@ -56,11 +57,11 @@ function getRailCollapsedServerSnapshot(): boolean {
 }
 
 const NAV_ITEMS = [
-  { href: '/', label: 'Cockpit', mobileLabel: 'Cockpit', key: '1', Icon: LayoutGrid },
-  { href: '/today', label: 'Lock-In Studio', mobileLabel: 'Lock-In', key: '2', Icon: Target },
-  { href: '/workout', label: 'Training', mobileLabel: 'Training', key: '3', Icon: Dumbbell },
-  { href: '/journal', label: 'Journal & Vault', mobileLabel: 'Journal', key: '4', Icon: BookOpen },
-  { href: '/charts', label: 'Analytics Lab', mobileLabel: 'Lab', key: '5', Icon: BarChart3 },
+  { href: '/', label: 'Home', mobileLabel: 'Home', key: '1', Icon: LayoutGrid, simple: true },
+  { href: '/today', label: 'Lock-In', mobileLabel: 'Lock-In', key: '2', Icon: Target, simple: true },
+  { href: '/workout', label: 'Training', mobileLabel: 'Training', key: '3', Icon: Dumbbell, simple: true },
+  { href: '/journal', label: 'Journal', mobileLabel: 'Journal', key: '4', Icon: BookOpen, simple: true },
+  { href: '/charts', label: 'Insights', mobileLabel: 'Insights', key: '5', Icon: BarChart3, simple: false },
 ] as const;
 
 const G_CHORDS: Record<string, string> = {
@@ -71,7 +72,7 @@ const G_CHORDS: Record<string, string> = {
   j: '/journal',
   c: '/charts',
   s: '/settings',
-  v: '/today?view=vault',
+  v: '/journal?tab=saved',
   r: '/journal?view=review',
   d: '/journal?view=decisions',
 };
@@ -100,6 +101,8 @@ function AppShellFrame({
   const { activeFocus } = useOSFocus();
   const { syncWhoop, logWater, undoWater } = useOSActions();
   const { showToast, dismissToast } = useToast();
+  const { simpleMode } = useSimpleMode();
+  const visibleNavItems = simpleMode ? NAV_ITEMS.filter((item) => item.simple) : NAV_ITEMS;
 
   const railCollapsed = useSyncExternalStore(subscribeRailCollapsed, getRailCollapsedSnapshot, getRailCollapsedServerSnapshot);
   const [sleepOpen, setSleepOpen] = useState(false);
@@ -476,7 +479,7 @@ function AppShellFrame({
           </div>
 
           <nav aria-label="Primary" className="flex flex-col gap-1">
-            {NAV_ITEMS.map(({ href, label, Icon }) => {
+            {visibleNavItems.map(({ href, label, Icon }) => {
               const active = href === '/' ? pathname === '/' : pathname.startsWith(href);
               const showLockInDot = href === '/today' && lockInActive;
               return (
@@ -548,29 +551,33 @@ function AppShellFrame({
                       {recoveryScore != null ? `${recoveryScore}%` : '—'}
                     </span>
                   </span>
-                  <span className="text-on-surface-muted">
-                    {hrvMs != null ? `${hrvMs} ms HRV` : whoopConnected ? 'WHOOP' : 'Unlinked'}
-                  </span>
+                  {!simpleMode ? (
+                    <span className="text-on-surface-muted">
+                      {hrvMs != null ? `${hrvMs} ms HRV` : whoopConnected ? 'WHOOP' : 'Unlinked'}
+                    </span>
+                  ) : null}
                 </div>
 
-                <Link
-                  href="/today"
-                  className={`flex items-center gap-2 rounded-lg border border-outline-subtle bg-surface-container-lowest px-2.5 py-1.5 font-mono text-[11px] text-on-surface-muted transition-colors hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                      lockInActive ? 'bg-recovery-green' : 'bg-outline'
-                    }`}
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">
-                    {lockInActive
-                      ? `Lock-In: ${activeFocus?.subject}`
-                      : activeFocus
-                        ? `Paused: ${activeFocus.subject}`
-                        : 'Apple Focus: Nominal'}
-                  </span>
-                </Link>
+                {!simpleMode || activeFocus ? (
+                  <Link
+                    href="/today"
+                    className={`flex items-center gap-2 rounded-lg border border-outline-subtle bg-surface-container-lowest px-2.5 py-1.5 font-mono text-[11px] text-on-surface-muted transition-colors hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                        lockInActive ? 'bg-recovery-green' : 'bg-outline'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      {lockInActive
+                        ? `Lock-In: ${activeFocus?.subject}`
+                        : activeFocus
+                          ? `Paused: ${activeFocus.subject}`
+                          : 'Lock-In Ready'}
+                    </span>
+                  </Link>
+                ) : null}
 
                 {loading && !data ? (
                   <div className="h-8 animate-pulse rounded-lg bg-surface-container-low" />
@@ -659,7 +666,7 @@ function AppShellFrame({
             {!railCollapsed ? <span>Settings</span> : null}
           </Link>
 
-          {!railCollapsed ? (
+          {!railCollapsed && !simpleMode ? (
             <div className="mt-1 flex items-center justify-between px-2 pt-1 font-mono text-[10px] text-on-surface-muted/70">
               <button
                 type="button"
@@ -745,7 +752,7 @@ function AppShellFrame({
                 <kbd className={KEYCAP_CLASS}>⌘K</kbd>
               </button>
 
-              {whoopConnected ? (
+              {whoopConnected && !simpleMode ? (
                 <button
                   type="button"
                   onClick={() => void handleQuickSync()}
@@ -825,8 +832,8 @@ function AppShellFrame({
           aria-label="Mobile navigation"
           className="fixed inset-x-0 bottom-0 z-30 border-t border-outline-subtle bg-background/95 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-md lg:hidden"
         >
-          <div className="mx-auto grid max-w-md grid-cols-5 gap-1">
-            {NAV_ITEMS.map(({ href, mobileLabel, Icon }) => {
+          <div className={`mx-auto grid max-w-md gap-1 ${simpleMode ? 'grid-cols-4' : 'grid-cols-5'}`}>
+            {visibleNavItems.map(({ href, mobileLabel, Icon }) => {
               const active = href === '/' ? pathname === '/' : pathname.startsWith(href);
               return (
                 <Link

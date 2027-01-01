@@ -824,6 +824,7 @@ function ChartsContent({
   ]);
 
   const [chosenDate, setChosenDate] = useState<string | null>(null);
+  const [section, setSection] = useState<'overview' | 'deep'>('overview');
   const defaultDate =
     syncedDates[syncedDates.length - 1] ?? navigableDates[navigableDates.length - 1] ?? todayDate;
   const selectedDate = chosenDate ?? initialDate ?? defaultDate;
@@ -836,60 +837,100 @@ function ChartsContent({
 
   return (
     <div className="mt-6 flex flex-col gap-6">
-      <VitalsStrip data={data} />
-      {insights.calibration.isBaselineReady ? null : <CalibrationBar calibration={insights.calibration} />}
-      <ConsistencyHeatmap
-        dayArchive={data.dayArchive}
-        todayDate={todayDate}
-        selectedDate={selectedDate}
-        onSelectDate={setChosenDate}
-      />
-      <SportsScienceBandStrip data={data} />
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
-        <RecoveryCard days={days} selection={selection} strainLoad={insights.strainLoad} />
-        <HrvCard days={days} selection={selection} insights={insights} hrvBand={hrvBand} />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div role="group" aria-label="Insights depth" className={VIEW_TOGGLE_WRAP}>
+          <button
+            type="button"
+            aria-pressed={section === 'overview'}
+            onClick={() => setSection('overview')}
+            className={`min-h-10 rounded-full px-4 font-body text-[12px] font-medium transition-colors ${FOCUS} ${
+              section === 'overview'
+                ? 'bg-surface-container-high text-on-surface'
+                : 'text-on-surface-muted hover:text-on-surface'
+            }`}
+          >
+            Overview
+          </button>
+          <button
+            type="button"
+            aria-pressed={section === 'deep'}
+            onClick={() => setSection('deep')}
+            className={`min-h-10 rounded-full px-4 font-body text-[12px] font-medium transition-colors ${FOCUS} ${
+              section === 'deep'
+                ? 'bg-surface-container-high text-on-surface'
+                : 'text-on-surface-muted hover:text-on-surface'
+            }`}
+          >
+            Deep Lab
+          </button>
+        </div>
+        <span className="font-body text-[12px] text-on-surface-muted">
+          {section === 'overview'
+            ? 'Core readiness, sleep, Lock-In correlation, and consistency'
+            : 'Full physiology, HRV trends, body metrics, and N-of-1 experiments'}
+        </span>
       </div>
 
-      <SleepCard
-        days={days}
-        selection={selection}
-        insights={insights}
-        timezone={data.timezone}
-        metrics={data.allHistoryMetrics}
-        primary={data.currentVitals.primary}
-        todayDate={data.todayDate}
-      />
-      <HydrationRecordsCard data={data} selection={selection} />
-      <DayTelemetryDrawer
-        data={data}
-        selectedDate={selectedDate}
-        syncedDates={navigableDates}
-        onSelect={setChosenDate}
-      />
-      <LockInRecoveryCorrelationCard
-        todayDate={todayDate}
-        range={range}
-        studySessions={data.studySessions}
-        metrics={data.allHistoryMetrics}
-      />
-      <MacFocusPhysiologyCard
-        todayDate={todayDate}
-        timezone={data.timezone}
-        range={range}
-        blocks={data.desktopActivity?.blocks ?? []}
-        metrics={data.allHistoryMetrics}
-        desktopConnected={Boolean(data.desktopStatus?.connected)}
-      />
-      <WeeklySnapshotCard data={data} insights={insights} />
-      <BodyMetricsPanel data={data} />
-      <PersonalIntelligence insights={insights} />
-      <Link
-        href="/charts?view=lab"
-        className={`inline-flex min-h-11 items-center self-start font-body text-[13px] text-on-surface-variant hover:text-on-surface ${FOCUS}`}
-      >
-        Open N-of-1 Lab →
-      </Link>
+      <VitalsStrip data={data} />
+
+      {section === 'overview' ? (
+        <>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+            <RecoveryCard days={days} selection={selection} strainLoad={insights.strainLoad} />
+            <SleepCard
+              days={days}
+              selection={selection}
+              insights={insights}
+              timezone={data.timezone}
+              metrics={data.allHistoryMetrics}
+              primary={data.currentVitals.primary}
+              todayDate={data.todayDate}
+            />
+          </div>
+          <LockInRecoveryCorrelationCard
+            todayDate={todayDate}
+            range={range}
+            studySessions={data.studySessions}
+            metrics={data.allHistoryMetrics}
+          />
+          <ConsistencyHeatmap
+            dayArchive={data.dayArchive}
+            todayDate={todayDate}
+            selectedDate={selectedDate}
+            onSelectDate={setChosenDate}
+          />
+        </>
+      ) : (
+        <>
+          {insights.calibration.isBaselineReady ? null : <CalibrationBar calibration={insights.calibration} />}
+          <SportsScienceBandStrip data={data} />
+          <HrvCard days={days} selection={selection} insights={insights} hrvBand={hrvBand} />
+          <HydrationRecordsCard data={data} selection={selection} />
+          <DayTelemetryDrawer
+            data={data}
+            selectedDate={selectedDate}
+            syncedDates={navigableDates}
+            onSelect={setChosenDate}
+          />
+          <MacFocusPhysiologyCard
+            todayDate={todayDate}
+            timezone={data.timezone}
+            range={range}
+            blocks={data.desktopActivity?.blocks ?? []}
+            metrics={data.allHistoryMetrics}
+            desktopConnected={Boolean(data.desktopStatus?.connected)}
+          />
+          <WeeklySnapshotCard data={data} insights={insights} />
+          <BodyMetricsPanel data={data} />
+          <PersonalIntelligence insights={insights} />
+          <Link
+            href="/charts?view=lab"
+            className={`inline-flex min-h-11 items-center self-start font-body text-[13px] text-on-surface-variant hover:text-on-surface ${FOCUS}`}
+          >
+            Open N-of-1 Lab →
+          </Link>
+        </>
+      )}
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 public enum TopLockInBarFormatter {
@@ -37,6 +38,7 @@ final class TopLockInBarModel: ObservableObject {
     @Published var clock: String = "00:00"
     @Published var isPaused: Bool = false
     @Published var awaySeconds: Int? = nil
+    @Published var simpleMode: Bool = false
 }
 
 struct TopLockInBarView: View {
@@ -75,15 +77,17 @@ struct TopLockInBarView: View {
                     Circle()
                         .fill(model.isPaused ? ObsidianTokens.recoveryAmber : ObsidianTokens.recoveryGreen)
                         .frame(width: 6, height: 6)
-                    Text(model.subject)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(ObsidianTokens.primaryText)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: 150, alignment: .leading)
-                    Text("·")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(ObsidianTokens.mutedText)
+                    if !model.simpleMode {
+                        Text(model.subject)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(ObsidianTokens.primaryText)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: 150, alignment: .leading)
+                        Text("·")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(ObsidianTokens.mutedText)
+                    }
                     Text(model.clock)
                         .font(.system(size: 12, weight: .medium, design: .monospaced))
                         .foregroundStyle(ObsidianTokens.primaryText)
@@ -101,10 +105,12 @@ struct TopLockInBarView: View {
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(ObsidianTokens.secondaryText)
 
-            Button("Snap ⌘⇧R", action: onSnap)
-                .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(ObsidianTokens.secondaryText)
+            if !model.simpleMode {
+                Button("Snap ⌘⇧R", action: onSnap)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(ObsidianTokens.secondaryText)
+            }
 
             Button("End", action: onEnd)
                 .buttonStyle(.plain)
@@ -171,6 +177,7 @@ public final class TopLockInBarController: NSObject {
     private var screensAsleep = false
     private weak var engine: LockInSessionEngine?
     private var fallbackActiveFocus: DesktopStatus.ActiveFocus?
+    private var cancellables: Set<AnyCancellable> = []
 
     public init(
         onPauseResume: @escaping () -> Void = {},
@@ -187,6 +194,15 @@ public final class TopLockInBarController: NSObject {
         self.onKeepIdleAndResume = onKeepIdleAndResume
         self.onOpenMain = onOpenMain
         super.init()
+        model.simpleMode = AppConfig.shared.simpleMode
+        AppConfig.shared.$simpleMode
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] enabled in
+                self?.model.simpleMode = enabled
+                self?.refresh()
+            }
+            .store(in: &cancellables)
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(
             self,

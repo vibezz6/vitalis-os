@@ -458,7 +458,7 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
             finishPairAttempt(outcome: outcomeForPairFailure(status: lastPairFailureStatus))
         case "dataChanged", "whoopSynced", "focusChanged":
             onWebDataChanged?(parsed.type)
-        case "sleepModeStart", "sleepModeUpdateAlarm", "sleepModeWhoopEarly", "sleepModeDismiss", "lockInStart", "lockInStop", "openSnap":
+        case "sleepModeStart", "sleepModeUpdateAlarm", "sleepModeWhoopEarly", "sleepModeDismiss", "lockInStart", "lockInStop", "openSnap", "setSimpleMode", "syncSimpleModeFromWeb":
             onWebCommand?(parsed.type, parsed.payload)
         default:
             break

@@ -589,6 +589,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
                     return []
                 }
                 return hotKeyCenter.registerAll(enablement: config.hotKeyEnablement)
+            },
+            onSimpleModeChanged: { [weak self] enabled in
+                self?.setSimpleModeFromNative(enabled)
             }
         )
         self.preferencesWindow = preferencesWindow
@@ -725,6 +728,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
     private func applyStatus(_ status: DesktopStatus, fromPoller: Bool = false) {
         if !fromPoller {
             poller?.applyExternalStatus(status)
+        }
+        if let serverSimple = status.preferences?.simpleMode,
+           let config = self.config,
+           config.simpleMode != serverSimple {
+            config.simpleMode = serverSimple
         }
         statusItem?.apply(status: status)
         hologram?.update(status: status)
@@ -1069,6 +1077,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         }
     }
 
+    private func setSimpleModeFromNative(_ enabled: Bool) {
+        config?.simpleMode = enabled
+        let payloadJSON = enabled ? "{\"enabled\":true}" : "{\"enabled\":false}"
+        mainWindow?.evaluateDesktopEvent("simpleModeChanged", payloadJSON: payloadJSON)
+        statusItem?.showFeedback(enabled ? "Simple Mode on" : "Calm Standard mode")
+        Task { @MainActor [weak self] in
+            guard let self, let api = self.api else { return }
+            try? await api.setSimpleMode(enabled)
+        }
+    }
+
     private func handleWebCommand(type: String, payload: [String: Any]) {
         switch type {
         case "sleepModeStart":
@@ -1120,6 +1139,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
                 mode: .region,
                 targetAppPID: frontmostTracker?.resolvedCapturePID(explicit: nil)
             )
+        case "setSimpleMode", "syncSimpleModeFromWeb":
+            if let enabled = payload["enabled"] as? Bool, let config = self.config {
+                if config.simpleMode != enabled {
+                    config.simpleMode = enabled
+                }
+            }
         default:
             break
         }
@@ -1241,6 +1266,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         case .exitSleepMode(let source):
             let wakeSource = SleepWakeSource(rawValue: source) ?? .manual
             _ = sleepSanctuary?.dismiss(wakeSource: wakeSource)
+        case .setSimpleMode(let enabled):
+            setSimpleModeFromNative(enabled)
         case .toggleTrackingPause:
             toggleTrackingPause()
         case .toggleHologram:

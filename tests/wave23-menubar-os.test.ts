@@ -24,6 +24,7 @@ const KNOWN_MIGRATIONS = [
   '20261231000015_wave13_desktop_companion.sql',
   '20261231000016_wave14_5_desktop_hardening.sql',
   '20270101000017_v2_sleep_and_lockin.sql',
+  '20270101000018_v25_simple_mode.sql',
 ];
 
 describe('wave 23 menubar OS contracts', () => {

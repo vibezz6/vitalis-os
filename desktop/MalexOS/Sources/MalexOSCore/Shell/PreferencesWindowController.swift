@@ -20,6 +20,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let onTestNotification: () -> Void
     private let onMenuBarStyleChanged: () -> Void
     private let onHotKeysChanged: () -> [String]
+    private let onSimpleModeChanged: (Bool) -> Void
     private var diagnosticsTimer: Timer?
     private var didInstallContentView = false
     private var baseURLCancellable: AnyCancellable?
@@ -52,7 +53,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         onSyncWhoopNow: @escaping () -> Void = {},
         onTestNotification: @escaping () -> Void = {},
         onMenuBarStyleChanged: @escaping () -> Void = {},
-        onHotKeysChanged: @escaping () -> [String] = { [] }
+        onHotKeysChanged: @escaping () -> [String] = { [] },
+        onSimpleModeChanged: @escaping (Bool) -> Void = { _ in }
     ) {
         self.config = config
         self.keychain = keychain
@@ -69,6 +71,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         self.onTestNotification = onTestNotification
         self.onMenuBarStyleChanged = onMenuBarStyleChanged
         self.onHotKeysChanged = onHotKeysChanged
+        self.onSimpleModeChanged = onSimpleModeChanged
         self.lastReloadedBaseURL = config.baseURLString
 
         let window = NSWindow(

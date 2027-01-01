@@ -667,7 +667,16 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
     public let rituals: RitualsInfo?
     public let yesterdayMac: YesterdayMacRollup?
     public let recentNotes: [RecentNote]?
+    public struct PreferencesInfo: Codable, Equatable, Sendable {
+        public let simpleMode: Bool
+
+        public init(simpleMode: Bool) {
+            self.simpleMode = simpleMode
+        }
+    }
+
     public let scratchpadPreview: String?
+    public let preferences: PreferencesInfo?
 
     public init(
         ok: Bool,
@@ -689,7 +698,8 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         rituals: RitualsInfo? = nil,
         yesterdayMac: YesterdayMacRollup? = nil,
         recentNotes: [RecentNote]? = nil,
-        scratchpadPreview: String? = nil
+        scratchpadPreview: String? = nil,
+        preferences: PreferencesInfo? = nil
     ) {
         self.ok = ok
         self.serverTime = serverTime
@@ -711,6 +721,7 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         self.yesterdayMac = yesterdayMac
         self.recentNotes = recentNotes
         self.scratchpadPreview = scratchpadPreview
+        self.preferences = preferences
     }
 }
 

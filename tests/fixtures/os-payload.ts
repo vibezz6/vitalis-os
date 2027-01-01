@@ -50,6 +50,7 @@ export function makeProfile(overrides: Partial<Profile> = {}): Profile {
     active_focus: null,
     travel_from: null,
     travel_until: null,
+    simple_mode: false,
     sleep_default_wake_hhmm: '07:00',
     sleep_keep_open_apps: [],
     lock_in_presets: null,

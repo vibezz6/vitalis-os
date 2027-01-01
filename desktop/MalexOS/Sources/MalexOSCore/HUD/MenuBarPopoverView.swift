@@ -78,6 +78,7 @@ final class MenuBarPopoverModel: ObservableObject {
     @Published var mitAddClearNonce: Int = 0
     @Published var scratchpadClearNonce: Int = 0
     @Published var lockInIdleAwaySeconds: Int? = nil
+    @Published var simpleMode: Bool = false
 }
 
 struct MenuBarPopoverView: View {
@@ -135,19 +136,25 @@ struct MenuBarPopoverView: View {
     @State private var thumbnailGeneration = 0
 
     var body: some View {
-        VStack(spacing: 0) {
-            pinnedChrome
-            Rectangle().fill(ObsidianTokens.hairlineSubtle).frame(height: 1)
-            ScrollView(.vertical, showsIndicators: true) {
-                tabBody
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+        Group {
+            if model.simpleMode {
+                simpleModeBody
+            } else {
+                VStack(spacing: 0) {
+                    pinnedChrome
+                    Rectangle().fill(ObsidianTokens.hairlineSubtle).frame(height: 1)
+                    ScrollView(.vertical, showsIndicators: true) {
+                        tabBody
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                    }
+                    Rectangle().fill(ObsidianTokens.hairlineSubtle).frame(height: 1)
+                    feedbackBar
+                    pinnedFooter
+                }
+                .frame(width: 384)
             }
-            Rectangle().fill(ObsidianTokens.hairlineSubtle).frame(height: 1)
-            feedbackBar
-            pinnedFooter
         }
-        .frame(width: 384)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(ObsidianTokens.surface)
         .onChange(of: model.selectedTab) { _, tab in
@@ -200,6 +207,142 @@ struct MenuBarPopoverView: View {
         case .body:
             bodyTab
         }
+    }
+
+    // MARK: - Simple Mode (Single-Screen Tabless Popover)
+
+    private var simpleModeBody: some View {
+        let vitals = model.status?.vitals
+        let score = vitals?.recoveryScore
+        let zone = vitals?.recoveryZone ?? .unknown
+        let sleepText = formatSleep(vitals?.sleepMin)
+        let active = model.status?.focus.active
+        let mits = Array((model.status?.tasks.resolvedOpenMits ?? []).prefix(3))
+        let todayWater = model.status?.hydration.todayBottles
+        let goalWater = model.status?.hydration.goalBottles
+        let waterLabel: String = {
+            guard let todayWater, let goalWater else { return "—/—" }
+            return "\(HUDTitleFormatter.formatBottles(todayWater))/\(goalWater)"
+        }()
+
+        return VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(score == nil
+                          ? Color(nsColor: HUDTitleFormatter.color(hex: HUDTitleFormatter.mutedGreyHex))
+                          : ObsidianTokens.recoveryColor(zone: zone, score: score))
+                    .frame(width: 8, height: 8)
+                Text(HUDTitleFormatter.recoveryText(score))
+                    .font(.system(size: 15, weight: .medium, design: .monospaced))
+                    .foregroundStyle(ObsidianTokens.primaryText)
+                    .monospacedDigit()
+                if vitals?.sleepMin != nil {
+                    Text("·")
+                        .foregroundStyle(ObsidianTokens.mutedText)
+                    Text(sleepText)
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .foregroundStyle(ObsidianTokens.sleepIndigo)
+                        .monospacedDigit()
+                }
+                Spacer(minLength: 0)
+                Button("Sync", action: onSyncWhoop)
+                    .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 42)
+
+            Rectangle().fill(ObsidianTokens.hairlineSubtle).frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 8) {
+                CompactCard {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let active {
+                            HStack(spacing: 8) {
+                                Text(liveFocusClock(active))
+                                    .font(.system(size: 22, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(ObsidianTokens.primaryText)
+                                    .monospacedDigit()
+                                Spacer(minLength: 0)
+                                Button(active.pausedAt == nil ? "Pause" : "Resume", action: onPauseResumeFocus)
+                                    .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
+                                Button("End") { onStopFocusWithRating(nil) }
+                                    .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
+                            }
+                        } else {
+                            HStack(spacing: 6) {
+                                ForEach(Array(LockInPreset.defaults.prefix(2))) { preset in
+                                    Button {
+                                        onStartLockInPreset(preset)
+                                    } label: {
+                                        Text(preset.label)
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(ObsidianTokens.primaryText)
+                                            .frame(maxWidth: .infinity, minHeight: 26)
+                                    }
+                                    .buttonStyle(ObsidianPillButtonStyle(minHeight: 26))
+                                }
+                            }
+                        }
+                        if let away = model.lockInIdleAwaySeconds {
+                            HStack(spacing: 6) {
+                                Circle().fill(ObsidianTokens.recoveryAmber).frame(width: 6, height: 6)
+                                Text(TopLockInBarFormatter.formatAwayBanner(awaySeconds: away))
+                                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(ObsidianTokens.primaryText)
+                                Spacer(minLength: 0)
+                                Button("Trim", action: onTrimIdleAndResume)
+                                    .buttonStyle(ObsidianPillButtonStyle(minHeight: 20))
+                                Button("Keep", action: onKeepIdleAndResume)
+                                    .buttonStyle(ObsidianPillButtonStyle(minHeight: 20))
+                            }
+                        }
+                    }
+                }
+
+                if !mits.isEmpty {
+                    CompactCard {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Top Priorities")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(ObsidianTokens.mutedText)
+                            ForEach(Array(mits.enumerated()), id: \.offset) { index, mit in
+                                mitRow(mit, index: index)
+                            }
+                        }
+                    }
+                }
+
+                CompactCard {
+                    HStack(spacing: 8) {
+                        Text("Water")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(ObsidianTokens.mutedText)
+                        Text(waterLabel)
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .foregroundStyle(ObsidianTokens.waterCyan)
+                            .monospacedDigit()
+                        Spacer(minLength: 0)
+                        Button("+1", action: onHydrateBottle)
+                            .buttonStyle(ObsidianPillButtonStyle(tint: ObsidianTokens.waterCyan, minHeight: 22))
+                    }
+                }
+            }
+            .padding(12)
+
+            Spacer(minLength: 0)
+            Rectangle().fill(ObsidianTokens.hairlineSubtle).frame(height: 1)
+            feedbackBar
+            HStack(spacing: 12) {
+                footerButton("Snap", action: onRegionOCR)
+                footerButton("Sleep", action: onEnterSleepMode)
+                footerButton("Open", action: onOpenMain)
+                Spacer(minLength: 0)
+                footerButton("Prefs", action: onOpenPreferences)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+        }
+        .frame(width: 320)
     }
 
     // MARK: - Chrome
@@ -267,7 +410,6 @@ struct MenuBarPopoverView: View {
         return HStack(spacing: 4) {
             tabButton(.now, badge: openMitCount)
             tabButton(.capture, badge: model.snapTodayCount)
-            tabButton(.body, badge: 0)
         }
     }
 
@@ -396,7 +538,6 @@ struct MenuBarPopoverView: View {
                         }
                         .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
                     }
-                    ratingRow
                 } else {
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                         ForEach(Array(LockInPreset.defaults.prefix(4))) { preset in
@@ -412,21 +553,7 @@ struct MenuBarPopoverView: View {
                             .buttonStyle(ObsidianPillButtonStyle(minHeight: 24))
                         }
                     }
-                    TextField("Custom subject…", text: $focusSubject)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(ObsidianTokens.primaryText)
-                        .onChange(of: focusSubject) { _, newValue in
-                            if newValue.count > 80 {
-                                focusSubject = String(newValue.prefix(80))
-                            }
-                        }
-                    HStack(spacing: 6) {
-                        focusChip("25m") { startIdleFocus(mode: "pomodoro", plannedMin: 25) }
-                        focusChip("50m") { startIdleFocus(mode: "countdown", plannedMin: 50) }
-                        focusChip("90m") { startIdleFocus(mode: "countdown", plannedMin: 90) }
-                        focusChip("Open") { startIdleFocus(mode: "stopwatch", plannedMin: nil) }
-                    }
+
                 }
                 if let away = model.lockInIdleAwaySeconds {
                     HStack(spacing: 6) {

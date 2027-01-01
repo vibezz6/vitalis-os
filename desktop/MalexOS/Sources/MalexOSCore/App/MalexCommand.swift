@@ -51,6 +51,7 @@ public enum MalexCommand: Sendable {
     case exitSleepMode(wakeSource: String)
 
     // App & Sensors
+    case setSimpleMode(Bool)
     case toggleTrackingPause
     case toggleHologram
     case openMainWindow(path: String?)
@@ -89,7 +90,8 @@ public extension DesktopStatus {
             rituals: rituals,
             yesterdayMac: yesterdayMac,
             recentNotes: recentNotes,
-            scratchpadPreview: scratchpadPreview
+            scratchpadPreview: scratchpadPreview,
+            preferences: preferences
         )
     }
 }

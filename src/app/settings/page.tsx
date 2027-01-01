@@ -30,7 +30,9 @@ import {
   X,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
+import { SimplicityModeSettingsCard } from '@/features/settings/SimplicityModeSettingsCard';
 import { V2EcosystemSettingsCard } from '@/features/settings/V2EcosystemSettingsCard';
+import { useSimpleMode } from '@/lib/ui/simple-mode';
 import { useOS, type ProfileUpdateInput } from '@/components/OSProvider';
 import { DesktopCompanionCard } from '@/components/settings/DesktopCompanionCard';
 import {
@@ -66,6 +68,7 @@ import type {
 } from '@/types/os';
 
 const SECTIONS = [
+  { id: 'simplicity', label: 'Simple Mode' },
   { id: 'whoop-sync', label: 'WHOOP Sync' },
   { id: 'v2-ecosystem', label: 'Sleep, Lock-In & Bridges' },
   { id: 'profile-goals', label: 'Hydration & Profile' },
@@ -269,7 +272,8 @@ function SettingsSkeleton() {
 function SettingsView() {
   const searchParams = useSearchParams();
   const { data, loading, error, refresh } = useOS();
-  const [active, setActive] = useState<SectionId>('whoop-sync');
+  const [active, setActive] = useState<SectionId>('simplicity');
+  const { simpleMode } = useSimpleMode();
   const whoopParam = searchParams.get('whoop');
   const ready = data != null;
 
@@ -333,13 +337,30 @@ function SettingsView() {
 
         {data ? (
           <>
+            <SimplicityModeSettingsCard />
             <WhoopCard data={data} whoopParam={whoopParam} />
             <V2EcosystemSettingsCard />
             <ProfileCard data={data} />
-            <LifeOSCard data={data} />
-            <CommitmentsCard data={data} />
-            <ExercisesDataCard data={data} />
             <DesktopCompanionCard />
+            {simpleMode ? (
+              <details className="obsidian-disclosure rounded-2xl border border-outline-subtle bg-surface p-5">
+                <summary className={`flex cursor-pointer list-none items-center justify-between font-body text-[14px] font-medium text-on-surface-variant marker:hidden hover:text-on-surface ${FOCUS}`}>
+                  <span>Advanced settings, commitments &amp; data backups</span>
+                  <span className="font-mono text-[11px] text-on-surface-muted">Expand</span>
+                </summary>
+                <div className="mt-5 flex flex-col gap-6">
+                  <LifeOSCard data={data} />
+                  <CommitmentsCard data={data} />
+                  <ExercisesDataCard data={data} />
+                </div>
+              </details>
+            ) : (
+              <>
+                <LifeOSCard data={data} />
+                <CommitmentsCard data={data} />
+                <ExercisesDataCard data={data} />
+              </>
+            )}
             <AccountCard email={data.user.email} />
           </>
         ) : loading ? (

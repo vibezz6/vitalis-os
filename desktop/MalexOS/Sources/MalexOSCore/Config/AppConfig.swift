@@ -46,6 +46,7 @@ public final class AppConfig: ObservableObject {
         nonisolated public static let sleepEndShortcutName = "malexos.v2.sleepEndShortcutName"
         nonisolated public static let lockInEndShortcutName = "malexos.v2.lockInEndShortcutName"
         nonisolated public static let obsidianMirrorSnapsEnabled = "malexos.v2.obsidianMirrorSnapsEnabled"
+        nonisolated public static let simpleMode = "malexos.v25.simpleMode"
     }
 
     nonisolated public static let webHibernateDelayChoices = [0, 120, 300, 600]
@@ -238,6 +239,10 @@ public final class AppConfig: ObservableObject {
         didSet { defaults.set(obsidianMirrorSnapsEnabled, forKey: Keys.obsidianMirrorSnapsEnabled) }
     }
 
+    @Published public var simpleMode: Bool {
+        didSet { defaults.set(simpleMode, forKey: Keys.simpleMode) }
+    }
+
     public var sleepAlarmSpec: SleepAlarmSpec {
         SleepAlarmSpec(
             hour: sleepWakeHour,
@@ -366,7 +371,7 @@ public final class AppConfig: ObservableObject {
             : true
         self.menuBarShowExtras = defaults.object(forKey: Keys.menuBarShowExtras) != nil
             ? defaults.bool(forKey: Keys.menuBarShowExtras)
-            : true
+            : false
         self.sleepWakeHour = defaults.object(forKey: Keys.sleepWakeHour) != nil
             ? min(23, max(0, defaults.integer(forKey: Keys.sleepWakeHour)))
             : 7
@@ -384,6 +389,9 @@ public final class AppConfig: ObservableObject {
         self.obsidianMirrorSnapsEnabled = defaults.object(forKey: Keys.obsidianMirrorSnapsEnabled) != nil
             ? defaults.bool(forKey: Keys.obsidianMirrorSnapsEnabled)
             : true
+        self.simpleMode = defaults.object(forKey: Keys.simpleMode) != nil
+            ? defaults.bool(forKey: Keys.simpleMode)
+            : false
 
         let serviceEnabled = SMAppService.mainApp.status == .enabled
         if defaults.object(forKey: Keys.launchAtLogin) != nil {

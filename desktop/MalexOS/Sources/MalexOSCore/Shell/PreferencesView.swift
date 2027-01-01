@@ -62,6 +62,7 @@ public struct PreferencesView: View {
     var onRefreshDiagnostics: () -> Void
     var onMenuBarStyleChanged: () -> Void
     var onHotKeysChanged: () -> [String]
+    var onSimpleModeChanged: (Bool) -> Void
 
     @State private var selectedPane: PreferencesPane = .general
     @State private var rulePattern: String = ""
@@ -88,7 +89,8 @@ public struct PreferencesView: View {
         onTestNotification: @escaping () -> Void = {},
         onRefreshDiagnostics: @escaping () -> Void = {},
         onMenuBarStyleChanged: @escaping () -> Void = {},
-        onHotKeysChanged: @escaping () -> [String] = { [] }
+        onHotKeysChanged: @escaping () -> [String] = { [] },
+        onSimpleModeChanged: @escaping (Bool) -> Void = { _ in }
     ) {
         self.config = config
         self.model = model
@@ -106,6 +108,7 @@ public struct PreferencesView: View {
         self.onRefreshDiagnostics = onRefreshDiagnostics
         self.onMenuBarStyleChanged = onMenuBarStyleChanged
         self.onHotKeysChanged = onHotKeysChanged
+        self.onSimpleModeChanged = onSimpleModeChanged
     }
 
     public var body: some View {
@@ -148,7 +151,10 @@ public struct PreferencesView: View {
                 .padding(.horizontal, 12)
                 .padding(.top, 16)
                 .padding(.bottom, 8)
-            ForEach(PreferencesPane.allCases) { pane in
+            let visiblePanes: [PreferencesPane] = config.simpleMode
+                ? [.general, .menuBar, .shortcuts]
+                : PreferencesPane.allCases
+            ForEach(visiblePanes) { pane in
                 Button {
                     selectedPane = pane
                 } label: {
@@ -172,6 +178,24 @@ public struct PreferencesView: View {
 
     private var generalPane: some View {
         VStack(alignment: .leading, spacing: 16) {
+            section("Simplicity & Experience") {
+                Toggle("Simple Mode (Entire Mac App + Menu Bar)", isOn: Binding(
+                    get: { config.simpleMode },
+                    set: { enabled in
+                        config.simpleMode = enabled
+                        onSimpleModeChanged(enabled)
+                    }
+                ))
+                .toggleStyle(.switch)
+                .tint(ObsidianTokens.primaryText)
+
+                Text(config.simpleMode
+                     ? "Active · Menu bar shows ● 78% (or Lock-In clock), compact single-screen popover, calmer Home, Lock-In & Pure Paper Journal."
+                     : "Off · Calm Standard mode. Turn on to strip the entire Mac app and menu bar one notch simpler with zero data loss.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(ObsidianTokens.mutedText)
+            }
+
             section("Connection") {
                 labeled("Base URL") {
                     HStack(spacing: 8) {

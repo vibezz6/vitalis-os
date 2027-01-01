@@ -358,5 +358,81 @@ enum V2EnginesTests {
             try t.expect(line.contains("Finder, Spotify"))
             try t.expect(line.contains("Apple Focus: Sleep"))
         }
+
+        t.test("Simple Mode formats 1-token menu bar title and compact popover dimensions") {
+            let simpleSize = StatusItemController.popoverContentSize(visibleFrameHeight: 900, simpleMode: true)
+            try t.expectEqual(simpleSize.width, 320)
+            try t.expectEqual(simpleSize.height, 370)
+
+            let standardSize = StatusItemController.popoverContentSize(visibleFrameHeight: 900, simpleMode: false)
+            try t.expectEqual(standardSize.width, 384)
+            try t.expectEqual(standardSize.height, 620)
+
+            let offlineSimple = HUDTitleFormatter.plainTitle(status: nil, offline: true, simpleMode: true)
+            try t.expectEqual(offlineSimple, "● —")
+
+            let status = DesktopStatus(
+                ok: true,
+                serverTime: "2027-01-01T12:00:00Z",
+                todayDate: "2027-01-01",
+                timezone: "America/New_York",
+                displayName: "Alex",
+                desktop: .init(
+                    connected: true,
+                    deviceId: "dev-1",
+                    label: "Mac",
+                    lastSeenAt: nil,
+                    activeDeviceCount: 1,
+                    trackingPaused: true,
+                    presence: "active"
+                ),
+                whoop: .init(connected: true, isStale: true, lastSyncedAt: nil, lastSyncErrorCode: nil),
+                vitals: .init(
+                    dayDate: "2027-01-01",
+                    recoveryScore: 82,
+                    recoveryZone: .green,
+                    hrvMs: 74,
+                    rhrBpm: 50,
+                    sleepMin: 460,
+                    sleepNeedMin: 480,
+                    sleepDebtMin: 0,
+                    deepMin: 90,
+                    sleepStart: nil,
+                    sleepEnd: nil,
+                    strain: 10.4,
+                    illnessActive: false,
+                    isHistorical: false,
+                    sleepNeedNapMin: 0,
+                    strainLive: 10.4,
+                    strainTarget: 14,
+                    strainRemaining: 3.6,
+                    strainTargetState: "ready",
+                    strainTargetN: 14,
+                    maxHrBpm: 195,
+                    dayPeakHrPct: nil
+                ),
+                hydration: .init(todayMl: 2000, goalMl: 4000, bottleSizeMl: 500, todayBottles: 4, goalBottles: 8),
+                focus: .init(active: nil, elapsedSec: 0, displayClock: nil, remainingSec: nil, loggedMinToday: 0),
+                tasks: .init(openMitCount: 2, openMitTitles: ["Math"], mitPlanned: 2, mitCompleted: 0, openMits: nil),
+                habits: .init(remaining: 3, items: []),
+                todayMac: nil,
+                circadian: .init(
+                    localHour: 10,
+                    isLateNight: false,
+                    sleepNeedMin: 480,
+                    suggestedWindDownAt: nil,
+                    lateNightScreenMin: 0,
+                    guardState: "clear",
+                    targetBedtimeAt: nil,
+                    targetBedtimeState: "locked",
+                    sleepDebtPayoff: nil
+                ),
+                wakeBriefing: .init(ready: true, firstMorningSyncNeeded: false),
+                preferences: .init(simpleMode: true)
+            )
+            // Even when stale + trackingPaused + 4/8 bottles, Simple Mode shows strictly "● 82%"
+            let simpleIdle = HUDTitleFormatter.plainTitle(status: status, simpleMode: true)
+            try t.expectEqual(simpleIdle, "● 82%")
+        }
     }
 }

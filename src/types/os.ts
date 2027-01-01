@@ -841,6 +841,9 @@ export interface DesktopStatusApiPayload {
   } | null;
   recentNotes?: Array<{ id: string; text: string; createdAt: string }>;
   scratchpadPreview?: string | null;
+  preferences?: {
+    simpleMode: boolean;
+  };
 }
 
 export interface OSPayload {

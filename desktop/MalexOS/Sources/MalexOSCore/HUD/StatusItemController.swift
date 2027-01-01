@@ -43,6 +43,7 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
     private let onEnterSleepMode: () -> Void
     private let onTrimIdleAndResume: () -> Void
     private let onKeepIdleAndResume: () -> Void
+    private let onSetSimpleMode: (Bool) -> Void
     private let recentSnapsProvider: @Sendable () -> [SnapIndexEntry]
     private let snapTodayCountProvider: @Sendable () -> Int
     private let externalPIDProvider: () -> pid_t?
@@ -110,7 +111,8 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         onStartLockInPreset: @escaping (LockInPreset) -> Void = { _ in },
         onEnterSleepMode: @escaping () -> Void = {},
         onTrimIdleAndResume: @escaping () -> Void = {},
-        onKeepIdleAndResume: @escaping () -> Void = {}
+        onKeepIdleAndResume: @escaping () -> Void = {},
+        onSetSimpleMode: @escaping (Bool) -> Void = { _ in }
     ) {
         self.onHydrateBottle = onHydrateBottle
         self.onToggleFocus = onToggleFocus
@@ -154,11 +156,13 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         self.onEnterSleepMode = onEnterSleepMode
         self.onTrimIdleAndResume = onTrimIdleAndResume
         self.onKeepIdleAndResume = onKeepIdleAndResume
+        self.onSetSimpleMode = onSetSimpleMode
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.popover = NSPopover()
         self.model = MenuBarPopoverModel()
         super.init()
         model.hologramVisible = AppConfig.shared.hologramVisible
+        model.simpleMode = AppConfig.shared.simpleMode
         configureStatusItem()
         configurePopover()
         applyOffline(lastError: nil)
@@ -242,13 +246,21 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
             onStartLockInPreset: { preset in onCommand(.startLockInPreset(preset)) },
             onEnterSleepMode: { onCommand(.enterSleepMode) },
             onTrimIdleAndResume: { onCommand(.trimLockInIdle) },
-            onKeepIdleAndResume: { onCommand(.keepLockInIdle) }
+            onKeepIdleAndResume: { onCommand(.keepLockInIdle) },
+            onSetSimpleMode: { enabled in onCommand(.setSimpleMode(enabled)) }
         )
     }
 
     /// Stable popover size: width 384, height `min(620, visibleFrame.height - 16)`.
     nonisolated public static func popoverContentSize(visibleFrameHeight: CGFloat) -> NSSize {
-        NSSize(width: 384, height: min(620, visibleFrameHeight - 16))
+        popoverContentSize(visibleFrameHeight: visibleFrameHeight, simpleMode: false)
+    }
+
+    nonisolated public static func popoverContentSize(visibleFrameHeight: CGFloat, simpleMode: Bool) -> NSSize {
+        if simpleMode {
+            return NSSize(width: 320, height: min(370, visibleFrameHeight - 16))
+        }
+        return NSSize(width: 384, height: min(620, visibleFrameHeight - 16))
     }
 
     /// Right-click focus item title. Idle starts 25m; running pauses; paused resumes.
@@ -431,7 +443,7 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         popover.appearance = NSAppearance(named: .darkAqua)
         popover.delegate = self
         let visibleH = NSScreen.main?.visibleFrame.height ?? 800
-        popover.contentSize = Self.popoverContentSize(visibleFrameHeight: visibleH)
+        popover.contentSize = Self.popoverContentSize(visibleFrameHeight: visibleH, simpleMode: AppConfig.shared.simpleMode)
     }
 
     private func observeMenuBarPreferences() {
@@ -449,6 +461,17 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
             .sink { [weak self] _ in
                 self?.lastFormattedTitleKey = nil
                 self?.refreshTitle()
+            }
+            .store(in: &cancellables)
+        AppConfig.shared.$simpleMode
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] enabled in
+                guard let self else { return }
+                self.model.simpleMode = enabled
+                self.lastFormattedTitleKey = nil
+                self.refreshTitle()
+                self.resizePopoverIfNeeded()
             }
             .store(in: &cancellables)
     }
@@ -573,19 +596,34 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
 
     private func buildStatusMenu() -> NSMenu {
         let menu = NSMenu()
-        menu.addItem(menuItem("Snap Region + Note (⌘⇧R)", action: #selector(menuSnapRegion)))
-        menu.addItem(menuItem("Snap Window + Note (⌘⇧V)", action: #selector(menuSnapWindow)))
-        menu.addItem(menuItem("Quick Capture (⌥Space)", action: #selector(menuQuickCapture)))
-        menu.addItem(.separator())
-        menu.addItem(menuItem("+1 Bottle (⌘⇧B)", action: #selector(menuHydrateBottle)))
-        menu.addItem(menuItem("+½ Bottle", action: #selector(menuHydrateHalf)))
-        menu.addItem(menuItem(Self.focusMenuTitle(for: currentStatus?.focus.active), action: #selector(menuFocusAction)))
+        let simple = AppConfig.shared.simpleMode
+        if simple {
+            menu.addItem(menuItem(Self.focusMenuTitle(for: currentStatus?.focus.active), action: #selector(menuFocusAction)))
+            menu.addItem(menuItem("+1 Water (⌘⇧B)", action: #selector(menuHydrateBottle)))
+            menu.addItem(menuItem("Snap Region (⌘⇧R)", action: #selector(menuSnapRegion)))
+            menu.addItem(menuItem("Enter Sleep Mode", action: #selector(menuEnterSleepMode)))
+            menu.addItem(.separator())
+            let simpleItem = menuItem("Simple Mode", action: #selector(menuToggleSimpleMode))
+            simpleItem.state = .on
+            menu.addItem(simpleItem)
+            menu.addItem(menuItem("Open MalexOS", action: #selector(menuOpenMain)))
+            menu.addItem(menuItem("Quit MalexOS", action: #selector(menuQuit)))
+            return menu
+        }
+
         menu.addItem(menuItem("Lock-In: Malex Math", action: #selector(menuLockInMalexMath)))
         menu.addItem(menuItem("Lock-In: GED Prep", action: #selector(menuLockInGedPrep)))
+        menu.addItem(menuItem(Self.focusMenuTitle(for: currentStatus?.focus.active), action: #selector(menuFocusAction)))
+        menu.addItem(.separator())
+        menu.addItem(menuItem("+1 Water (⌘⇧B)", action: #selector(menuHydrateBottle)))
+        menu.addItem(menuItem("Snap Region (⌘⇧R)", action: #selector(menuSnapRegion)))
+        menu.addItem(menuItem("Quick Capture (⌥Space)", action: #selector(menuQuickCapture)))
         menu.addItem(menuItem("Enter Sleep Mode", action: #selector(menuEnterSleepMode)))
         menu.addItem(menuItem("Sync WHOOP", action: #selector(menuSyncWhoop)))
         menu.addItem(.separator())
-        menu.addItem(menuItem("Open Snaps Folder", action: #selector(menuOpenSnapsFolder)))
+        let simpleItem = menuItem("Simple Mode", action: #selector(menuToggleSimpleMode))
+        simpleItem.state = .off
+        menu.addItem(simpleItem)
         menu.addItem(menuItem("Open MalexOS", action: #selector(menuOpenMain)))
         menu.addItem(menuItem("Preferences…", action: #selector(menuOpenPreferences)))
         menu.addItem(menuItem("Quit MalexOS", action: #selector(menuQuit)))
@@ -941,6 +979,10 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         handleEnterSleepMode()
     }
 
+    @objc private func menuToggleSimpleMode() {
+        onSetSimpleMode(!AppConfig.shared.simpleMode)
+    }
+
     @objc private func menuSyncWhoop() {
         handleSyncWhoop()
     }
@@ -966,13 +1008,15 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         let style = AppConfig.shared.menuBarStyle
         let showExtras = AppConfig.shared.menuBarShowExtras
+        let simpleMode = AppConfig.shared.simpleMode
         let title: NSAttributedString
         if currentStatus == nil {
             title = HUDTitleFormatter.attributedTitle(
                 status: nil,
                 offline: true,
                 style: style,
-                showExtras: showExtras
+                showExtras: showExtras,
+                simpleMode: simpleMode
             )
         } else {
             title = HUDTitleFormatter.attributedTitle(
@@ -981,11 +1025,12 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
                 offline: currentStatus == nil,
                 style: style,
                 showExtras: showExtras,
-                cachedOffline: isOffline
+                cachedOffline: isOffline,
+                simpleMode: simpleMode
             )
         }
         let zone = currentStatus?.vitals.recoveryZone.rawValue ?? "unknown"
-        let key = "\(title.string)|\(style.rawValue)|\(isOffline)|\(zone)|\(showExtras)"
+        let key = "\(title.string)|\(style.rawValue)|\(isOffline)|\(zone)|\(showExtras)|\(simpleMode)"
         if key == lastFormattedTitleKey { return }
         lastFormattedTitleKey = key
         button.attributedTitle = title
@@ -1112,7 +1157,7 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
     private func resizePopoverIfNeeded() {
         let screen = statusItem.button?.window?.screen ?? NSScreen.main
         let visibleH = screen?.visibleFrame.height ?? 800
-        popover.contentSize = Self.popoverContentSize(visibleFrameHeight: visibleH)
+        popover.contentSize = Self.popoverContentSize(visibleFrameHeight: visibleH, simpleMode: AppConfig.shared.simpleMode)
         hostingController?.view.frame.size = popover.contentSize
     }
 }

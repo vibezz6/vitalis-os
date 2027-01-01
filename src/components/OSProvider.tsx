@@ -163,6 +163,8 @@ import {
 } from '@/lib/os/store/focus-storage';
 import { isUuid } from '@/lib/api/http';
 import { elapsedFocusMs } from '@/lib/focus/clock';
+import { writeStoredSimpleMode } from '@/lib/ui/simple-mode';
+import { postDesktopBridgeMessage } from '@/lib/desktop/bridge';
 
 const OSContext = createContext<OSContextValue | null>(null);
 const OSMetaContext = createContext<OSMetaContextValue | null>(null);
@@ -1003,8 +1005,18 @@ export function OSProvider({ children }: { children: ReactNode }) {
     };
 
     const handler = (event: Event) => {
-      const detail = (event as CustomEvent<{ name?: string } | undefined>).detail;
+      const detail = (
+        event as CustomEvent<{ name?: string; enabled?: boolean; payload?: { enabled?: boolean } } | undefined>
+      ).detail;
       const name = detail?.name;
+      if (name === 'simpleModeChanged') {
+        const enabled = Boolean(detail?.enabled ?? detail?.payload?.enabled);
+        writeStoredSimpleMode(enabled);
+        setServerData((prev) =>
+          prev ? { ...prev, profile: { ...prev.profile, simple_mode: enabled } } : prev,
+        );
+        return;
+      }
       if (name !== 'status' && name !== 'actionCompleted' && name !== 'ocrSaved') return;
 
       const isQuickAction = name === 'actionCompleted' || name === 'ocrSaved';
@@ -1043,6 +1055,14 @@ export function OSProvider({ children }: { children: ReactNode }) {
       if (debounceTimer != null) window.clearTimeout(debounceTimer);
     };
   }, [isPublicRoute]);
+
+  // Keep local Simple Mode snapshot & native macOS app synced with server profile truth
+  useEffect(() => {
+    if (serverData?.profile?.simple_mode == null) return;
+    const enabled = Boolean(serverData.profile.simple_mode);
+    writeStoredSimpleMode(enabled);
+    postDesktopBridgeMessage('syncSimpleModeFromWeb', { enabled });
+  }, [serverData?.profile?.simple_mode]);
 
   // Server-authoritative focus reconciliation after every successful payload
   useEffect(() => {
