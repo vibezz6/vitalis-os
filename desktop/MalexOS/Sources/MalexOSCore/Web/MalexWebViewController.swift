@@ -158,6 +158,26 @@ public final class MalexWebViewController: NSViewController, WKNavigationDelegat
 
         let base = config.baseURL
         let normalized = path.hasPrefix("/") ? path : "/\(path)"
+        if cachePolicy != .reloadIgnoringLocalCacheData,
+           lifecycleState == .liveVisible,
+           isTrustedHost(webView.url),
+           !webView.isLoading {
+            let spaScript = DesktopJSBridge.spaNavigateScript(path: normalized)
+            webView.evaluateJavaScript(spaScript) { [weak self] result, _ in
+                if (result as? Bool) == true {
+                    return
+                }
+                Task { @MainActor [weak self] in
+                    guard let self, let webView = self.webView,
+                          let fallbackURL = URL(string: normalized, relativeTo: self.config.baseURL)?.absoluteURL else {
+                        return
+                    }
+                    self.lastNavigationFinished = false
+                    webView.load(URLRequest(url: fallbackURL, cachePolicy: cachePolicy, timeoutInterval: 30))
+                }
+            }
+            return
+        }
         guard let url = URL(string: normalized, relativeTo: base)?.absoluteURL else {
             lastNavigationFinished = false
             webView.load(URLRequest(url: base, cachePolicy: cachePolicy, timeoutInterval: 30))

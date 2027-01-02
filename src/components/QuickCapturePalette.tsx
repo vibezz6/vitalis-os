@@ -15,6 +15,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
+import { Command } from 'cmdk';
 import { Mic, X } from 'lucide-react';
 import { computeElapsedMs, formatFocusClock, useLiveNowMs } from '@/components/AmbientTabController';
 import { useOSActions, useOSData, useOSFocus } from '@/components/OSProvider';
@@ -28,6 +29,7 @@ import {
 import { formatDateShort, getClientTodayDate } from '@/lib/format';
 import { DEFAULT_LOCK_IN_PRESETS, sanitizeLockInPresets } from '@/lib/lockin/presets';
 import { buildSearchIndex, querySearchIndex, type OSSearchResult } from '@/lib/os/search';
+import { parseTaskNlpSync, preloadTaskDateParser } from '@/lib/tasks/nlp-parser';
 import { useSimpleMode } from '@/lib/ui/simple-mode';
 import type { Goal, Task, VaultKind } from '@/types/os';
 
@@ -71,6 +73,7 @@ const SEARCH_GROUP_ORDER = [
   'Lab',
   'Decisions',
   'Commitments',
+  'Snaps',
 ] as const;
 
 function searchGroupLabel(row: PaletteRow): string {
@@ -98,6 +101,8 @@ function searchGroupLabel(row: PaletteRow): string {
       return 'Decisions';
     case 'commitment':
       return 'Commitments';
+    case 'snap':
+      return 'Snaps';
     default:
       return 'Saved Links';
   }
@@ -279,7 +284,6 @@ export function QuickCapturePalette({
   const noteInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const linkTitleRef = useRef<HTMLInputElement>(null);
-  const selectedRowRef = useRef<HTMLButtonElement>(null);
 
   const [mode, setMode] = useState<CaptureMode>(initialTab);
   const [note, setNote] = useState('');
@@ -289,6 +293,8 @@ export function QuickCapturePalette({
   const [taskGoalId, setTaskGoalId] = useState('');
   const [taskSavedAs, setTaskSavedAs] = useState<'top3' | 'inbox' | null>(null);
   const [taskError, setTaskError] = useState<string | null>(null);
+  const [dismissedNlpIds, setDismissedNlpIds] = useState<Set<string>>(() => new Set());
+  const [chronoReady, setChronoReady] = useState(false);
   const [linkTitle, setLinkTitle] = useState('');
   const [linkTitleEdited, setLinkTitleEdited] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
@@ -301,7 +307,6 @@ export function QuickCapturePalette({
   const [finishOpen, setFinishOpen] = useState(false);
   const [focusRating, setFocusRating] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedRowIndex, setSelectedRowIndex] = useState(0);
   const [commandError, setCommandError] = useState<string | null>(null);
   const [listening, setListening] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -328,7 +333,6 @@ export function QuickCapturePalette({
     if (open) {
       setMode(initialTab);
       setSearchQuery('');
-      setSelectedRowIndex(0);
       setCommandError(null);
     }
     if (listening) setListening(false);
@@ -348,18 +352,20 @@ export function QuickCapturePalette({
   const liveFocusClock = Boolean(open && liveFocus);
   const nowMs = useLiveNowMs(liveFocusClock);
   const pendingTaskTitle = mode === 'note' ? taskCaptureTitle(note) : null;
+  const parsedTask = useMemo(() => {
+    void chronoReady;
+    if (mode !== 'task' || !note.trim()) return null;
+    return parseTaskNlpSync(note, {
+      dismissedIds: dismissedNlpIds,
+      timeZone: data?.timezone,
+    });
+  }, [chronoReady, data?.timezone, dismissedNlpIds, mode, note]);
   const searchIndex = useMemo(() => (data ? buildSearchIndex(data) : null), [data]);
   const deferredSearchQuery = useDeferredValue(searchQuery);
 
-  function closePalette() {
-    const dialog = dialogRef.current;
-    if (dialog?.open) {
-      dialog.close();
-      return;
-    }
-    resetCaptureUi();
+  const closePalette = useCallback(() => {
     onOpenChange(false);
-  }
+  }, [onOpenChange]);
 
   const commands = useMemo<PaletteCommand[]>(() => {
     const list: PaletteCommand[] = [];
@@ -503,9 +509,8 @@ export function QuickCapturePalette({
       },
     );
     return list;
-    // closePalette is recreated each render; command actions only need current router/dialog.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    closePalette,
     activeFocus,
     bottleSizeMl,
     data,
@@ -537,12 +542,6 @@ export function QuickCapturePalette({
     return groupSearchRows(rows);
   }, [commands, deferredSearchQuery, searchIndex]);
 
-  const searchQueryKey = `${searchQuery}::${searchRows.length}`;
-  const [trackedSearchKey, setTrackedSearchKey] = useState(searchQueryKey);
-  if (searchQueryKey !== trackedSearchKey) {
-    setTrackedSearchKey(searchQueryKey);
-    setSelectedRowIndex(0);
-  }
 
   const stopDictation = useCallback(() => {
     const recognition = recognitionRef.current;
@@ -613,6 +612,7 @@ export function QuickCapturePalette({
     setTaskGoalId('');
     setTaskSavedAs(null);
     setTaskError(null);
+    setDismissedNlpIds(new Set());
     setLinkTitle('');
     setLinkTitleEdited(false);
     setLinkUrl('');
@@ -625,14 +625,11 @@ export function QuickCapturePalette({
     setFinishOpen(false);
     setFocusRating(null);
     setSearchQuery('');
-    setSelectedRowIndex(0);
     setCommandError(null);
     stopDictation();
   }
 
-  function close() {
-    closePalette();
-  }
+  const close = closePalette;
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -686,9 +683,15 @@ export function QuickCapturePalette({
     }
   }, []);
 
+
   useEffect(() => {
-    selectedRowRef.current?.scrollIntoView({ block: 'nearest' });
-  }, [selectedRowIndex, mode]);
+    if (!open || mode !== 'task' || chronoReady) return;
+    let active = true;
+    void preloadTaskDateParser().then(() => {
+      if (active) setChronoReady(true);
+    });
+    return () => { active = false; };
+  }, [open, mode, chronoReady]);
 
   useEffect(() => {
     if (dictationAllowed) return;
@@ -760,20 +763,31 @@ export function QuickCapturePalette({
     const text = note.trim();
     if (!text) return;
 
-    const slot = showTop3Chip && addAsTop3 ? freeMitSlot : null;
-    const asTop3 = Boolean(slot);
+    const parsed = parseTaskNlpSync(text, {
+      dismissedIds: dismissedNlpIds,
+      timeZone: data.timezone,
+    });
+    const resolvedSlot = parsed.prioritySlot ?? (showTop3Chip && addAsTop3 ? freeMitSlot : null);
+    const asTop3 = Boolean(resolvedSlot && (parsed.prioritySlot != null || (showTop3Chip && addAsTop3)));
     const goalId = taskGoalId || null;
 
     setNote('');
+    setDismissedNlpIds(new Set());
     setTaskError(null);
     setTaskSavedAs(asTop3 ? 'top3' : 'inbox');
 
     void createTask({
-      title: text,
-      scheduled_date: asTop3 ? todayDate : null,
+      title: parsed.cleanTitle,
+      scheduled_date: asTop3 ? todayDate : parsed.scheduledDate,
+      due_date: parsed.dueDate,
       is_priority: asTop3,
-      priority_slot: asTop3 ? slot : null,
+      priority_slot: asTop3 ? resolvedSlot : null,
       goal_id: goalId,
+      category: parsed.project,
+      tags: parsed.tags.length > 0 ? parsed.tags : undefined,
+      estimate_min: parsed.estimateMin,
+      recur_rule: parsed.recurRule,
+      recur_weekday: parsed.recurWeekday,
     }).then((result) => {
       if (result.ok) return;
       setNote((current) => (current === '' ? text : current));
@@ -817,10 +831,6 @@ export function QuickCapturePalette({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (mode === 'search') {
-      runSelectedSearchRow();
-      return;
-    }
     if (mode === 'task') saveTask();
     else if (mode === 'link') saveLink();
     else saveNote();
@@ -838,35 +848,6 @@ export function QuickCapturePalette({
     else saveNote();
   }
 
-  function runSelectedSearchRow() {
-    const row = searchRows[selectedRowIndex] ?? searchRows[0];
-    if (!row) return;
-    if (row.type === 'command') {
-      row.command.run();
-      return;
-    }
-    router.push(row.result.href);
-    close();
-  }
-
-  function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault();
-      if (searchRows.length === 0) return;
-      setSelectedRowIndex((current) => {
-        if (event.key === 'ArrowDown') return (current + 1) % searchRows.length;
-        return (current - 1 + searchRows.length) % searchRows.length;
-      });
-      return;
-    }
-    if (event.key !== 'Enter') return;
-    if (isImeComposing(event)) {
-      event.preventDefault();
-      return;
-    }
-    event.preventDefault();
-    runSelectedSearchRow();
-  }
 
   function handleCompleteFocus(options?: { minDurationOverride?: number; focusRating?: number | null }) {
     setFocusError(null);
@@ -998,83 +979,80 @@ export function QuickCapturePalette({
 
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3.5">
           <section className="flex flex-col gap-2">
+
             {mode === 'search' ? (
-              <form onSubmit={handleSubmit} className="flex flex-col gap-2">
+              <Command shouldFilter={false} label="Search or run a command" className="flex flex-col gap-2">
                 <label className="sr-only" htmlFor={searchInputId}>
                   Search
                 </label>
-                <input
+                <Command.Input
                   ref={searchInputRef}
                   id={searchInputId}
-                  type="search"
                   autoComplete="off"
                   autoFocus
-                  placeholder="Search or run a command…"
+                  placeholder="Search tasks, journal, snaps, or run a command…"
                   value={searchQuery}
-                  onChange={(event) => {
-                    setSearchQuery(event.target.value);
+                  onValueChange={(value) => {
+                    setSearchQuery(value);
                     if (commandError) setCommandError(null);
                   }}
-                  onKeyDown={handleSearchKeyDown}
                   className={`${INPUT_CLASS} min-h-12 text-[16px] sm:text-[15px]`}
                 />
-                <div className="flex max-h-80 flex-col gap-1 overflow-y-auto" role="listbox" aria-label="Search results">
+                <Command.List className="flex max-h-80 flex-col gap-1 overflow-y-auto">
                   {searchRows.length === 0 ? (
-                    <p className="px-1 py-2 font-body text-[12px] text-on-surface-muted">
+                    <Command.Empty className="px-1 py-2 font-body text-[12px] text-on-surface-muted">
                       {searchQuery.trim() ? 'No matches' : 'No commands available'}
-                    </p>
+                    </Command.Empty>
                   ) : (
-                    searchRows.map((row, index) => {
-                      const selected = index === selectedRowIndex;
-                      const title = row.type === 'command' ? row.command.label : row.result.title;
-                      const group = searchGroupLabel(row);
-                      const prevGroup = index > 0 ? searchGroupLabel(searchRows[index - 1]!) : null;
-                      const badge =
-                        row.type === 'command'
-                          ? 'Command'
-                          : row.result.badge || searchGroupLabel(row);
-                      return (
-                        <div key={row.id}>
-                          {group !== prevGroup ? (
-                            <p className="px-2 pt-2 pb-1 font-body text-[11px] font-medium tracking-wide text-on-surface-muted">
-                              {group}
-                            </p>
-                          ) : null}
-                          <button
-                            ref={selected ? selectedRowRef : undefined}
-                            type="button"
-                            role="option"
-                            aria-selected={selected}
-                            onMouseEnter={() => setSelectedRowIndex(index)}
-                            onClick={() => {
-                              setSelectedRowIndex(index);
-                              if (row.type === 'command') row.command.run();
-                              else {
-                                router.push(row.result.href);
-                                close();
-                              }
-                            }}
-                            className={`flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition-colors duration-100 ${FOCUS_CLASS} ${
-                              selected
-                                ? 'bg-surface-container-high text-on-surface'
-                                : 'text-on-surface-variant hover:bg-surface-container-low'
-                            }`}
-                          >
-                            <span className="min-w-0 flex-1 truncate font-body text-[14px]">{title}</span>
-                            <span className={KEYCAP_CLASS}>{badge}</span>
-                            {selected ? <kbd className={KEYCAP_CLASS}>↵</kbd> : null}
-                          </button>
-                        </div>
-                      );
-                    })
+                    Array.from(
+                      searchRows.reduce((map, row) => {
+                        const group = searchGroupLabel(row);
+                        const list = map.get(group);
+                        if (list) list.push(row);
+                        else map.set(group, [row]);
+                        return map;
+                      }, new Map<string, PaletteRow[]>()),
+                    ).map(([group, rows]) => (
+                      <Command.Group
+                        key={group}
+                        heading={group}
+                        className="**:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:pt-2 **:[[cmdk-group-heading]]:pb-1 **:[[cmdk-group-heading]]:font-body **:[[cmdk-group-heading]]:text-[11px] **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:tracking-wide **:[[cmdk-group-heading]]:text-on-surface-muted"
+                      >
+                        {rows.map((row) => {
+                          const title = row.type === 'command' ? row.command.label : row.result.title;
+                          const badge =
+                            row.type === 'command'
+                              ? 'Command'
+                              : row.result.badge || group;
+                          return (
+                            <Command.Item
+                              key={row.id}
+                              value={row.id}
+                              onSelect={() => {
+                                if (row.type === 'command') {
+                                  row.command.run();
+                                } else {
+                                  router.push(row.result.href);
+                                  close();
+                                }
+                              }}
+                              className={`flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2 text-left text-on-surface-variant transition-colors duration-100 select-none hover:bg-surface-container-low data-[selected=true]:bg-surface-container-high data-[selected=true]:text-on-surface ${FOCUS_CLASS}`}
+                            >
+                              <span className="min-w-0 flex-1 truncate font-body text-[14px]">{title}</span>
+                              <span className={KEYCAP_CLASS}>{badge}</span>
+                            </Command.Item>
+                          );
+                        })}
+                      </Command.Group>
+                    ))
                   )}
-                </div>
+                </Command.List>
                 {commandError ? (
                   <p role="alert" className="font-body text-[12px] text-on-surface-variant">
                     {commandError}
                   </p>
                 ) : null}
-              </form>
+              </Command>
             ) : mode === 'link' ? (
               <form onSubmit={handleSubmit} className="flex flex-col gap-2">
                 <div className="flex items-center gap-2">
@@ -1174,7 +1152,7 @@ export function QuickCapturePalette({
                   autoComplete="off"
                   autoFocus
                   placeholder={
-                    mode === 'task' ? 'Add a task…' : 'Drop a quick note… use #tags to organize'
+                    mode === 'task' ? 'Add a task… #project ~30m ^deep tomorrow' : 'Drop a quick note… use #tags to organize'
                   }
                   value={note}
                   onChange={(event) => {
@@ -1184,7 +1162,6 @@ export function QuickCapturePalette({
                       setMode('search');
                       setNote('');
                       setSearchQuery('');
-                      setSelectedRowIndex(0);
                       focusModeInput('search');
                       return;
                     }
@@ -1243,6 +1220,28 @@ export function QuickCapturePalette({
               >
                 Capture as Task instead
               </button>
+            ) : null}
+            {mode === 'task' && parsedTask && parsedTask.tokens.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5" aria-label="Parsed task attributes">
+                {parsedTask.tokens.map((tok) => (
+                  <button
+                    key={tok.id}
+                    type="button"
+                    onClick={() =>
+                      setDismissedNlpIds((prev) => {
+                        const next = new Set(prev);
+                        next.add(tok.id);
+                        return next;
+                      })
+                    }
+                    title="Click to keep as literal text"
+                    className={`inline-flex min-h-7 items-center gap-1 rounded-full border border-outline-subtle bg-surface-container-low px-2.5 font-mono text-[11px] text-on-surface-variant hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
+                  >
+                    <span>{tok.label}</span>
+                    <X className="h-3 w-3 opacity-70" aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
             ) : null}
             {mode === 'task' && (showTop3Chip || activeGoals.length > 0) ? (
               <div className="flex flex-wrap items-center gap-1.5">

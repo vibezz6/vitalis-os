@@ -101,7 +101,10 @@ export interface CreateTaskInput {
   priority_slot?: 1 | 2 | 3 | null;
   goal_id?: string | null;
   category?: string | null;
+  tags?: string[];
   estimate_min?: number | null;
+  recur_rule?: 'weekly' | null;
+  recur_weekday?: number | null;
 }
 
 export interface UpdateTaskPatch {

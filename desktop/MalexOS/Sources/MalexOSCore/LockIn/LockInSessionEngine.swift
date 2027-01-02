@@ -142,6 +142,7 @@ public final class LockInSessionEngine: ObservableObject {
     @Published public private(set) var active: LockInActiveState?
     @Published public private(set) var currentAppName: String?
     @Published public private(set) var isCurrentAppDistraction: Bool = false
+    @Published public private(set) var parkingLotNotes: [String] = []
 
     private let idleThresholdProvider: () -> Int
     private let nowProvider: @Sendable () -> Date
@@ -192,6 +193,7 @@ public final class LockInSessionEngine: ObservableObject {
             idlePauses: 0
         )
         breakdownBuckets.removeAll()
+        parkingLotNotes.removeAll()
         currentAppName = nil
         isCurrentAppDistraction = false
         active = state
@@ -362,6 +364,7 @@ public final class LockInSessionEngine: ObservableObject {
         currentAppName = nil
         isCurrentAppDistraction = false
         breakdownBuckets.removeAll()
+        parkingLotNotes.removeAll()
         onSessionFinished?(payload)
         return payload
     }
@@ -372,6 +375,30 @@ public final class LockInSessionEngine: ObservableObject {
         currentAppName = nil
         isCurrentAppDistraction = false
         breakdownBuckets.removeAll()
+        parkingLotNotes.removeAll()
+    }
+
+    /// Flowmodoro earned-break ladder: never interrupts peak flow; scales recovery proportionally.
+    /// <25m -> 5m, 25..49m -> 8m, 50..89m -> 10m, 90m+ -> 15m.
+    nonisolated public static func earnedBreakMinutes(forVerifiedSec sec: Int) -> Int {
+        let mins = max(0, sec) / 60
+        if mins < 25 { return 5 }
+        if mins < 50 { return 8 }
+        if mins < 90 { return 10 }
+        return 15
+    }
+
+    public func currentEarnedBreakMinutes(at now: Date? = nil) -> Int {
+        Self.earnedBreakMinutes(forVerifiedSec: verifiedElapsedMs(at: now) / 1000)
+    }
+
+    @discardableResult
+    public func parkThought(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let clean = String(trimmed.prefix(240))
+        parkingLotNotes.append(clean)
+        return clean
     }
 
     public func sortedAppBreakdown(limit: Int = 12) -> [LockInAppSlice] {

@@ -64,6 +64,8 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
     private let snapTodayCountProvider: @Sendable () -> Int
     private let externalPIDProvider: () -> pid_t?
     public var onPopoverWillOpen: (() -> Void)?
+    public var onMenuBarItemHidden: (() -> Void)?
+    public private(set) var menuBarItemVisibilityHidden: Bool = false
 
     private let statusItem: NSStatusItem
     private let popover: NSPopover
@@ -88,6 +90,24 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
 
     public var presentedStatus: DesktopStatus? { currentStatus }
 
+    /// macOS 26 Tahoe allows users to hide menu bar extras in System Settings -> Menu Bar.
+    /// Evaluates visibility 2s after launch without blocking UI.
+    public func evaluateMenuBarVisibilityNow() -> Bool {
+        let hidden = statusItem.button?.window?.screen == nil
+        menuBarItemVisibilityHidden = hidden
+        return !hidden
+    }
+
+    private func scheduleMenuBarVisibilityCheck() {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard let self else { return }
+            if !self.evaluateMenuBarVisibilityNow() {
+                self.onMenuBarItemHidden?()
+            }
+        }
+    }
+
     public init(
         onCommand: @escaping (MalexCommand) -> Void = { _ in },
         onLoadSnapThumbnail: @escaping (String) -> NSImage? = { _ in nil },
@@ -108,6 +128,7 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         model.simpleMode = AppConfig.shared.simpleMode
         configureStatusItem()
         configurePopover()
+        scheduleMenuBarVisibilityCheck()
         applyOffline(lastError: nil)
         observeMenuBarPreferences()
         let workspaceCenter = NSWorkspace.shared.notificationCenter

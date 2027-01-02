@@ -28,6 +28,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
     var toast: HUDToastController?
     var eveningSheet: EveningShutdownSheetController?
     var screenLockObserver: ScreenLockObserver?
+    var wakeObserver: WakeObserver?
     var presentationGuard: PresentationGuard?
     var focusLock: FocusLockController?
     var focusIdle: FocusIdleController?
@@ -322,6 +323,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
             },
             onOpenMain: { [weak self] in
                 self?.mainWindow?.load(path: "/today")
+            },
+            onParkThought: { [weak self] thought in
+                guard let self else { return }
+                Task { @MainActor in
+                    _ = await self.dispatcher?.captureTask(thought, isPriority: false)
+                    self.toast?.show("Parked to Inbox")
+                    self.notifyWebActionCompleted()
+                }
             }
         )
         topLockInBar.isEnabled = config.focusPillEnabled
@@ -462,6 +471,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         statusItem.onPopoverWillOpen = { [weak self] in
             self?.poller?.pollIfStale(maxAge: 5)
         }
+        statusItem.onMenuBarItemHidden = { [weak self] in
+            self?.toast?.show("Menu bar icon hidden by macOS — enable MalexOS in System Settings -> Menu Bar")
+        }
         self.statusItem = statusItem
 
         let hotKeyCenter = HotKeyCenter(
@@ -485,6 +497,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
                     mode: .region,
                     targetAppPID: self?.frontmostTracker?.resolvedCapturePID(explicit: nil)
                 )
+            },
+            onParkingLot: { [weak self] in
+                guard let self else { return }
+                if self.topLockInBar?.toggleParkingLot() != true {
+                    self.spotlight?.toggleSpotlight()
+                }
             }
         )
         self.hotKeyCenter = hotKeyCenter
@@ -609,6 +627,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         hologram.setVisible(config.hologramVisible)
         activityMonitor.start()
         applyTrackingEnabled(config.trackingEnabled)
+        let wakeObserver = WakeObserver(
+            onSleep: {},
+            onWake: { [weak self] in
+                Task { @MainActor [weak self] in
+                    // Wait 1.5s for Intel MacBook Wi-Fi DHCP/DNS settle before triggering web refresh
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    self?.poller?.pollNow()
+                    self?.webController?.evaluateDesktopEvent("wake", payloadJSON: "{\"source\":\"mac_wake\"}")
+                }
+            }
+        )
+        wakeObserver.start()
+        self.wakeObserver = wakeObserver
         screenLockObserver.start()
         _ = hotKeyCenter.registerAll(enablement: config.hotKeyEnablement)
         poller.start()
@@ -658,6 +689,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         activityMonitor?.flushNow()
         hotKeyCenter?.unregisterAll()
         frontmostTracker?.stop()
+        wakeObserver?.stop()
         screenLockObserver?.stop()
         poller?.stop()
         if let hibernateObserver {

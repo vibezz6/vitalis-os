@@ -13,6 +13,7 @@ import {
   QUIET_PILL_CLASS,
 } from '@/components/ui/tokens';
 import { isoWeekStartMonday, shiftDayDate } from '@/lib/analytics/insights';
+import { computeHabitStrength } from '@/lib/habits/strength';
 import type { Habit, HabitCadence, HabitTimeOfDay } from '@/types/os';
 
 const CHIP_CLASS = `inline-flex min-h-11 items-center justify-center rounded-full border border-outline-subtle bg-surface-container-low px-3.5 font-body text-[13px] text-on-surface-variant transition-colors duration-100 hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`;
@@ -430,12 +431,19 @@ export function DailyProtocolPanel() {
     ).length;
     const streak = habitStreak(habit.id, todayDate, completedMap);
     const weekDone = weeklyDoneCount(habit.id, todayDate, completedMap);
+    const strength = computeHabitStrength(habit, data?.habitLogs ?? [], todayDate);
     const progressLabel =
       habit.cadence === 'weekly'
         ? `${weekDone}/${habit.target_days_per_week} wk`
-        : streak > 0
-          ? `${streak}d`
-          : '—';
+        : strength.strengthPct > 0
+          ? `${strength.strengthPct}%`
+          : streak > 0
+            ? `${streak}d`
+            : '—';
+    const progressTitle =
+      strength.last10Eligible > 0
+        ? `Strength ${strength.strengthPct}% · ${strength.rollingLabel} recent days${strength.passes30d > 0 ? ` · ${strength.passes30d} rest pass${strength.passes30d === 1 ? "" : "es"} honored` : ""}`
+        : "Forgiving habit strength builds as you log days";
     const menuOpen = menuId === habit.id;
     return (
       <li key={habit.id} className="py-0.5">
@@ -482,8 +490,16 @@ export function DailyProtocolPanel() {
               Skipped
             </span>
           ) : null}
-          <span className="shrink-0 font-mono text-[12px] tabular-nums text-on-surface-muted">
-            {progressLabel}
+          <span
+            title={progressTitle}
+            className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[12px] tabular-nums text-on-surface-muted"
+          >
+            <span>{progressLabel}</span>
+            {strength.last10Eligible >= 3 ? (
+              <span className="rounded-full border border-outline-subtle px-1.5 py-0.5 text-[10px] text-on-surface-muted">
+                {strength.rollingLabel}
+              </span>
+            ) : null}
           </span>
           <button
             type="button"

@@ -11,7 +11,9 @@ import {
   PRIMARY_PILL_CLASS,
   QUIET_PILL_CLASS,
 } from '@/components/ui/tokens';
+import { shiftDayDate } from '@/lib/analytics/insights';
 import { formatDateShort } from '@/lib/format';
+import { parseTaskNlpSync, preloadTaskDateParser } from '@/lib/tasks/nlp-parser';
 import type { Goal, Task } from '@/types/os';
 
 const CHECK_CLASS = `inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-on-surface transition-colors duration-100 ${FOCUS_CLASS}`;
@@ -51,6 +53,12 @@ function dueChipLabel(dueDate: string, todayDate: string): string {
 
 function weekdayFromDayDate(dayDate: string): number {
   return new Date(`${dayDate}T12:00:00Z`).getUTCDay();
+}
+
+function nextMondayDayDate(todayDate: string): string {
+  const wd = weekdayFromDayDate(todayDate); // 0=Sun..6=Sat
+  const delta = wd === 0 ? 1 : 8 - wd;
+  return shiftDayDate(todayDate, delta);
 }
 
 function parseEstimate(value: string): number | null {
@@ -127,6 +135,9 @@ export function TodayTasksPanel() {
 
   const [slotDrafts, setSlotDrafts] = useState<Record<Slot, string>>({ 1: '', 2: '', 3: '' });
   const [inboxDraft, setInboxDraft] = useState('');
+  const [inboxDismissedNlp, setInboxDismissedNlp] = useState<Set<string>>(() => new Set());
+  const [chronoReady, setChronoReady] = useState(false);
+  const [triageOpen, setTriageOpen] = useState(false);
   const [inboxGoalId, setInboxGoalId] = useState('');
   const [inboxDueDate, setInboxDueDate] = useState('');
   const [inboxEstimate, setInboxEstimate] = useState('');
@@ -144,6 +155,14 @@ export function TodayTasksPanel() {
   const [bootDoneMitIds, setBootDoneMitIds] = useState<Set<string> | null>(null);
 
   const todayDate = data?.todayDate ?? '';
+  const parsedInbox = useMemo(() => {
+    void chronoReady;
+    if (!inboxDraft.trim()) return null;
+    return parseTaskNlpSync(inboxDraft, {
+      dismissedIds: inboxDismissedNlp,
+      timeZone: data?.timezone,
+    });
+  }, [chronoReady, data?.timezone, inboxDismissedNlp, inboxDraft]);
 
   const todayMits = useMemo(() => {
     if (!data) return [];
@@ -203,6 +222,41 @@ export function TodayTasksPanel() {
     const id = window.setTimeout(() => setUndo(null), 6000);
     return () => window.clearTimeout(id);
   }, [undo]);
+
+  const triageTask = triageOpen ? (fromYesterday[0] ?? null) : null;
+
+  useEffect(() => {
+    if (!triageTask || !todayDate) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      const target = event.target;
+      if (target instanceof HTMLElement && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) {
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
+      const k = event.key.toLowerCase();
+      if (k === "t") {
+        event.preventDefault();
+        void updateTask(triageTask.id, { scheduled_date: todayDate });
+      } else if (k === "d") {
+        event.preventDefault();
+        void updateTask(triageTask.id, { scheduled_date: shiftDayDate(todayDate, 1) });
+      } else if (k === "m") {
+        event.preventDefault();
+        void updateTask(triageTask.id, { scheduled_date: nextMondayDayDate(todayDate) });
+      } else if (k === "s") {
+        event.preventDefault();
+        void setTaskPriority(triageTask.id, null, null);
+      } else if (k === "x") {
+        event.preventDefault();
+        void updateTask(triageTask.id, { status: "archived" });
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        setTriageOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [setTaskPriority, todayDate, triageTask, updateTask]);
 
   if (data && bootDoneMitIds == null) {
     setBootDoneMitIds(
@@ -283,22 +337,33 @@ export function TodayTasksPanel() {
   }
 
   async function createInbox() {
-    const title = inboxDraft.trim();
-    if (!title) return;
+    const raw = inboxDraft.trim();
+    if (!raw) return;
     setError(null);
+    const parsed = parseTaskNlpSync(raw, {
+      dismissedIds: inboxDismissedNlp,
+      timeZone: data?.timezone,
+    });
+    const mitSlot = parsed.prioritySlot && !slotOccupant(parsed.prioritySlot) ? parsed.prioritySlot : null;
     const result = await createTask({
-      title,
-      scheduled_date: todayDate,
-      is_priority: false,
+      title: parsed.cleanTitle,
+      scheduled_date: mitSlot ? todayDate : (parsed.scheduledDate ?? todayDate),
+      is_priority: Boolean(mitSlot),
+      priority_slot: mitSlot,
       goal_id: inboxGoalId || null,
-      due_date: inboxDueDate || null,
-      estimate_min: parseEstimate(inboxEstimate),
+      due_date: inboxDueDate || parsed.dueDate || null,
+      estimate_min: parseEstimate(inboxEstimate) ?? parsed.estimateMin,
+      category: parsed.project,
+      tags: parsed.tags.length > 0 ? parsed.tags : undefined,
+      recur_rule: parsed.recurRule,
+      recur_weekday: parsed.recurWeekday,
     });
     if (!result.ok) {
       setError(result.error || 'Could not add task.');
       return;
     }
     setInboxDraft('');
+    setInboxDismissedNlp(new Set());
     setInboxGoalId('');
     setInboxDueDate('');
     setInboxEstimate('');
@@ -757,15 +822,75 @@ export function TodayTasksPanel() {
             <h3 className="font-body text-[14px] font-semibold text-on-surface">
               From earlier ({fromYesterday.length})
             </h3>
-            <button
-              type="button"
-              className={QUIET_PILL_CLASS}
-              disabled={rolling}
-              onClick={() => void handleRollover()}
-            >
-              {rolling ? 'Rolling over…' : 'Roll over to today'}
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                aria-pressed={triageOpen}
+                className={QUIET_PILL_CLASS}
+                onClick={() => setTriageOpen((open) => !open)}
+              >
+                {triageOpen ? 'Close triage' : 'Fast triage (T/D/S)'}
+              </button>
+              <button
+                type="button"
+                className={QUIET_PILL_CLASS}
+                disabled={rolling}
+                onClick={() => void handleRollover()}
+              >
+                {rolling ? 'Rolling over…' : 'Roll over all'}
+              </button>
+            </div>
           </div>
+          {triageTask ? (
+            <div className="mt-2.5 rounded-xl border border-outline bg-surface p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[11px] text-on-surface-muted">
+                  Triage 1 of {fromYesterday.length} · keys T / D / M / S / X
+                </span>
+                {triageTask.due_date ? (
+                  <span className={META_CHIP_CLASS}>{dueChipLabel(triageTask.due_date, todayDate)}</span>
+                ) : null}
+              </div>
+              <p className="mt-1.5 font-body text-[15px] text-on-surface">{triageTask.title}</p>
+              <div className="mt-2.5 flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  className={PRIMARY_PILL_CLASS}
+                  onClick={() => void updateTask(triageTask.id, { scheduled_date: todayDate })}
+                >
+                  [T] Today
+                </button>
+                <button
+                  type="button"
+                  className={QUIET_PILL_CLASS}
+                  onClick={() => void updateTask(triageTask.id, { scheduled_date: shiftDayDate(todayDate, 1) })}
+                >
+                  [D] Tomorrow
+                </button>
+                <button
+                  type="button"
+                  className={QUIET_PILL_CLASS}
+                  onClick={() => void updateTask(triageTask.id, { scheduled_date: nextMondayDayDate(todayDate) })}
+                >
+                  [M] Next Mon
+                </button>
+                <button
+                  type="button"
+                  className={QUIET_PILL_CLASS}
+                  onClick={() => void setTaskPriority(triageTask.id, null, null)}
+                >
+                  [S] Someday
+                </button>
+                <button
+                  type="button"
+                  className={QUIET_PILL_CLASS}
+                  onClick={() => void dropTask(triageTask)}
+                >
+                  [X] Drop
+                </button>
+              </div>
+            </div>
+          ) : null}
           <ul className="mt-2 flex flex-col divide-y divide-outline-subtle">
             {fromYesterday.map((task) => {
               const goal = task.goal_id ? goalsById.get(task.goal_id) : undefined;
@@ -862,9 +987,14 @@ export function TodayTasksPanel() {
           <input
             id="today-inbox-input"
             value={inboxDraft}
+            onFocus={() => {
+              if (!chronoReady) {
+                void preloadTaskDateParser().then(() => setChronoReady(true));
+              }
+            }}
             onChange={(event) => setInboxDraft(event.target.value)}
             onKeyDown={onInboxEnter}
-            placeholder="Add a task to inbox…"
+            placeholder="Add a task… #project ~30m ^deep tomorrow"
             aria-label="Add a task to inbox"
             maxLength={200}
             className={`${INPUT_CLASS} min-w-[180px] flex-1`}
@@ -886,6 +1016,28 @@ export function TodayTasksPanel() {
             Details
           </button>
         </div>
+        {parsedInbox && parsedInbox.tokens.length > 0 ? (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5" aria-label="Parsed task tokens">
+            {parsedInbox.tokens.map((tok) => (
+              <button
+                key={tok.id}
+                type="button"
+                title="Click to keep as literal text"
+                onClick={() =>
+                  setInboxDismissedNlp((prev) => {
+                    const next = new Set(prev);
+                    next.add(tok.id);
+                    return next;
+                  })
+                }
+                className={`inline-flex min-h-7 items-center gap-1 rounded-full border border-outline-subtle bg-surface-container-low px-2.5 font-mono text-[11px] text-on-surface-variant hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
+              >
+                <span>{tok.label}</span>
+                <span aria-hidden="true">×</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
         {inboxDetailsOpen ? (
           <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
             {activeGoals.length > 0 ? (

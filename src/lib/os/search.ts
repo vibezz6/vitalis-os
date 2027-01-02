@@ -1,4 +1,10 @@
 import { extractInlineTags, formatDateInTimeZone, formatMinutes } from '@/lib/format';
+import {
+  createMiniSearchEngine,
+  queryMiniSearchEngine,
+  type MiniSearchCorpusDoc,
+} from '@/lib/search/mini-index';
+import type MiniSearch from 'minisearch';
 import type { DailyEntry, OSPayload } from '@/types/os';
 
 export type OSSearchKind =
@@ -13,7 +19,8 @@ export type OSSearchKind =
   | 'experiment'
   | 'decision'
   | 'commitment'
-  | 'benchmark';
+  | 'benchmark'
+  | 'snap';
 
 export interface OSSearchResult {
   id: string;
@@ -43,8 +50,19 @@ interface IndexedSearchDoc extends SearchDoc {
   haystack: string;
 }
 
+export interface SearchableSnapLite {
+  id: string;
+  title?: string | null;
+  ocr_text?: string | null;
+  app_name?: string | null;
+  captured_at?: string | null;
+  day_date?: string | null;
+}
+
 export type OSSearchIndex = {
   docs: IndexedSearchDoc[];
+  docsById: Map<string, IndexedSearchDoc>;
+  mini: MiniSearch<MiniSearchCorpusDoc>;
 };
 
 const searchIndexCache = new WeakMap<OSPayload, OSSearchIndex>();
@@ -53,6 +71,7 @@ const TIER_PREFIX = 4;
 const TIER_TITLE = 3;
 const TIER_TITLE_TOKENS = 2;
 const TIER_BODY = 1;
+const TIER_FUZZY = 0.5;
 
 function tokenize(rawQuery: string): string[] {
   const trimmed = rawQuery.trim().toLowerCase();
@@ -430,16 +449,59 @@ function collectDocs(data: OSPayload): SearchDoc[] {
   return docs;
 }
 
-export function buildSearchIndex(data: OSPayload): OSSearchIndex {
-  const cached = searchIndexCache.get(data);
-  if (cached) return cached;
+export function buildSearchIndex(data: OSPayload, snaps?: readonly SearchableSnapLite[]): OSSearchIndex {
+  const hasSnaps = Boolean(snaps && snaps.length > 0);
+  if (!hasSnaps) {
+    const cached = searchIndexCache.get(data);
+    if (cached) return cached;
+  }
 
-  const docs: IndexedSearchDoc[] = collectDocs(data).map((doc) => ({
+  const rawDocs = collectDocs(data);
+  if (snaps) {
+    for (const snap of snaps) {
+      const title = clip(snap.title?.trim() || snap.app_name?.trim() || "Visual snap", 80);
+      const ocr = (snap.ocr_text ?? "").slice(0, 600);
+      const day = snap.day_date ?? snap.captured_at?.slice(0, 10) ?? undefined;
+      rawDocs.push({
+        id: `snap:${snap.id}`,
+        kind: "snap",
+        title,
+        subtitle: [snap.app_name, day].filter(Boolean).join(" · ") || "Visual Snap",
+        href: day ? `/snaps?date=${day}&snap=${snap.id}` : `/snaps?snap=${snap.id}`,
+        badge: "Snap OCR",
+        date: snap.captured_at ?? day,
+        body: [title, snap.app_name ?? "", ocr].join("\n"),
+        tags: uniqueTags(extractInlineTags(ocr)),
+      });
+    }
+  }
+
+  const docs: IndexedSearchDoc[] = rawDocs.map((doc) => ({
     ...doc,
     haystack: haystackFor(doc),
   }));
-  const index: OSSearchIndex = { docs };
-  searchIndexCache.set(data, index);
+  const docsById = new Map<string, IndexedSearchDoc>();
+  const miniDocs: MiniSearchCorpusDoc[] = [];
+  for (const doc of docs) {
+    docsById.set(doc.id, doc);
+    miniDocs.push({
+      id: doc.id,
+      kind: doc.kind,
+      title: doc.title,
+      subtitle: doc.subtitle,
+      href: doc.href,
+      badge: doc.badge,
+      date: doc.date,
+      body: doc.body,
+      tagsText: doc.tags.join(" "),
+      pinned: doc.pinned,
+    });
+  }
+  const mini = createMiniSearchEngine(miniDocs);
+  const index: OSSearchIndex = { docs, docsById, mini };
+  if (!hasSnaps) {
+    searchIndexCache.set(data, index);
+  }
   return index;
 }
 
@@ -456,9 +518,11 @@ export function querySearchIndex(
   if (cap === 0) return [];
 
   const ranked: OSSearchResult[] = [];
+  const seenIds = new Set<string>();
   for (const doc of index.docs) {
     const tier = matchTier(doc, doc.haystack, tokens, fullQuery);
     if (tier == null) continue;
+    seenIds.add(doc.id);
     ranked.push({
       id: doc.id,
       kind: doc.kind,
@@ -469,6 +533,28 @@ export function querySearchIndex(
       date: doc.date,
       score: scoreDoc(doc, tier),
     });
+  }
+
+  // MiniSearch BM25 + fuzzy typo fallback (only non-#tag queries so strict tag filters stay exact)
+  const isStrictTagQuery = tokens.every((t) => t.startsWith("#"));
+  if (!isStrictTagQuery && ranked.length < cap) {
+    const fuzzyHits = queryMiniSearchEngine(index.mini, rawQuery, cap * 2);
+    for (const hit of fuzzyHits) {
+      if (seenIds.has(hit.id)) continue;
+      const doc = index.docsById.get(hit.id);
+      if (!doc) continue;
+      seenIds.add(hit.id);
+      ranked.push({
+        id: doc.id,
+        kind: doc.kind,
+        title: doc.title,
+        subtitle: doc.subtitle,
+        href: doc.href,
+        badge: doc.badge,
+        date: doc.date,
+        score: scoreDoc(doc, TIER_FUZZY) + Math.min(999, hit.score),
+      });
+    }
   }
 
   ranked.sort((a, b) => {

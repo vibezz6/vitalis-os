@@ -38,6 +38,17 @@ public enum HUDTitleFormatter {
 
     public static let offlinePlainTitle = "● — · MalexOS"
 
+    /// Strips U+FFFC object-replacement characters and control characters emitted by some macOS 26 window titles.
+    public static func sanitizeDisplayTitle(_ raw: String) -> String {
+        let stripped = raw
+            .replacingOccurrences(of: "\u{FFFC}", with: "")
+            .components(separatedBy: .controlCharacters)
+            .joined(separator: " ")
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return stripped
+    }
+
     /// Plain-text representation used by tests and accessibility.
     public static func plainTitle(
         status: DesktopStatus?,

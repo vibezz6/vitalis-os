@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { tinykeys } from 'tinykeys';
 import {
   Activity,
   Camera,
@@ -88,7 +89,7 @@ function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable) return true;
   const tag = target.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target.closest('.cm-editor'));
 }
 
 function isDialogOpen(): boolean {
@@ -107,7 +108,7 @@ function AppShellFrame({
   const { data } = useOSData();
   const { loading, syncing, queuedMutationCount, failedMutationCount } = useOSMeta();
   const { activeFocus, focusSyncError } = useOSFocus();
-  const { syncWhoop, logWater, undoWater, retryFailedMutations, dismissFailedMutations } =
+  const { syncWhoop, logWater, undoWater, retryFailedMutations, dismissFailedMutations, refresh } =
     useOSActions();
   const { showToast, dismissToast } = useToast();
   const { simpleMode } = useSimpleMode();
@@ -129,8 +130,16 @@ function AppShellFrame({
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [tick, setTick] = useState(0);
 
-  const gPendingRef = useRef(false);
-  const gTimeoutRef = useRef<number | null>(null);
+  const stateRef = useRef({
+    paletteOpen: false,
+    shortcutsOpen: false,
+    sleepOpen: false,
+    pathname: "/",
+    data,
+  });
+  useEffect(() => {
+    stateRef.current = { paletteOpen, shortcutsOpen, sleepOpen, pathname, data };
+  }, [data, paletteOpen, pathname, shortcutsOpen, sleepOpen]);
   const syncTriggerRef = useRef<HTMLButtonElement>(null);
   const syncPopoverRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLElement>(null);
@@ -144,14 +153,6 @@ function AppShellFrame({
       // Ignore
     }
     window.dispatchEvent(new Event(RAIL_EVENT));
-  }
-
-  function clearGChord() {
-    gPendingRef.current = false;
-    if (gTimeoutRef.current != null) {
-      window.clearTimeout(gTimeoutRef.current);
-      gTimeoutRef.current = null;
-    }
   }
 
   function openPalette(tab: CaptureTab) {
@@ -225,17 +226,38 @@ function AppShellFrame({
   }, []);
 
   useEffect(() => {
+    const win = window as Window & { __malexosNavigate?: (path: string) => boolean };
+    win.__malexosNavigate = (rawPath: string) => {
+      const target = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
+      if (target !== stateRef.current.pathname) {
+        router.push(target);
+      }
+      return true;
+    };
+
+    let lastWakeRefreshAt = 0;
     const onDesktopEvent = (event: Event) => {
-      const detail = (event as CustomEvent<{ name?: string }>).detail;
+      const detail = (event as CustomEvent<{ name?: string; payload?: { path?: string } }>).detail;
       if (detail?.name === 'openSleepSanctuary') {
         setSleepOpen(true);
       } else if (detail?.name === 'closeSleepSanctuary') {
         setSleepOpen(false);
+      } else if (detail?.name === 'navigate' && typeof detail.payload?.path === 'string') {
+        win.__malexosNavigate?.(detail.payload.path);
+      } else if (detail?.name === 'wake') {
+        const now = Date.now();
+        if (now - lastWakeRefreshAt >= 5000) {
+          lastWakeRefreshAt = now;
+          void refresh(true);
+        }
       }
     };
     window.addEventListener('malex-desktop', onDesktopEvent);
-    return () => window.removeEventListener('malex-desktop', onDesktopEvent);
-  }, []);
+    return () => {
+      window.removeEventListener('malex-desktop', onDesktopEvent);
+      if (win.__malexosNavigate) delete win.__malexosNavigate;
+    };
+  }, [refresh, router]);
 
   useEffect(() => {
     const nextSyncedAt = data?.whoop?.lastSyncedAt;
@@ -295,141 +317,96 @@ function AppShellFrame({
     };
   }, [errorOpen]);
 
+  // Unified global hotkeys & G-navigation chords powered by tinykeys
   useEffect(() => {
-    return () => {
-      if (gTimeoutRef.current != null) window.clearTimeout(gTimeoutRef.current);
+    const canFireUnmodified = (event: KeyboardEvent) => {
+      const s = stateRef.current;
+      if (s.paletteOpen || s.shortcutsOpen || s.sleepOpen || isDialogOpen()) return false;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return false;
+      return !isTypingTarget(event.target);
     };
-  }, []);
 
-  // Global Cmd+K (Command), Cmd+/ (Search), Cmd+\ (Toggle Left Rail), Cmd+L (Lock-In Studio)
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.repeat) return;
-      const mod = event.metaKey || event.ctrlKey;
-      if (!mod || event.altKey) return;
+    const go = (href: string) => (event: KeyboardEvent) => {
+      if (!canFireUnmodified(event)) return;
+      event.preventDefault();
+      if (href !== stateRef.current.pathname) router.push(href);
+    };
 
-      const lower = event.key.toLowerCase();
-      if (lower === 'k') {
+    const bindings: Record<string, (event: KeyboardEvent) => void> = {
+      "$mod+KeyK": (event) => {
+        if (event.repeat || event.altKey) return;
         event.preventDefault();
-        if (paletteOpen) {
+        if (stateRef.current.paletteOpen) {
           setPaletteOpen(false);
         } else {
           setShortcutsOpen(false);
-          setPaletteInitialTab('note');
+          setPaletteInitialTab("search");
           setPaletteOpen(true);
         }
-        return;
-      }
-      if (event.key === '/') {
-        if (isDialogOpen()) return;
+      },
+      "$mod+Slash": (event) => {
+        if (event.repeat || event.altKey || isDialogOpen()) return;
         event.preventDefault();
         setErrorOpen(false);
         setShortcutsOpen(false);
-        setPaletteInitialTab('search');
+        setPaletteInitialTab("search");
         setPaletteOpen(true);
-        return;
-      }
-      if (event.key === '\\') {
-        if (isDialogOpen()) return;
+      },
+      "$mod+Backslash": (event) => {
+        if (event.repeat || event.altKey || isDialogOpen()) return;
         event.preventDefault();
         toggleRail();
-        return;
-      }
-      if (lower === 'l' && !event.shiftKey) {
-        if (isDialogOpen() || isTypingTarget(event.target)) return;
+      },
+      "$mod+KeyL": (event) => {
+        if (event.repeat || event.altKey || event.shiftKey || isDialogOpen() || isTypingTarget(event.target)) return;
         event.preventDefault();
-        if (pathname !== '/today') router.push('/today');
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [paletteOpen, pathname, router]);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (paletteOpen || shortcutsOpen || sleepOpen || isDialogOpen()) return;
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (isTypingTarget(event.target)) return;
-      if (event.repeat) return;
-
-      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-
-      if (gPendingRef.current) {
-        const href = G_CHORDS[key];
-        clearGChord();
-        if (href) {
-          event.preventDefault();
-          if (href !== pathname) router.push(href);
-        }
-        return;
-      }
-
-      if (key === 'g') {
-        event.preventDefault();
-        gPendingRef.current = true;
-        gTimeoutRef.current = window.setTimeout(() => {
-          gPendingRef.current = false;
-          gTimeoutRef.current = null;
-        }, 800);
-        return;
-      }
-
-      if (key === '/') {
+        if (stateRef.current.pathname !== "/today") router.push("/today");
+      },
+      Slash: (event) => {
+        if (!canFireUnmodified(event)) return;
         event.preventDefault();
         setErrorOpen(false);
-        setPaletteInitialTab('search');
+        setPaletteInitialTab("search");
         setPaletteOpen(true);
-        return;
-      }
-
-      if (event.key === '?') {
+      },
+      "Shift+Slash": (event) => {
+        if (!canFireUnmodified(event)) return;
         event.preventDefault();
         setErrorOpen(false);
         setPaletteOpen(false);
         setShortcutsOpen(true);
-        return;
-      }
-
-      if (key === 'w') {
-        if (!data) return;
+      },
+      KeyW: (event) => {
+        if (!canFireUnmodified(event)) return;
+        const current = stateRef.current.data;
+        if (!current) return;
         event.preventDefault();
-        const bottleSizeMl = data.hydration.bottleSizeMl || 500;
-        const todayDate = data.todayDate;
+        const bottleSizeMl = current.hydration.bottleSizeMl || 500;
+        const todayDate = current.todayDate;
         void logWater(bottleSizeMl, todayDate).then((result) => {
           if (!result.ok) dismissToast();
         });
         showToast({
-          message: '+1 bottle',
+          message: "+1 bottle",
           action: {
-            label: 'Undo',
+            label: "Undo",
             onClick: () => {
               void undoWater(todayDate);
             },
           },
         });
-        return;
-      }
-
-      const match = SHORTCUT_ROUTES.find((item) => item.key === event.key);
-      if (match && match.href !== pathname) {
-        event.preventDefault();
-        router.push(match.href);
-      }
+      },
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    data,
-    dismissToast,
-    logWater,
-    paletteOpen,
-    pathname,
-    router,
-    shortcutsOpen,
-    showToast,
-    sleepOpen,
-    undoWater,
-  ]);
+
+    for (const [chordKey, href] of Object.entries(G_CHORDS)) {
+      bindings[`g ${chordKey}`] = go(href);
+    }
+    for (const item of SHORTCUT_ROUTES) {
+      bindings[item.key] = go(item.href);
+    }
+
+    return tinykeys(window, bindings);
+  }, [dismissToast, logWater, router, showToast, undoWater]);
 
   void tick;
   const whoopConnected = Boolean(data?.whoop.connected);

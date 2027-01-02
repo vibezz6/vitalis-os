@@ -146,6 +146,25 @@ public enum DesktopJSBridge {
         """
     }
 
+    /// Attempts zero-reload Next.js App Router navigation via window.__malexosNavigate(path).
+    public static func spaNavigateScript(path: String) -> String {
+        let normalized = path.hasPrefix("/") ? path : "/\(path)"
+        let literal = jsonString(normalized)
+        return """
+        (function() {
+          try {
+            if (typeof window.__malexosNavigate === 'function') {
+              return Boolean(window.__malexosNavigate(\(literal)));
+            }
+            window.dispatchEvent(new CustomEvent('malex-desktop', { detail: { name: 'navigate', payload: { path: \(literal) } } }));
+            return false;
+          } catch (e) {
+            return false;
+          }
+        })();
+        """
+    }
+
     public static func isEligiblePairingPath(_ path: String) -> Bool {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalized: String

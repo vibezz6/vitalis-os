@@ -41,6 +41,71 @@ final class TopLockInBarModel: ObservableObject {
     @Published var simpleMode: Bool = false
     @Published var progressFraction: Double = 0
     @Published var driftAppName: String? = nil
+    @Published var earnedBreakMin: Int? = nil
+    @Published var parkingLotOpen: Bool = false
+    @Published var parkingDraft: String = ""
+    @Published var parkedCount: Int = 0
+}
+
+@MainActor
+private final class LockInFloatingPanel: NSPanel {
+    var allowsKeyFocus: Bool = false
+    override var canBecomeKey: Bool { allowsKeyFocus }
+    override var canBecomeMain: Bool { false }
+}
+
+private struct ParkingLotTextField: NSViewRepresentable {
+    @Binding var text: String
+    var shouldFocus: Bool
+    var onSubmit: () -> Void
+    var onEscape: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.placeholderString = "Park intrusive thought -> Inbox (Enter)..."
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: 12, weight: .regular)
+        field.textColor = ObsidianTokens.primaryTextNS
+        field.delegate = context.coordinator
+        return field
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        if nsView.stringValue != text { nsView.stringValue = text }
+        context.coordinator.parent = self
+        if shouldFocus, let win = nsView.window, win.firstResponder !== nsView.currentEditor() {
+            DispatchQueue.main.async {
+                win.makeKeyAndOrderFront(nil)
+                win.makeFirstResponder(nsView)
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: ParkingLotTextField
+        init(_ parent: ParkingLotTextField) { self.parent = parent }
+        func controlTextDidChange(_ obj: Notification) {
+            if let field = obj.object as? NSTextField {
+                parent.text = field.stringValue
+            }
+        }
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            if selector == #selector(NSResponder.insertNewline(_:)) {
+                parent.onSubmit()
+                return true
+            }
+            if selector == #selector(NSResponder.cancelOperation(_:)) {
+                parent.onEscape()
+                return true
+            }
+            return false
+        }
+    }
 }
 
 struct TopLockInBarView: View {
@@ -52,18 +117,56 @@ struct TopLockInBarView: View {
     var onTrimIdleAndResume: () -> Void
     var onKeepIdleAndResume: () -> Void
     var onOpenMain: () -> Void
+    var onToggleParkingLot: () -> Void
+    var onSubmitParkingLot: (String) -> Void
+    var onDismissParkingLot: () -> Void
 
     var body: some View {
-        Group {
-            if let away = model.awaySeconds {
-                idlePromptStrip(awaySeconds: away)
-            } else {
-                activeLockInStrip
+        VStack(spacing: 0) {
+            Group {
+                if let away = model.awaySeconds {
+                    idlePromptStrip(awaySeconds: away)
+                } else {
+                    activeLockInStrip
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .frame(height: 32)
+
+            if model.parkingLotOpen && model.awaySeconds == nil {
+                Rectangle()
+                    .fill(ObsidianTokens.hairlineSubtle)
+                    .frame(height: 1)
+                HStack(spacing: 8) {
+                    Text("Park")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(ObsidianTokens.mutedText)
+                    ParkingLotTextField(
+                        text: $model.parkingDraft,
+                        shouldFocus: model.parkingLotOpen,
+                        onSubmit: {
+                            let draft = model.parkingDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !draft.isEmpty {
+                                onSubmitParkingLot(draft)
+                            }
+                            model.parkingDraft = ""
+                            onDismissParkingLot()
+                        },
+                        onEscape: {
+                            model.parkingDraft = ""
+                            onDismissParkingLot()
+                        }
+                    )
+                    .frame(minWidth: 220).frame(height: 22)
+                    Text("↵")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(ObsidianTokens.mutedText)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 36)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
-        .frame(height: 32)
         .background(ObsidianTokens.surface)
         .overlay(alignment: .bottom) {
             if model.awaySeconds == nil && model.progressFraction > 0 {
@@ -78,10 +181,10 @@ struct TopLockInBarView: View {
             }
         }
         .overlay(
-            Capsule()
+            RoundedRectangle(cornerRadius: model.parkingLotOpen ? 14 : 16, style: .continuous)
                 .stroke(model.driftAppName != nil ? ObsidianTokens.recoveryAmber.opacity(0.55) : ObsidianTokens.hairline, lineWidth: 1)
         )
-        .clipShape(Capsule())
+        .clipShape(RoundedRectangle(cornerRadius: model.parkingLotOpen ? 14 : 16, style: .continuous))
     }
 
     private var activeLockInStrip: some View {
@@ -126,7 +229,18 @@ struct TopLockInBarView: View {
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(ObsidianTokens.secondaryText)
 
+            if !model.simpleMode, let brk = model.earnedBreakMin {
+                Text("+\(brk)m brk")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(ObsidianTokens.mutedText)
+            }
+
             if !model.simpleMode {
+                Button(model.parkedCount > 0 ? "Park (\(model.parkedCount))" : "Park ⌘⇧P", action: onToggleParkingLot)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(model.parkingLotOpen ? ObsidianTokens.primaryText : ObsidianTokens.secondaryText)
+
                 Button("Snap ⌘⇧R", action: onSnap)
                     .buttonStyle(.plain)
                     .font(.system(size: 11, weight: .medium))
@@ -190,9 +304,11 @@ public final class TopLockInBarController: NSObject {
     private let onTrimIdleAndResume: () -> Void
     private let onKeepIdleAndResume: () -> Void
     private let onOpenMain: () -> Void
+    private let onParkThought: (String) -> Void
 
     private let model = TopLockInBarModel()
-    private var panel: NSPanel?
+    private var panel: LockInFloatingPanel?
+    private var outsideClickMonitor: Any?
     private var hostingController: NSHostingController<TopLockInBarView>?
     private var tickTimer: Timer?
     private var screensAsleep = false
@@ -206,7 +322,8 @@ public final class TopLockInBarController: NSObject {
         onEnd: @escaping () -> Void = {},
         onTrimIdleAndResume: @escaping () -> Void = {},
         onKeepIdleAndResume: @escaping () -> Void = {},
-        onOpenMain: @escaping () -> Void = {}
+        onOpenMain: @escaping () -> Void = {},
+        onParkThought: @escaping (String) -> Void = { _ in }
     ) {
         self.onPauseResume = onPauseResume
         self.onSnap = onSnap
@@ -214,6 +331,7 @@ public final class TopLockInBarController: NSObject {
         self.onTrimIdleAndResume = onTrimIdleAndResume
         self.onKeepIdleAndResume = onKeepIdleAndResume
         self.onOpenMain = onOpenMain
+        self.onParkThought = onParkThought
         super.init()
         model.simpleMode = AppConfig.shared.simpleMode
         AppConfig.shared.$simpleMode
@@ -242,6 +360,57 @@ public final class TopLockInBarController: NSObject {
     deinit {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         tickTimer?.invalidate()
+        if let monitor = outsideClickMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+    }
+
+    public var isParkingLotOpen: Bool { model.parkingLotOpen }
+
+    @discardableResult
+    public func toggleParkingLot() -> Bool {
+        guard hasActiveSession else { return false }
+        if model.parkingLotOpen {
+            collapseParkingLot()
+        } else {
+            expandParkingLot()
+        }
+        return true
+    }
+
+    public func expandParkingLot() {
+        guard hasActiveSession, model.awaySeconds == nil else { return }
+        model.parkingLotOpen = true
+        present()
+        panel?.allowsKeyFocus = true
+        panel?.makeKeyAndOrderFront(nil)
+        installOutsideClickMonitor()
+    }
+
+    public func collapseParkingLot() {
+        guard model.parkingLotOpen else { return }
+        removeOutsideClickMonitor()
+        model.parkingLotOpen = false
+        panel?.makeFirstResponder(nil)
+        panel?.allowsKeyFocus = false
+        panel?.resignKey()
+        present()
+    }
+
+    private func installOutsideClickMonitor() {
+        removeOutsideClickMonitor()
+        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.collapseParkingLot()
+            }
+        }
+    }
+
+    private func removeOutsideClickMonitor() {
+        if let monitor = outsideClickMonitor {
+            NSEvent.removeMonitor(monitor)
+            outsideClickMonitor = nil
+        }
     }
 
     public func attach(engine: LockInSessionEngine) {
@@ -260,6 +429,7 @@ public final class TopLockInBarController: NSObject {
     }
 
     public func hide() {
+        collapseParkingLot()
         stopTickTimer()
         panel?.orderOut(nil)
     }
@@ -298,6 +468,9 @@ public final class TopLockInBarController: NSObject {
             model.clock = TopLockInBarFormatter.formatElapsed(ms: engine.verifiedElapsedMs(at: now))
             model.progressFraction = engine.progressFraction(at: now)
             model.driftAppName = engine.isCurrentAppDistraction ? engine.currentAppName : nil
+            let elapsedSec = engine.verifiedElapsedMs(at: now) / 1000
+            model.earnedBreakMin = (active.mode == "stopwatch" && elapsedSec >= 1500) ? LockInSessionEngine.earnedBreakMinutes(forVerifiedSec: elapsedSec) : nil
+            model.parkedCount = engine.parkingLotNotes.count
             switch engine.phase {
             case .running:
                 model.isPaused = false
@@ -351,10 +524,18 @@ public final class TopLockInBarController: NSObject {
                 onEnd: onEnd,
                 onTrimIdleAndResume: onTrimIdleAndResume,
                 onKeepIdleAndResume: onKeepIdleAndResume,
-                onOpenMain: onOpenMain
+                onOpenMain: onOpenMain,
+                onToggleParkingLot: { [weak self] in _ = self?.toggleParkingLot() },
+                onSubmitParkingLot: { [weak self] thought in
+                    guard let self else { return }
+                    _ = self.engine?.parkThought(thought)
+                    self.model.parkedCount = self.engine?.parkingLotNotes.count ?? (self.model.parkedCount + 1)
+                    self.onParkThought(thought)
+                },
+                onDismissParkingLot: { [weak self] in self?.collapseParkingLot() }
             )
             let hosting = NSHostingController(rootView: view)
-            let p = NSPanel(
+            let p = LockInFloatingPanel(
                 contentRect: CGRect(x: 0, y: 0, width: 380, height: 32),
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
@@ -376,7 +557,8 @@ public final class TopLockInBarController: NSObject {
         guard let panel, let hosting = hostingController else { return }
         hosting.view.layoutSubtreeIfNeeded()
         let fitting = hosting.view.fittingSize
-        let size = CGSize(width: max(300, fitting.width), height: 32)
+        let targetHeight: CGFloat = (model.parkingLotOpen && model.awaySeconds == nil) ? 69 : 32
+        let size = CGSize(width: max(model.parkingLotOpen ? 360 : 300, fitting.width), height: targetHeight)
         if let screen = NSScreen.main ?? NSScreen.screens.first {
             let frame = TopLockInBarFormatter.centeredTopFrame(
                 panelSize: size,
