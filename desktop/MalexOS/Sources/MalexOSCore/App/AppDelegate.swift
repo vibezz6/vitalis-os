@@ -434,6 +434,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
                 _ = self.mirror?.mirrorSnap(latest, destinationLabel: latest.destination, imageURL: imageURL)
             }
         }
+        ocr.onSnapCloudSynced = { [weak self] in
+            self?.notifyWebOCRSaved()
+            self?.markWebRefreshIfHidden()
+        }
         self.ocr = ocr
 
         let statusItem = StatusItemController(
@@ -495,6 +499,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         webController.onPaired = { [weak self] in
             self?.poller?.pollNow()
             self?.preferencesWindow?.refreshStatus()
+            self?.ocr?.syncUnsyncedLocalSnaps()
         }
         webController.onPairingStateChanged = { [weak self] in
             self?.preferencesWindow?.refreshStatus()
@@ -611,6 +616,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
 
         if !keychain.hasCredentials() {
             webController.triggerWebPairIfSignedIn()
+        } else {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                self?.ocr?.syncUnsyncedLocalSnaps()
+            }
         }
     }
 
@@ -728,7 +738,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
         webController?.evaluateDesktopEvent("actionCompleted", payloadJSON: "{\"ok\":true}")
     }
 
-    private func notifyWebOCRSaved() {
+    func notifyWebOCRSaved() {
         webController?.evaluateDesktopEvent("ocrSaved", payloadJSON: "{\"ok\":true}")
     }
 

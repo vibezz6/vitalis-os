@@ -13,11 +13,15 @@ export const DESKTOP_BEARER_PATHS = [
   '/api/desktop/sync-whoop',
   '/api/desktop/day-markdown',
   '/api/desktop/search',
+  '/api/desktop/snaps',
   '/api/sleep/sanctuary',
   '/api/integrations/malex-math',
   '/api/profile',
   '/api/focus',
 ] as const;
+
+const DESKTOP_SNAP_ITEM_RE =
+  /^\/api\/desktop\/snaps\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?:\/image)?$/i;
 
 export function isDesktopAuthBypass(
   pathname: string,
@@ -25,10 +29,9 @@ export function isDesktopAuthBypass(
   authorization: string | null,
 ): boolean {
   if (pathname === '/api/desktop/refresh' && method === 'POST') return true;
-  return (
-    (DESKTOP_BEARER_PATHS as readonly string[]).includes(pathname) &&
-    isDesktopBearerAuthHeader(authorization)
-  );
+  if (!isDesktopBearerAuthHeader(authorization)) return false;
+  if ((DESKTOP_BEARER_PATHS as readonly string[]).includes(pathname)) return true;
+  return DESKTOP_SNAP_ITEM_RE.test(pathname);
 }
 
 function isPublicPath(pathname: string): boolean {

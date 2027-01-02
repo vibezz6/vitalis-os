@@ -155,6 +155,17 @@ public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
         try await send(method: "GET", path: "/api/integrations/malex-math")
     }
 
+    public func uploadSnap(_ body: DesktopSnapUploadRequest) async throws -> DesktopSnapUploadResponse {
+        try await send(method: "POST", path: "/api/desktop/snaps", body: body, timeout: 45)
+    }
+
+    public func deleteRemoteSnap(id: String) async throws {
+        let normalized = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return }
+        struct DeleteAck: Decodable { let ok: Bool? }
+        let _: DeleteAck = try await send(method: "DELETE", path: "/api/desktop/snaps/\(normalized)")
+    }
+
     public func setSimpleMode(_ enabled: Bool) async throws {
         struct ProfileSimpleModePatch: Encodable { let simple_mode: Bool }
         struct ProfilePatchAck: Decodable {}

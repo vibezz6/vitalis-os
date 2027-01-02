@@ -54,6 +54,7 @@ function JournalRoute() {
   const requestedDate = searchParams.get('date');
   const requestedView = searchParams.get('view');
   const requestedTab = searchParams.get('tab');
+  const requestedSnapId = searchParams.get('snap');
 
   const [overrideDate, setOverrideDate] = useState<{ from: string | null; date: string } | null>(null);
   if (overrideDate && overrideDate.from !== requestedDate) setOverrideDate(null);
@@ -63,13 +64,15 @@ function JournalRoute() {
   const [hydratedDays, setHydratedDays] = useState<Record<string, DailyEntry | null>>({});
 
   const initialTimelineFilter: TimelineFilter =
-    requestedTab === 'saved' || requestedView === 'vault'
-      ? 'saved'
-      : requestedView === 'review' || requestedTab === 'review'
-        ? 'review'
-        : requestedView === 'decisions' || requestedTab === 'decisions'
-          ? 'decisions'
-          : 'all';
+    requestedTab === 'snaps' || requestedView === 'snaps'
+      ? 'snaps'
+      : requestedTab === 'saved' || requestedView === 'vault'
+        ? 'saved'
+        : requestedView === 'review' || requestedTab === 'review'
+          ? 'review'
+          : requestedView === 'decisions' || requestedTab === 'decisions'
+            ? 'decisions'
+            : 'all';
 
   // Always opens cleanly to Write by default — never hijacks Sunday/Monday into Weekly Review.
   const mode: JournalMode =
@@ -77,6 +80,8 @@ function JournalRoute() {
     requestedView === 'review' ||
     requestedView === 'decisions' ||
     requestedView === 'vault' ||
+    requestedView === 'snaps' ||
+    requestedTab === 'snaps' ||
     requestedTab === 'saved' ||
     requestedTab === 'review' ||
     requestedTab === 'decisions'
@@ -325,6 +330,7 @@ function JournalRoute() {
           data={data}
           day={activeDay}
           selectedDate={selectedDate}
+          initialSnapId={requestedSnapId}
           simpleMode={simpleMode}
           tagSuggestions={tagSuggestions}
           onOpenHistory={() => setHistoryOpen(true)}

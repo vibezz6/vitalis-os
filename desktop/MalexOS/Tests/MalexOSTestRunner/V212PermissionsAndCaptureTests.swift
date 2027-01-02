@@ -1,3 +1,5 @@
+import AppKit
+import CoreGraphics
 import Foundation
 import MalexOSCore
 import ScreenCaptureKit
@@ -253,5 +255,101 @@ enum V212PermissionsAndCaptureTests {
             let deleteStr = String(data: try JSONEncoder().encode(deleteReq), encoding: .utf8) ?? ""
             try t.expect(deleteStr.contains("\"action\":\"delete_task\""))
         }
+
+        t.test("v2.13 DesktopSnapUploadRequest encodes strict server schema & JPEG encoder downscales cleanly") {
+            let req = DesktopSnapUploadRequest(
+                id: "4e545a89-4cc0-40fe-a5d8-81de40f77bb6",
+                dayDate: "2027-01-01",
+                capturedAt: "2027-01-01T20:52:00.000Z",
+                sourceApp: "Google Chrome",
+                domain: "github.com",
+                note: "Architecture review",
+                ocrExcerpt: "Ship v2.13",
+                destination: "journal",
+                width: 1400,
+                height: 904,
+                mimeType: "image/jpeg",
+                imageBase64: "AAAAAAAAAAAAAAAAAAAAAA=="
+            )
+            let encoded = String(data: try JSONEncoder().encode(req), encoding: .utf8) ?? ""
+            try t.expect(encoded.contains("\"dayDate\":\"2027-01-01\""))
+            try t.expect(encoded.contains(#""mimeType":"image\/jpeg""#) || encoded.contains(#""mimeType":"image/jpeg""#))
+            try t.expect(encoded.contains("\"imageBase64\":\"AAAAAAAAAAAAAAAAAAAAAA==\""))
+
+            // Build synthetic 2400x1200 PNG and verify downscaling to <= 1600px JPEG
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            guard let ctx = CGContext(
+                data: nil,
+                width: 2400,
+                height: 1200,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ), let cgImg = ctx.makeImage(),
+               let png = NSBitmapImageRep(cgImage: cgImg).representation(using: .png, properties: [:])
+            else {
+                throw TestFailure(message: "Could not synthesize test PNG")
+            }
+
+            guard let jpeg = ScreenOCRService.encodeUploadJPEG(fromPngData: png, maxPixelEdge: 1600, quality: 0.8) else {
+                throw TestFailure(message: "encodeUploadJPEG returned nil")
+            }
+            try t.expect(jpeg.width <= 1600 && jpeg.height <= 1600)
+            try t.expect(jpeg.width == 1600 && jpeg.height == 800)
+            try t.expect(jpeg.data.count >= 3 && jpeg.data[0] == 0xFF && jpeg.data[1] == 0xD8 && jpeg.data[2] == 0xFF)
+        }
+
+        t.test("v2.13 SnapArchiveStore case-insensitive entry lookup, jpegDataForUpload, and syncedSnap tracking") {
+            let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("malex-v213-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: tmpDir) }
+            let store = SnapArchiveStore(
+                picturesRoot: tmpDir.appendingPathComponent("Pictures", isDirectory: true),
+                indexURL: tmpDir.appendingPathComponent("snaps-index.json")
+            )
+
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            guard let ctx = CGContext(
+                data: nil,
+                width: 400,
+                height: 240,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ), let cgImg = ctx.makeImage(),
+               let png = NSBitmapImageRep(cgImage: cgImg).representation(using: .png, properties: [:])
+            else {
+                throw TestFailure(message: "Could not build small PNG")
+            }
+
+            let saved = try store.savePNG(
+                pngData: png,
+                sourceApp: "Cursor",
+                domain: nil,
+                note: "Small snap",
+                ocrExcerpt: "Code",
+                destination: "journal",
+                width: 400,
+                height: 240
+            )
+            // Case-insensitive lookup
+            try t.expectEqual(store.entry(id: saved.id.lowercased())?.id, saved.id)
+            // Does not upscale small image
+            let upload = store.jpegDataForUpload(id: saved.id.lowercased(), maxPixelEdge: 1600)
+            try t.expectEqual(upload?.width, 400)
+            try t.expectEqual(upload?.height, 240)
+            try t.expect((upload?.data.count ?? 0) > 100)
+
+            // Synced ID persistence in isolated suite
+            let suiteName = "malex.test.v213.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suiteName)!
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            ScreenOCRService.markSnapSynced(saved.id.uppercased(), defaults: defaults)
+            try t.expect(ScreenOCRService.loadSyncedSnapIDs(defaults: defaults).contains(saved.id.lowercased()))
+            ScreenOCRService.unmarkSnapSynced(saved.id.lowercased(), defaults: defaults)
+            try t.expect(!ScreenOCRService.loadSyncedSnapIDs(defaults: defaults).contains(saved.id.lowercased()))
+        }
     }
 }
+

@@ -281,6 +281,7 @@ describe('proxy desktop allowlist', () => {
       '/api/desktop/sync-whoop',
       '/api/desktop/day-markdown',
       '/api/desktop/search',
+      '/api/desktop/snaps',
       '/api/sleep/sanctuary',
       '/api/integrations/malex-math',
       '/api/profile',

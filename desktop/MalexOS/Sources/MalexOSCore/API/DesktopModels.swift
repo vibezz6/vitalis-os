@@ -1379,3 +1379,74 @@ public struct PresentationSnapshot: Equatable, Sendable {
         isScreenLocked: false
     )
 }
+
+public struct DesktopSnapUploadRequest: Encodable, Equatable, Sendable {
+    public let id: String?
+    public let dayDate: String
+    public let capturedAt: String
+    public let sourceApp: String
+    public let domain: String?
+    public let note: String
+    public let ocrExcerpt: String?
+    public let destination: String
+    public let width: Int
+    public let height: Int
+    public let mimeType: String
+    public let imageBase64: String
+
+    public init(
+        id: String? = nil,
+        dayDate: String,
+        capturedAt: String,
+        sourceApp: String,
+        domain: String? = nil,
+        note: String = "",
+        ocrExcerpt: String? = nil,
+        destination: String = "journal",
+        width: Int = 0,
+        height: Int = 0,
+        mimeType: String = "image/jpeg",
+        imageBase64: String
+    ) {
+        self.id = id
+        self.dayDate = dayDate
+        self.capturedAt = capturedAt
+        self.sourceApp = sourceApp
+        self.domain = domain
+        self.note = note
+        self.ocrExcerpt = ocrExcerpt
+        self.destination = destination
+        self.width = width
+        self.height = height
+        self.mimeType = mimeType
+        self.imageBase64 = imageBase64
+    }
+}
+
+public struct DesktopSnapRemoteItem: Decodable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let dayDate: String
+    public let capturedAt: String
+    public let sourceApp: String
+    public let domain: String?
+    public let note: String
+    public let ocrExcerpt: String?
+    public let destination: String
+    public let mimeType: String
+    public let width: Int
+    public let height: Int
+    public let byteSize: Int
+    public let imageUrl: String
+}
+
+public struct DesktopSnapUploadResponse: Decodable, Equatable, Sendable {
+    public let ok: Bool
+    public let snap: DesktopSnapRemoteItem?
+    public let error: String?
+
+    public init(ok: Bool, snap: DesktopSnapRemoteItem? = nil, error: String? = nil) {
+        self.ok = ok
+        self.snap = snap
+        self.error = error
+    }
+}

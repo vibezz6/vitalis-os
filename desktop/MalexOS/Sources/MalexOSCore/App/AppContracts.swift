@@ -129,12 +129,20 @@ public protocol DesktopAPIClienting: Sendable {
     func postWhoopSync() async throws -> Bool
     func fetchDayMarkdown(dayDate: String) async throws -> DayMarkdownResponse
     func search(query: String, limit: Int) async throws -> DesktopSearchResponse
+    func uploadSnap(_ body: DesktopSnapUploadRequest) async throws -> DesktopSnapUploadResponse
+    func deleteRemoteSnap(id: String) async throws
 }
 
 public extension DesktopAPIClienting {
     func search(query: String, limit: Int) async throws -> DesktopSearchResponse {
         DesktopSearchResponse(ok: true, query: query, results: [])
     }
+
+    func uploadSnap(_ body: DesktopSnapUploadRequest) async throws -> DesktopSnapUploadResponse {
+        DesktopSnapUploadResponse(ok: true, snap: nil, error: nil)
+    }
+
+    func deleteRemoteSnap(id: String) async throws {}
 }
 
 @MainActor

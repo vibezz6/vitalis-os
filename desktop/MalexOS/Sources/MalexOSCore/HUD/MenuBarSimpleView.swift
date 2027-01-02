@@ -45,7 +45,8 @@ extension MenuBarPopoverView {
 
             Rectangle().fill(ObsidianTokens.hairlineSubtle).frame(height: 1)
 
-            VStack(alignment: .leading, spacing: 8) {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 8) {
                 CompactCard {
                     VStack(alignment: .leading, spacing: 6) {
                         if let active {
@@ -145,10 +146,9 @@ extension MenuBarPopoverView {
                             .buttonStyle(ObsidianPillButtonStyle(tint: ObsidianTokens.waterCyan, minHeight: 22))
                     }
                 }
+                }
+                .padding(12)
             }
-            .padding(12)
-
-            Spacer(minLength: 0)
             Rectangle().fill(ObsidianTokens.hairlineSubtle).frame(height: 1)
             feedbackBar
             HStack(spacing: 10) {

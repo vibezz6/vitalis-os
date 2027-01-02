@@ -372,6 +372,64 @@ export type Database = {
           },
         ]
       }
+      desktop_snaps: {
+        Row: {
+          byte_size: number
+          captured_at: string
+          created_at: string
+          day_date: string
+          destination: string
+          domain: string | null
+          height: number
+          id: string
+          mime_type: string
+          note: string
+          ocr_excerpt: string | null
+          source_app: string
+          storage_path: string
+          updated_at: string
+          user_id: string
+          width: number
+        }
+        ComputedFields: never
+        Insert: {
+          byte_size?: number
+          captured_at?: string
+          created_at?: string
+          day_date: string
+          destination?: string
+          domain?: string | null
+          height?: number
+          id?: string
+          mime_type?: string
+          note?: string
+          ocr_excerpt?: string | null
+          source_app?: string
+          storage_path: string
+          updated_at?: string
+          user_id: string
+          width?: number
+        }
+        Update: {
+          byte_size?: number
+          captured_at?: string
+          created_at?: string
+          day_date?: string
+          destination?: string
+          domain?: string | null
+          height?: number
+          id?: string
+          mime_type?: string
+          note?: string
+          ocr_excerpt?: string | null
+          source_app?: string
+          storage_path?: string
+          updated_at?: string
+          user_id?: string
+          width?: number
+        }
+        Relationships: []
+      }
       desktop_devices: {
         Row: {
           app_version: string | null

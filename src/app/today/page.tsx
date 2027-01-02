@@ -20,6 +20,7 @@ import {
 } from '@/components/ui/tokens';
 import { LockInStudioHeader } from '@/features/lockin/LockInStudioHeader';
 import { AttentionPulseCard } from '@/features/lockin/AttentionPulseCard';
+import { DayHistorySnapsPanel } from '@/features/snaps/DayHistorySnapsPanel';
 import {
   formatDateLong,
   formatDateShort,
@@ -184,6 +185,11 @@ function TodayWorkbench({
         <div className="flex min-w-0 flex-col gap-6 lg:col-span-7">
           <TodayTasksPanel />
           {!simpleMode ? <AttentionPulseCard /> : null}
+          <DayHistorySnapsPanel
+            mode="compact"
+            selectedDate={todayDate}
+            timezone={data.timezone}
+          />
         </div>
         <div className="flex min-w-0 flex-col gap-5 lg:col-span-5">
           {!simpleMode ? (

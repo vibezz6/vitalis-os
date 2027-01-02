@@ -12,6 +12,7 @@ import {
 } from '@/lib/format';
 import { toNum } from '@/lib/math';
 import type { DaySummary, OSPayload } from '@/types/os';
+import { DayHistorySnapsPanel } from '@/features/snaps/DayHistorySnapsPanel';
 import { SavedLinksPanel } from './SavedLinksPanel';
 import {
   dayPreview,
@@ -39,7 +40,7 @@ const DecisionsPanel = dynamic(
   },
 );
 
-export type TimelineFilter = 'all' | 'pinned' | 'saved' | 'review' | 'decisions';
+export type TimelineFilter = 'all' | 'snaps' | 'pinned' | 'saved' | 'review' | 'decisions';
 
 export function JournalTimelineFeed({
   data,
@@ -123,6 +124,14 @@ export function JournalTimelineFeed({
           </button>
           <button
             type="button"
+            aria-pressed={effectiveFilter === 'snaps'}
+            onClick={() => selectFilter('snaps')}
+            className={pillClass(effectiveFilter === 'snaps')}
+          >
+            Snaps
+          </button>
+          <button
+            type="button"
             aria-pressed={effectiveFilter === 'pinned'}
             onClick={() => selectFilter('pinned')}
             className={pillClass(effectiveFilter === 'pinned')}
@@ -160,7 +169,14 @@ export function JournalTimelineFeed({
         </div>
       </div>
 
-      {effectiveFilter === 'saved' ? (
+      {effectiveFilter === 'snaps' ? (
+        <DayHistorySnapsPanel
+          mode="gallery"
+          selectedDate={data.todayDate}
+          timezone={data.timezone}
+          onOpenDay={onOpenDay}
+        />
+      ) : effectiveFilter === 'saved' ? (
         <SavedLinksPanel />
       ) : effectiveFilter === 'review' ? (
         <WeeklyReviewPanel />

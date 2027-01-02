@@ -62,9 +62,18 @@ extension MenuBarPopoverView {
         let snaps = Array(model.recentSnaps.prefix(8))
         return CompactCard {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Recent Snaps")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(ObsidianTokens.mutedText)
+                HStack {
+                    Text("Recent Snaps")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(ObsidianTokens.mutedText)
+                    Spacer(minLength: 0)
+                    Button("View All →") {
+                        onCommand(.openMainWindow(path: "/journal?view=snaps"))
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(ObsidianTokens.secondaryText)
+                }
                 if snaps.isEmpty {
                     Text("No snaps yet. ⌘⇧R captures a region.")
                         .font(.system(size: 12))
@@ -74,35 +83,63 @@ extension MenuBarPopoverView {
                         recentSnapRow(snap)
                     }
                 }
-                Button("Open Snaps Folder") { onCommand(.openSnapsFolder) }
+                HStack(spacing: 12) {
+                    Button("Open in Journal") {
+                        onCommand(.openMainWindow(path: "/journal?view=snaps"))
+                    }
                     .buttonStyle(.plain)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(ObsidianTokens.mutedText)
+                    .foregroundStyle(ObsidianTokens.secondaryText)
+                    Spacer(minLength: 0)
+                    Button("Open Folder") { onCommand(.openSnapsFolder) }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(ObsidianTokens.mutedText)
+                }
             }
         }
     }
 
     private func recentSnapRow(_ snap: SnapIndexEntry) -> some View {
         let excerpt = snapExcerpt(snap)
-        return HStack(alignment: .center, spacing: 8) {
-            thumbnailView(for: snap.id)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(excerpt)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(ObsidianTokens.primaryText)
-                    .lineLimit(1)
-                Text("\(snap.sourceApp) · \(snapTimeLabel(snap.createdAt))")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(ObsidianTokens.mutedText)
-                    .lineLimit(1)
+        return VStack(alignment: .leading, spacing: 4) {
+            Button {
+                onCommand(.openSnapInApp(id: snap.id, dayDate: snap.dayDate))
+            } label: {
+                HStack(alignment: .center, spacing: 8) {
+                    thumbnailView(for: snap.id)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(excerpt)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(ObsidianTokens.primaryText)
+                            .lineLimit(1)
+                        Text("\(snap.sourceApp) · \(snapTimeLabel(snap.createdAt))")
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundStyle(ObsidianTokens.mutedText)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    Text("View")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(ObsidianTokens.secondaryText)
+                }
+                .padding(.vertical, 2)
+                .padding(.horizontal, 4)
             }
-            Spacer(minLength: 0)
-            snapAction("Copy Img") { onCommand(.copySnapImage(id: snap.id)) }
-            snapAction("Copy Text") { onCommand(.copySnapText(id: snap.id)) }
-            snapAction("Reveal") { onCommand(.revealSnap(id: snap.id)) }
-            snapAction("×") { onCommand(.deleteSnap(id: snap.id)) }
+            .buttonStyle(ObsidianRowButtonStyle())
+            .help("Open screenshot inside MalexOS")
+
+            HStack(spacing: 10) {
+                snapAction("Copy Img") { onCommand(.copySnapImage(id: snap.id)) }
+                snapAction("Copy Text") { onCommand(.copySnapText(id: snap.id)) }
+                snapAction("Finder") { onCommand(.revealSnap(id: snap.id)) }
+                Spacer(minLength: 0)
+                snapAction("Delete") { onCommand(.deleteSnap(id: snap.id)) }
+            }
+            .padding(.leading, 68)
+            .padding(.trailing, 4)
         }
-        .frame(minHeight: 40)
+        .padding(.vertical, 2)
     }
 
     private func thumbnailView(for id: String) -> some View {
@@ -164,7 +201,7 @@ extension MenuBarPopoverView {
                                 .lineLimit(2)
                             Spacer(minLength: 0)
                             Button("Copy") {
-                                copyToPasteboard(note.text)
+                                onCommand(.copyNoteText(note.text))
                             }
                             .buttonStyle(.plain)
                             .font(.system(size: 10, weight: .medium))
@@ -194,11 +231,16 @@ extension MenuBarPopoverView {
                         .foregroundStyle(ObsidianTokens.secondaryText)
                         .lineLimit(3)
                 }
-                TextField("Append to Today Scratchpad…", text: $scratchDraft)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12))
-                    .foregroundStyle(ObsidianTokens.primaryText)
-                    .onSubmit(submitScratchpad)
+                HStack(spacing: 6) {
+                    TextField("Append to Today Scratchpad…", text: $scratchDraft)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                        .foregroundStyle(ObsidianTokens.primaryText)
+                        .onSubmit(submitScratchpad)
+                    Button("Add", action: submitScratchpad)
+                        .buttonStyle(ObsidianPillButtonStyle(minHeight: 20))
+                        .disabled(scratchDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
             }
         }
     }

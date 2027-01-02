@@ -100,7 +100,7 @@ extension AppDelegate {
         }
     }
 
-    func performInlineCaptureTask(_ title: String, isPriority: Bool) async {
+    func performInlineCaptureTask(_ title: String, isPriority: Bool, clearTaskField: Bool = false) async {
         guard isPaired() else {
             statusItem?.showFeedback(HUDToastCopy.pairFirst, isError: true)
             return
@@ -111,6 +111,8 @@ extension AppDelegate {
             statusItem?.showFeedback(isPriority ? "Saved MIT" : "Saved task")
             if isPriority {
                 statusItem?.markMitAddSucceeded()
+            } else if clearTaskField {
+                statusItem?.markRegularTaskAddSucceeded()
             } else {
                 statusItem?.markInlineCaptureSucceeded()
             }
@@ -325,6 +327,7 @@ extension AppDelegate {
     private func runPopoverAction(
         successMessage: String,
         requirePaired: Bool = true,
+        onFailure: (@MainActor () -> Void)? = nil,
         operation: @escaping @MainActor () async -> Result<DesktopStatus?, Error>?
     ) {
         if requirePaired, !isPaired() {
@@ -338,8 +341,10 @@ extension AppDelegate {
             case .success:
                 self.statusItem?.showFeedback(successMessage)
             case .failure(let error):
+                onFailure?()
                 self.statusItem?.showFeedback(error.localizedDescription, isError: true)
             case .none:
+                onFailure?()
                 self.statusItem?.showFeedback("Action unavailable.", isError: true)
             }
         }
@@ -363,9 +368,20 @@ extension AppDelegate {
                 await self?.dispatcher?.toggleFocus(currentStatus: self?.poller?.latestStatus)
             }
         case .startFocusPreset(let subject, let mode, let plannedMin):
+            guard isPaired() else {
+                statusItem?.showFeedback(HUDToastCopy.pairFirst, isError: true)
+                return
+            }
             _ = lockInEngine?.start(customSubject: subject, kind: "deep_work", mode: mode, plannedMin: plannedMin)
             topLockInBar?.refresh()
-            runPopoverAction(successMessage: "Started \(subject)") { [weak self] in
+            runPopoverAction(
+                successMessage: "Started \(subject)",
+                onFailure: { [weak self] in
+                    self?.lockInEngine?.discard()
+                    self?.activityMonitor?.setLockInActive(false)
+                    self?.topLockInBar?.refresh()
+                }
+            ) { [weak self] in
                 await self?.dispatcher?.startFocus(
                     subject: subject,
                     kind: "deep_work",
@@ -375,12 +391,23 @@ extension AppDelegate {
                 )
             }
         case .startLockInPreset(let preset):
+            guard isPaired() else {
+                statusItem?.showFeedback(HUDToastCopy.pairFirst, isError: true)
+                return
+            }
             _ = lockInEngine?.start(preset: preset)
             topLockInBar?.refresh()
             if let launch = preset.launchUrl, let url = URL(string: launch) {
                 NSWorkspace.shared.open(url)
             }
-            runPopoverAction(successMessage: "Locked in · \(preset.label)") { [weak self] in
+            runPopoverAction(
+                successMessage: "Locked in · \(preset.label)",
+                onFailure: { [weak self] in
+                    self?.lockInEngine?.discard()
+                    self?.activityMonitor?.setLockInActive(false)
+                    self?.topLockInBar?.refresh()
+                }
+            ) { [weak self] in
                 await self?.dispatcher?.startFocus(
                     subject: preset.label,
                     kind: preset.kind,
@@ -401,15 +428,30 @@ extension AppDelegate {
             topLockInBar?.refresh()
             toast?.show("Kept off-screen time · Lock-In resumed")
         case .pauseResumeFocus:
+            guard isPaired() else {
+                statusItem?.showFeedback(HUDToastCopy.pairFirst, isError: true)
+                return
+            }
             let wasPaused = poller?.latestStatus?.focus.active?.pausedAt != nil
-            if lockInEngine?.phase == .running {
+            let previousPhase = lockInEngine?.phase
+            if previousPhase == .running {
                 lockInEngine?.pause()
                 topLockInBar?.refresh()
-            } else if lockInEngine?.phase == .paused {
+            } else if previousPhase == .paused {
                 lockInEngine?.resume()
                 topLockInBar?.refresh()
             }
-            runPopoverAction(successMessage: wasPaused ? "Focus resumed" : "Focus paused") { [weak self] in
+            runPopoverAction(
+                successMessage: wasPaused ? "Focus resumed" : "Focus paused",
+                onFailure: { [weak self] in
+                    if previousPhase == .running {
+                        self?.lockInEngine?.resume()
+                    } else if previousPhase == .paused {
+                        self?.lockInEngine?.pause()
+                    }
+                    self?.topLockInBar?.refresh()
+                }
+            ) { [weak self] in
                 await self?.dispatcher?.pauseOrResumeFocus(currentStatus: self?.poller?.latestStatus)
             }
         case .stopFocus(let rating):
@@ -421,9 +463,20 @@ extension AppDelegate {
         case .extendFocus(let minutes):
             Task { @MainActor in await self.performExtendFocus(minutes: minutes) }
         case .startMitFocus(let title, let taskId):
+            guard isPaired() else {
+                statusItem?.showFeedback(HUDToastCopy.pairFirst, isError: true)
+                return
+            }
             _ = lockInEngine?.start(customSubject: title, kind: "deep_work", mode: "countdown", plannedMin: 50, taskId: taskId)
             topLockInBar?.refresh()
-            runPopoverAction(successMessage: "Focusing on \(title)") { [weak self] in
+            runPopoverAction(
+                successMessage: "Focusing on \(title)",
+                onFailure: { [weak self] in
+                    self?.lockInEngine?.discard()
+                    self?.activityMonitor?.setLockInActive(false)
+                    self?.topLockInBar?.refresh()
+                }
+            ) { [weak self] in
                 await self?.dispatcher?.startFocus(
                     subject: title,
                     kind: "deep_work",
@@ -468,18 +521,45 @@ extension AppDelegate {
         case .inlineCaptureNote(let text):
             Task { @MainActor in await self.performInlineCaptureNote(text) }
         case .inlineCaptureTask(let title, let isPriority):
-            Task { @MainActor in await self.performInlineCaptureTask(title, isPriority: isPriority) }
+            Task { @MainActor in await self.performInlineCaptureTask(title, isPriority: isPriority, clearTaskField: false) }
+        case .addRegularTask(let title):
+            Task { @MainActor in await self.performInlineCaptureTask(title, isPriority: false, clearTaskField: true) }
         case .inlineAppendScratchpad(let text):
             Task { @MainActor in await self.performInlineAppendScratchpad(text) }
+        case .copyNoteText(let text):
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            let ok = pasteboard.setString(text, forType: .string)
+            statusItem?.showFeedback(ok ? "Copied note" : "Could not copy note", isError: !ok)
+        case .openSnapInApp(let id, let dayDate):
+            let normalizedId = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let path = normalizedId.isEmpty
+                ? "/journal?date=\(dayDate)"
+                : "/journal?date=\(dayDate)&snap=\(normalizedId)"
+            mainWindow?.load(path: path)
         case .copySnapImage(let id):
-            _ = archiveStore?.copyImageToPasteboard(id: id)
+            let ok = archiveStore?.copyImageToPasteboard(id: id) == true
+            statusItem?.showFeedback(ok ? "Copied snap image" : "Could not copy snap image", isError: !ok)
         case .copySnapText(let id):
-            _ = archiveStore?.copyTextToPasteboard(id: id)
+            let ok = archiveStore?.copyTextToPasteboard(id: id) == true
+            statusItem?.showFeedback(ok ? "Copied snap text" : "No text on this snap", isError: !ok)
         case .revealSnap(let id):
             archiveStore?.revealInFinder(id: id)
         case .deleteSnap(let id):
-            try? archiveStore?.deleteSnap(id: id)
-            statusItem?.refreshRecentSnaps()
+            do {
+                try archiveStore?.deleteSnap(id: id)
+                ScreenOCRService.unmarkSnapSynced(id)
+                statusItem?.refreshRecentSnaps()
+                statusItem?.showFeedback("Deleted snap")
+                if isPaired() {
+                    Task { @MainActor [weak self] in
+                        try? await self?.api?.deleteRemoteSnap(id: id)
+                        self?.notifyWebOCRSaved()
+                    }
+                }
+            } catch {
+                statusItem?.showFeedback("Could not delete snap", isError: true)
+            }
         case .openSnapsFolder:
             archiveStore?.openFolder()
         case .syncWhoop:

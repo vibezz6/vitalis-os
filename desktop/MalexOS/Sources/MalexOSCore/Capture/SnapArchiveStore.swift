@@ -203,7 +203,8 @@ public final class SnapArchiveStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         var entries = loadEntriesLocked()
-        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        let lowered = id.lowercased()
+        guard let index = entries.firstIndex(where: { $0.id.lowercased() == lowered }) else { return }
         let removed = entries.remove(at: index)
         let url = URL(fileURLWithPath: removed.filePath)
         if fileManager.fileExists(atPath: url.path) {
@@ -213,10 +214,63 @@ public final class SnapArchiveStore: @unchecked Sendable {
         cachedEntries = entries
     }
 
-    private func entry(id: String) -> SnapIndexEntry? {
+    public func entry(id: String) -> SnapIndexEntry? {
         lock.lock()
         defer { lock.unlock() }
-        return loadEntriesLocked().first(where: { $0.id == id })
+        let lowered = id.lowercased()
+        return loadEntriesLocked().first(where: { $0.id.lowercased() == lowered })
+    }
+
+    public func jpegDataForUpload(
+        id: String,
+        maxPixelEdge: Int = 1600,
+        quality: CGFloat = 0.82
+    ) -> (data: Data, width: Int, height: Int)? {
+        guard let entry = entry(id: id) else { return nil }
+        let url = URL(fileURLWithPath: entry.filePath)
+        guard fileManager.fileExists(atPath: url.path),
+              let raw = try? Data(contentsOf: url),
+              !raw.isEmpty
+        else { return nil }
+        return Self.encodeUploadJPEG(fromImageData: raw, maxPixelEdge: maxPixelEdge, quality: quality)
+    }
+
+    nonisolated public static func encodeUploadJPEG(
+        fromImageData data: Data,
+        maxPixelEdge: Int = 1600,
+        quality: CGFloat = 0.82
+    ) -> (data: Data, width: Int, height: Int)? {
+        guard !data.isEmpty,
+              let source = CGImageSourceCreateWithData(data as CFData, nil)
+        else { return nil }
+
+        let clampedEdge = max(320, min(4096, maxPixelEdge))
+        let cgImage: CGImage?
+        if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let srcW = props[kCGImagePropertyPixelWidth] as? Int,
+           let srcH = props[kCGImagePropertyPixelHeight] as? Int,
+           max(srcW, srcH) <= clampedEdge
+        {
+            cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        } else {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: clampedEdge,
+                kCGImageSourceCreateThumbnailWithTransform: true
+            ]
+            cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+                ?? CGImageSourceCreateImageAtIndex(source, 0, nil)
+        }
+
+        guard let image = cgImage else { return nil }
+        let rep = NSBitmapImageRep(cgImage: image)
+        guard let jpeg = rep.representation(
+            using: .jpeg,
+            properties: [.compressionFactor: NSNumber(value: Double(min(1.0, max(0.3, quality))))]
+        ), !jpeg.isEmpty else {
+            return nil
+        }
+        return (jpeg, image.width, image.height)
     }
 
     private func ensureDirectoriesExist() throws {

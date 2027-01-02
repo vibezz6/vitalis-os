@@ -75,6 +75,7 @@ final class MenuBarPopoverModel: ObservableObject {
     @Published var snapTodayCount: Int = 0
     @Published var popoverIsOpen: Bool = false
     @Published var inlineCaptureClearNonce: Int = 0
+    @Published var regularTaskAddClearNonce: Int = 0
     @Published var mitAddClearNonce: Int = 0
     @Published var scratchpadClearNonce: Int = 0
     @Published var lockInIdleAwaySeconds: Int? = nil
@@ -146,6 +147,8 @@ struct MenuBarPopoverView: View {
         }
         .onChange(of: model.inlineCaptureClearNonce) { _, _ in
             captureDraft = ""
+        }
+        .onChange(of: model.regularTaskAddClearNonce) { _, _ in
             taskDraft = ""
         }
         .onChange(of: model.mitAddClearNonce) { _, _ in

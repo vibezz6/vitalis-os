@@ -312,6 +312,10 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         model.inlineCaptureClearNonce += 1
     }
 
+    public func markRegularTaskAddSucceeded() {
+        model.regularTaskAddClearNonce += 1
+    }
+
     public func markMitAddSucceeded() {
         model.mitAddClearNonce += 1
     }
@@ -428,21 +432,25 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         case .inlineCaptureTask(_, let isPriority):
             showFeedback(isPriority ? "Adding MIT…" : "Saving task…")
             onCommand(command)
+        case .addRegularTask:
+            showFeedback("Saving task…")
+            onCommand(command)
         case .inlineAppendScratchpad:
             showFeedback("Appending scratchpad…")
             onCommand(command)
+        case .copyNoteText:
+            onCommand(command)
+        case .openSnapInApp:
+            closePopover()
+            onCommand(command)
         case .copySnapImage:
             onCommand(command)
-            showFeedback("Copied snap image")
         case .copySnapText:
             onCommand(command)
-            showFeedback("Copied snap text")
         case .revealSnap:
             onCommand(command)
         case .deleteSnap:
             onCommand(command)
-            refreshRecentSnaps()
-            showFeedback("Deleted snap")
         case .openSnapsFolder:
             onCommand(command)
         case .syncWhoop:

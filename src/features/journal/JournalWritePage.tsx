@@ -16,6 +16,7 @@ import { formatDateLong } from '@/lib/format';
 import { isImeComposing } from '@/lib/ui/ime';
 import type { DailyEntry, DaySummary, OSPayload, QuickNoteItem } from '@/types/os';
 import { JournalDayContextLine } from './JournalDayContextLine';
+import { DayHistorySnapsPanel } from '@/features/snaps/DayHistorySnapsPanel';
 import { JournalQuickThoughts, type QuickThoughtUndo } from './JournalQuickThoughts';
 import {
   backupKey,
@@ -67,6 +68,7 @@ export function JournalWritePage({
   data,
   day,
   selectedDate,
+  initialSnapId = null,
   simpleMode,
   tagSuggestions,
   onOpenHistory,
@@ -75,6 +77,7 @@ export function JournalWritePage({
   data: OSPayload;
   day: DaySummary;
   selectedDate: string;
+  initialSnapId?: string | null;
   simpleMode: boolean;
   tagSuggestions: string[];
   onOpenHistory: () => void;
@@ -741,6 +744,17 @@ export function JournalWritePage({
         onUndo={handleUndoThought}
         onDismissUndo={() => setUndo(null)}
         onSelectTag={onSelectTag}
+      />
+
+      {/* Visual Day History — Screenshots + Timeline of Focus, Tasks & Thoughts */}
+      <DayHistorySnapsPanel
+        mode="day"
+        selectedDate={selectedDate}
+        timezone={data.timezone}
+        initialSnapId={initialSnapId}
+        studySessions={day.studySessions}
+        tasksCompleted={day.tasksCompleted}
+        quickNotes={bullets}
       />
 
       {/* Gentle 1-Tap Check-In Footer (BELOW your writing, never blocking it) */}

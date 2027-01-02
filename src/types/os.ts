@@ -936,3 +936,19 @@ export interface OSPayload {
   desktopActivity?: DesktopActivityPayload;
   desktopStatus?: DesktopStatusSummary;
 }
+
+export interface DesktopSnapItem {
+  id: string;
+  dayDate: string;
+  capturedAt: string;
+  sourceApp: string;
+  domain: string | null;
+  note: string;
+  ocrExcerpt: string | null;
+  destination: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  byteSize: number;
+  imageUrl: string;
+}

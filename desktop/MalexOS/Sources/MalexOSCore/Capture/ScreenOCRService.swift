@@ -37,7 +37,11 @@ public final class ScreenOCRService: ScreenOCRControlling {
     private var ocrJob: SnapOCRJob?
     public private(set) var lastCaptureFailure: ScreenCaptureFailure?
 
+    nonisolated public static let syncedSnapDefaultsKey = "malexos.v213.syncedSnapIds"
+    private var isBackfillingSnaps = false
+
     public var onSnapArchiveChanged: (() -> Void)?
+    public var onSnapCloudSynced: (() -> Void)?
 
     public init(
         api: DesktopAPIClienting,
@@ -59,6 +63,42 @@ public final class ScreenOCRService: ScreenOCRControlling {
 
     nonisolated public static func cappedSourceApp(_ sourceApp: String) -> String {
         String(sourceApp.prefix(64))
+    }
+
+    nonisolated public static func encodeUploadJPEG(
+        fromPngData pngData: Data,
+        maxPixelEdge: Int = 1600,
+        quality: CGFloat = 0.82
+    ) -> (data: Data, width: Int, height: Int)? {
+        SnapArchiveStore.encodeUploadJPEG(fromImageData: pngData, maxPixelEdge: maxPixelEdge, quality: quality)
+    }
+
+    nonisolated public static func loadSyncedSnapIDs(defaults: UserDefaults = .standard) -> Set<String> {
+        let list = defaults.stringArray(forKey: syncedSnapDefaultsKey) ?? []
+        return Set(list.map { $0.lowercased() })
+    }
+
+    nonisolated public static func markSnapSynced(_ id: String, defaults: UserDefaults = .standard) {
+        let normalized = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return }
+        var existing = defaults.stringArray(forKey: syncedSnapDefaultsKey) ?? []
+        if !existing.contains(where: { $0.lowercased() == normalized }) {
+            existing.append(normalized)
+            if existing.count > 200 {
+                existing = Array(existing.suffix(200))
+            }
+            defaults.set(existing, forKey: syncedSnapDefaultsKey)
+        }
+    }
+
+    nonisolated public static func unmarkSnapSynced(_ id: String, defaults: UserDefaults = .standard) {
+        let normalized = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return }
+        let existing = defaults.stringArray(forKey: syncedSnapDefaultsKey) ?? []
+        let filtered = existing.filter { $0.lowercased() != normalized }
+        if filtered.count != existing.count {
+            defaults.set(filtered, forKey: syncedSnapDefaultsKey)
+        }
     }
 
     nonisolated public static func roundedPixelDimension(points: CGFloat, scale: CGFloat) -> Int {
@@ -383,6 +423,7 @@ public final class ScreenOCRService: ScreenOCRControlling {
         pixelHeight: Int
     ) async {
         var archived = false
+        var savedEntry: SnapIndexEntry?
         if result.savePNG || result.draft.destination == .localOnly {
             do {
                 let store = archiveStore
@@ -390,7 +431,7 @@ public final class ScreenOCRService: ScreenOCRControlling {
                 let note = result.payload.indexNote
                 let excerpt = result.payload.indexOCRExcerpt
                 let destination = result.draft.destination.rawValue
-                _ = try await Task.detached(priority: .userInitiated) {
+                savedEntry = try await Task.detached(priority: .userInitiated) {
                     try store.savePNG(
                         pngData: pngData,
                         sourceApp: sourceApp,
@@ -419,26 +460,158 @@ public final class ScreenOCRService: ScreenOCRControlling {
             return
         }
 
-        guard let request = result.payload.request else { return }
+        var textSaved = false
+        if let request = result.payload.request {
+            do {
+                let response = try await api.postQuickAction(request)
+                if let status = response.status {
+                    onStatusUpdated?(status)
+                }
+                if !response.ok {
+                    throw DesktopAPIError.badRequest(response.error ?? "Snap save failed.")
+                }
+                textSaved = true
+                onToast(HUDToastCopy.snapSaved(destination: result.draft.destination))
+                if let ocrDestination = result.draft.destination.ocrDestination {
+                    let savedText = request.text ?? request.title ?? result.payload.indexNote
+                    onSaved(ocrDestination, savedText)
+                }
+            } catch {
+                NotificationCenterClient.shared.post(
+                    title: "MalexOS",
+                    body: error.localizedDescription
+                )
+                onToast(error.localizedDescription)
+            }
+        }
+
+        // Sync screenshot image into MalexOS Day History (/api/desktop/snaps)
+        let now = savedEntry?.createdAt ?? Date()
+        let snapId = (savedEntry?.id ?? UUID().uuidString).lowercased()
+        let dayDate = savedEntry?.dayDate ?? SnapArchiveStore.dayStamp(now)
+        let syncedImage = await uploadSnapImageToCloud(
+            id: snapId,
+            dayDate: dayDate,
+            capturedAt: now,
+            pngData: result.pngData,
+            sourceApp: sourceApp,
+            domain: domain,
+            note: result.payload.indexNote,
+            ocrExcerpt: result.payload.indexOCRExcerpt,
+            destination: result.draft.destination.rawValue,
+            fallbackWidth: pixelWidth,
+            fallbackHeight: pixelHeight
+        )
+        if syncedImage {
+            onSnapCloudSynced?()
+            if !textSaved {
+                onToast(HUDToastCopy.snapSaved(destination: result.draft.destination))
+            }
+        }
+    }
+
+    private func uploadSnapImageToCloud(
+        id: String,
+        dayDate: String,
+        capturedAt: Date,
+        pngData: Data,
+        sourceApp: String,
+        domain: String?,
+        note: String,
+        ocrExcerpt: String?,
+        destination: String,
+        fallbackWidth: Int,
+        fallbackHeight: Int
+    ) async -> Bool {
+        guard api.hasCredentials() else { return false }
+        guard !PrivacyBlacklist.isRedacted(appName: sourceApp, bundleId: nil, domain: domain) else {
+            return false
+        }
+        let encoded = await Task.detached(priority: .utility) {
+            Self.encodeUploadJPEG(fromPngData: pngData)
+        }.value
+        guard let encoded else { return false }
+
+        let req = DesktopSnapUploadRequest(
+            id: id.lowercased(),
+            dayDate: dayDate,
+            capturedAt: MalexFormatters.formatISO8601UTC(capturedAt),
+            sourceApp: Self.cappedSourceApp(sourceApp),
+            domain: domain,
+            note: String(note.prefix(2000)),
+            ocrExcerpt: ocrExcerpt.map { String($0.prefix(2000)) },
+            destination: destination,
+            width: encoded.width > 0 ? encoded.width : fallbackWidth,
+            height: encoded.height > 0 ? encoded.height : fallbackHeight,
+            mimeType: "image/jpeg",
+            imageBase64: encoded.data.base64EncodedString()
+        )
         do {
-            let response = try await api.postQuickAction(request)
-            if let status = response.status {
-                onStatusUpdated?(status)
+            let res = try await api.uploadSnap(req)
+            if res.ok {
+                Self.markSnapSynced(id)
+                return true
             }
-            if !response.ok {
-                throw DesktopAPIError.badRequest(response.error ?? "Snap save failed.")
-            }
-            onToast(HUDToastCopy.snapSaved(destination: result.draft.destination))
-            if let ocrDestination = result.draft.destination.ocrDestination {
-                let savedText = request.text ?? request.title ?? result.payload.indexNote
-                onSaved(ocrDestination, savedText)
-            }
+            Self.logger.warning("Snap image upload rejected: \(res.error ?? "unknown", privacy: .public)")
+            return false
         } catch {
-            NotificationCenterClient.shared.post(
-                title: "MalexOS",
-                body: error.localizedDescription
-            )
-            onToast(error.localizedDescription)
+            Self.logger.warning("Snap image upload failed (will retry on backfill): \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+    }
+
+    /// Uploads recent local non-private snaps that haven't been synced into MalexOS Day History yet.
+    public func syncUnsyncedLocalSnaps(maxCount: Int = 12) {
+        guard api.hasCredentials(), !isBackfillingSnaps else { return }
+        isBackfillingSnaps = true
+        let store = archiveStore
+        let apiClient = api
+        Task { @MainActor [weak self] in
+            defer { self?.isBackfillingSnaps = false }
+            let synced = Self.loadSyncedSnapIDs()
+            let candidates = await Task.detached(priority: .utility) {
+                store.recentSnaps(limit: max(1, maxCount))
+            }.value.filter { entry in
+                entry.destination != SnapNoteDestination.localOnly.rawValue
+                    && !synced.contains(entry.id.lowercased())
+                    && !PrivacyBlacklist.isRedacted(appName: entry.sourceApp, bundleId: nil, domain: entry.domain)
+            }
+            guard !candidates.isEmpty else { return }
+            var uploadedAny = false
+            for entry in candidates.reversed() {
+                guard apiClient.hasCredentials() else { break }
+                let jpeg = await Task.detached(priority: .utility) {
+                    store.jpegDataForUpload(id: entry.id)
+                }.value
+                guard let jpeg else { continue }
+                let req = DesktopSnapUploadRequest(
+                    id: entry.id.lowercased(),
+                    dayDate: entry.dayDate,
+                    capturedAt: MalexFormatters.formatISO8601UTC(entry.createdAt),
+                    sourceApp: Self.cappedSourceApp(entry.sourceApp),
+                    domain: entry.domain,
+                    note: String(entry.note.prefix(2000)),
+                    ocrExcerpt: entry.ocrExcerpt.map { String($0.prefix(2000)) },
+                    destination: entry.destination,
+                    width: jpeg.width > 0 ? jpeg.width : entry.width,
+                    height: jpeg.height > 0 ? jpeg.height : entry.height,
+                    mimeType: "image/jpeg",
+                    imageBase64: jpeg.data.base64EncodedString()
+                )
+                do {
+                    let res = try await apiClient.uploadSnap(req)
+                    if res.ok {
+                        Self.markSnapSynced(entry.id)
+                        uploadedAny = true
+                    }
+                } catch {
+                    Self.logger.warning("Local snap backfill failed for \(entry.id, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    break
+                }
+            }
+            if uploadedAny {
+                self?.onSnapCloudSynced?()
+            }
         }
     }
 

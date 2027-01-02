@@ -201,7 +201,7 @@ extension MenuBarPopoverView {
     private func submitRegularTask() {
         let trimmed = taskDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        onCommand(.inlineCaptureTask(title: trimmed, isPriority: false))
+        onCommand(.addRegularTask(title: trimmed))
     }
 
     func mitRow(_ mit: DesktopStatus.OpenMitItem, index: Int) -> some View {
@@ -239,22 +239,22 @@ extension MenuBarPopoverView {
                 }
                 .buttonStyle(ObsidianPillButtonStyle(minHeight: 20))
                 .opacity(isHovered ? 1 : 0.72)
-                if isHovered {
-                    Button("↓") {
-                        onCommand(.promoteTaskMit(taskId: mit.id, isPriority: false))
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(ObsidianTokens.mutedText)
-                    .help("Move to regular tasks")
-                    Button("×") {
-                        onCommand(.deleteTask(taskId: mit.id))
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(ObsidianTokens.mutedText)
-                    .help("Remove task")
+                Button("↓") {
+                    onCommand(.promoteTaskMit(taskId: mit.id, isPriority: false))
                 }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(ObsidianTokens.mutedText)
+                .opacity(isHovered ? 0.95 : 0.45)
+                .help("Move to regular tasks")
+                Button("×") {
+                    onCommand(.deleteTask(taskId: mit.id))
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(ObsidianTokens.mutedText)
+                .opacity(isHovered ? 0.95 : 0.45)
+                .help("Remove task")
             }
         }
         .padding(.horizontal, 6)
@@ -358,26 +358,27 @@ extension MenuBarPopoverView {
                 .foregroundStyle(ObsidianTokens.primaryText)
                 .lineLimit(1)
             Spacer(minLength: 4)
-            if isHovered {
-                if canPromote {
-                    Button("MIT") {
-                        onCommand(.promoteTaskMit(taskId: task.id, isPriority: true))
-                    }
-                    .buttonStyle(ObsidianPillButtonStyle(minHeight: 19))
-                    .help("Promote to MIT")
-                }
-                Button("Focus") {
-                    onCommand(.startMitFocus(title: task.title, taskId: task.id))
+            if canPromote {
+                Button("MIT") {
+                    onCommand(.promoteTaskMit(taskId: task.id, isPriority: true))
                 }
                 .buttonStyle(ObsidianPillButtonStyle(minHeight: 19))
-                Button("×") {
-                    onCommand(.deleteTask(taskId: task.id))
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(ObsidianTokens.mutedText)
-                .help("Remove task")
+                .opacity(isHovered ? 1 : 0.68)
+                .help("Promote to MIT")
             }
+            Button("Focus") {
+                onCommand(.startMitFocus(title: task.title, taskId: task.id))
+            }
+            .buttonStyle(ObsidianPillButtonStyle(minHeight: 19))
+            .opacity(isHovered ? 1 : 0.68)
+            Button("×") {
+                onCommand(.deleteTask(taskId: task.id))
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(ObsidianTokens.mutedText)
+            .opacity(isHovered ? 0.95 : 0.45)
+            .help("Remove task")
         }
         .padding(.horizontal, 6)
         .frame(height: 26)
