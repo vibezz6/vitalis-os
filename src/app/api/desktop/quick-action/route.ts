@@ -37,6 +37,8 @@ async function dispatchQuickAction(
       return handleFocusAction(ctx, action);
     case 'capture_task':
     case 'complete_task':
+    case 'promote_task_mit':
+    case 'delete_task':
     case 'trim_mits_to_slot_1':
       return handleTasksAction(ctx, action);
     case 'capture_note':

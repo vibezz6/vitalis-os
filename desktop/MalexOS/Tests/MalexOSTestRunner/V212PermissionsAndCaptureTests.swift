@@ -223,5 +223,35 @@ enum V212PermissionsAndCaptureTests {
             let actionJson = String(data: try JSONEncoder().encode(quickAction), encoding: .utf8) ?? ""
             try t.expect(actionJson.contains("\"idempotencyKey\":\"mac-hydrate-key-1\""))
         }
+ 
+        t.test("DesktopStatus.TasksInfo decodes openTasks/completedToday and QuickActionRequest encodes promote/delete") {
+            let json = """
+            {
+              "openMitCount": 1,
+              "openMitTitles": ["Finish math"],
+              "mitPlanned": 1,
+              "mitCompleted": 0,
+              "openMits": [{"id": "m1", "title": "Finish math", "slot": 1}],
+              "openTasks": [{"id": "t1", "title": "Buy groceries", "isPriority": false, "scheduledDate": "2027-01-01"}],
+              "completedToday": [{"id": "t2", "title": "Morning walk", "isPriority": false}],
+              "openTaskCount": 2,
+              "completedTodayCount": 1
+            }
+            """
+            let decoded = try JSONDecoder().decode(DesktopStatus.TasksInfo.self, from: Data(json.utf8))
+            try t.expectEqual(decoded.openTaskCount, 2)
+            try t.expectEqual(decoded.completedTodayCount, 1)
+            try t.expectEqual(decoded.openTasks?.first?.title, "Buy groceries")
+            try t.expectEqual(decoded.completedToday?.first?.title, "Morning walk")
+
+            let promoteReq = QuickActionRequest(action: "promote_task_mit", taskId: "t1", isPriority: true)
+            let promoteStr = String(data: try JSONEncoder().encode(promoteReq), encoding: .utf8) ?? ""
+            try t.expect(promoteStr.contains("\"action\":\"promote_task_mit\""))
+            try t.expect(promoteStr.contains("\"isPriority\":true"))
+
+            let deleteReq = QuickActionRequest(action: "delete_task", taskId: "t1")
+            let deleteStr = String(data: try JSONEncoder().encode(deleteReq), encoding: .utf8) ?? ""
+            try t.expect(deleteStr.contains("\"action\":\"delete_task\""))
+        }
     }
 }

@@ -9,6 +9,7 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
     private var rows: [OnboardingPermissionRow] = []
     private var showRelaunchGuidance = false
     private var signingCaption: String?
+    private var statusNote: String?
 
     public init(permissionCenter: PermissionCenter) {
         self.permissionCenter = permissionCenter
@@ -77,7 +78,7 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
         Task { @MainActor in
             let snapshot = await permissionCenter.snapshot()
             self.rows = Self.rows(from: snapshot)
-            self.showRelaunchGuidance = snapshot.screenRecordingState != .granted
+            self.showRelaunchGuidance = snapshot.screenRecordingState != .granted || !snapshot.accessibilityGranted
             self.signingCaption = Self.signingCaption(for: snapshot.signingStatus)
             self.render()
         }
@@ -89,6 +90,7 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
             rows: rows,
             showRelaunchGuidance: showRelaunchGuidance,
             signingCaption: signingCaption,
+            statusNote: statusNote,
             onOpen: { [weak self] id in
                 self?.permissionCenter.openSettings(for: id)
                 self?.recheck()
@@ -98,6 +100,14 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
             },
             onRelaunch: { [weak self] in
                 self?.permissionCenter.relaunchApplication()
+            },
+            onResetStale: { [weak self] in
+                guard let self else { return }
+                let ok = self.permissionCenter.resetStalePermissions()
+                self.statusNote = ok
+                    ? "Cleared stale TCC entries. Now enable MalexOS in Screen Recording & Accessibility, then click Quit & Relaunch."
+                    : "Could not reset TCC entries automatically — run ./scripts/reset-macos-permissions.sh in Terminal."
+                self.recheck()
             }
         )
         let hosting = NSHostingView(rootView: view)

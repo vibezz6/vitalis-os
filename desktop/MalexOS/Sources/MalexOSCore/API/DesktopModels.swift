@@ -338,25 +338,68 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         }
     }
 
+    public struct TaskSummaryItem: Codable, Equatable, Sendable, Identifiable {
+        public let id: String
+        public let title: String
+        public let isPriority: Bool
+        public let slot: Int?
+        public let scheduledDate: String?
+
+        public init(
+            id: String,
+            title: String,
+            isPriority: Bool = false,
+            slot: Int? = nil,
+            scheduledDate: String? = nil
+        ) {
+            self.id = id
+            self.title = title
+            self.isPriority = isPriority
+            self.slot = slot
+            self.scheduledDate = scheduledDate
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decode(String.self, forKey: .id)
+            title = try container.decode(String.self, forKey: .title)
+            isPriority = try container.decodeIfPresent(Bool.self, forKey: .isPriority) ?? false
+            slot = try container.decodeFlexibleIntIfPresent(forKey: .slot)
+            scheduledDate = try container.decodeIfPresent(String.self, forKey: .scheduledDate)
+        }
+    }
+
     public struct TasksInfo: Codable, Equatable, Sendable {
         public let openMitCount: Int
         public let openMitTitles: [String]
         public let mitPlanned: Int
         public let mitCompleted: Int
         public let openMits: [OpenMitItem]?
+        public let openTasks: [TaskSummaryItem]?
+        public let completedToday: [TaskSummaryItem]?
+        public let openTaskCount: Int?
+        public let completedTodayCount: Int?
 
         public init(
             openMitCount: Int,
             openMitTitles: [String],
             mitPlanned: Int,
             mitCompleted: Int,
-            openMits: [OpenMitItem]? = nil
+            openMits: [OpenMitItem]? = nil,
+            openTasks: [TaskSummaryItem]? = nil,
+            completedToday: [TaskSummaryItem]? = nil,
+            openTaskCount: Int? = nil,
+            completedTodayCount: Int? = nil
         ) {
             self.openMitCount = openMitCount
             self.openMitTitles = openMitTitles
             self.mitPlanned = mitPlanned
             self.mitCompleted = mitCompleted
             self.openMits = openMits
+            self.openTasks = openTasks
+            self.completedToday = completedToday
+            self.openTaskCount = openTaskCount
+            self.completedTodayCount = completedTodayCount
         }
 
         public init(from decoder: Decoder) throws {
@@ -366,6 +409,10 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
             mitPlanned = try container.decodeFlexibleInt(forKey: .mitPlanned)
             mitCompleted = try container.decodeFlexibleInt(forKey: .mitCompleted)
             openMits = try container.decodeIfPresent([OpenMitItem].self, forKey: .openMits)
+            openTasks = try container.decodeIfPresent([TaskSummaryItem].self, forKey: .openTasks)
+            completedToday = try container.decodeIfPresent([TaskSummaryItem].self, forKey: .completedToday)
+            openTaskCount = try container.decodeFlexibleIntIfPresent(forKey: .openTaskCount)
+            completedTodayCount = try container.decodeFlexibleIntIfPresent(forKey: .completedTodayCount)
         }
 
         /// Prefer Wave 19 `openMits`; fall back to Wave 17.5 titles without ids.

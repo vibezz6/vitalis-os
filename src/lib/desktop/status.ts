@@ -13,7 +13,12 @@ import {
   computeStrainBudget,
   computeTotalSleepNeedMin,
 } from '@/lib/analytics/physiology';
-import { rollupDesktopDays } from '@/lib/analytics/desktop-physiology';
+import {
+  normalizeDesktopRollupRows,
+  rollupDesktopDays,
+  type DesktopRollupRpcRow,
+} from '@/lib/analytics/desktop-physiology';
+import { DESKTOP_ACTIVITY_BLOCK_COLUMNS } from '@/lib/api/columns';
 import { elapsedFocusMs, pad2 } from '@/lib/focus/clock';
 import { getRecoveryZone } from '@/lib/gym/catalog';
 import { toNum } from '@/lib/math';
@@ -37,7 +42,6 @@ const STALE_SYNC_MS = 30 * 60_000;
 const ERROR_BACKOFF_MS = 15 * 60_000;
 export const ACTIVE_PRESENCE_MS = 10 * 60_000;
 const DESKTOP_BLOCK_PAGE_SIZE = 1000;
-const DESKTOP_BLOCK_MAX_ROWS = 2000;
 
 export type DesktopStatusPayload = DesktopStatusApiPayload & {
   whoop: DesktopStatusApiPayload['whoop'] & {
@@ -101,31 +105,147 @@ export function countOccupiedMitSlots(
   }).length;
 }
 
-async function loadYesterdayTodayDesktopBlocks(
+function isMissingRpcError(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false;
+  if (error.code === '42883' || error.code === 'PGRST202') return true;
+  return /could not find the function|does not exist/i.test(error.message ?? '');
+}
+
+async function loadRecentDesktopRollups(
   supabase: SupabaseClient<Database>,
   userId: string,
   yesterdayDate: string,
   todayDate: string,
-): Promise<{ data: DesktopActivityBlock[] | null; error: { message: string } | null }> {
-  const rows: DesktopActivityBlock[] = [];
-  for (let from = 0; from < DESKTOP_BLOCK_MAX_ROWS; from += DESKTOP_BLOCK_PAGE_SIZE) {
-    const to = Math.min(from + DESKTOP_BLOCK_PAGE_SIZE, DESKTOP_BLOCK_MAX_ROWS) - 1;
-    const { data, error } = await supabase
-      .from('desktop_activity_blocks')
-      .select('*')
-      .eq('user_id', userId)
-      .gte('day_date', yesterdayDate)
-      .lte('day_date', todayDate)
-      .order('started_at', { ascending: false })
-      .order('id', { ascending: false })
-      .range(from, to);
-    if (error) return { data: null, error };
-    const chunk = (data ?? []) as DesktopActivityBlock[];
-    rows.push(...chunk);
-    if (chunk.length < DESKTOP_BLOCK_PAGE_SIZE) break;
+  timezone: string,
+): Promise<{
+  days: DesktopDayRollup[] | null;
+  fallbackBlocks: DesktopActivityBlock[] | null;
+  error: { message: string } | null;
+}> {
+  const { data: rpcData, error: rpcError } = await supabase.rpc(
+    'get_desktop_activity_daily_rollups',
+    {
+      p_start_date: yesterdayDate,
+      p_timezone: timezone,
+    },
+  );
+  if (!rpcError) {
+    return {
+      days: normalizeDesktopRollupRows((rpcData ?? []) as DesktopRollupRpcRow[]),
+      fallbackBlocks: null,
+      error: null,
+    };
   }
-  rows.reverse();
-  return { data: rows, error: null };
+  if (!isMissingRpcError(rpcError)) {
+    return { days: null, fallbackBlocks: null, error: rpcError };
+  }
+  const { data, error } = await supabase
+    .from('desktop_activity_blocks')
+    .select(DESKTOP_ACTIVITY_BLOCK_COLUMNS)
+    .eq('user_id', userId)
+    .gte('day_date', yesterdayDate)
+    .lte('day_date', todayDate)
+    .order('started_at', { ascending: false })
+    .order('id', { ascending: false })
+    .limit(DESKTOP_BLOCK_PAGE_SIZE);
+  if (error) return { days: null, fallbackBlocks: null, error };
+  return {
+    days: null,
+    fallbackBlocks: [...((data ?? []) as DesktopActivityBlock[])].reverse(),
+    error: null,
+  };
+}
+
+export interface DesktopStatusTaskRow {
+  id: string;
+  title: string;
+  status: string;
+  is_priority: boolean | null;
+  scheduled_date: string | null;
+  completed_day_date: string | null;
+  priority_slot: number | null;
+}
+
+export function buildDesktopTasksSummary(
+  tasks: readonly DesktopStatusTaskRow[],
+  todayDate: string,
+): DesktopStatusApiPayload['tasks'] {
+  const openMits = tasks
+    .filter(
+      (task) =>
+        task.status === 'todo' && task.is_priority === true && task.scheduled_date === todayDate,
+    )
+    .sort((a, b) => (a.priority_slot ?? 99) - (b.priority_slot ?? 99));
+
+  const mitPlanned = tasks.filter(
+    (task) =>
+      task.is_priority === true &&
+      task.scheduled_date === todayDate &&
+      (task.status === 'todo' || task.status === 'done'),
+  ).length;
+
+  const mitCompleted = tasks.filter(
+    (task) =>
+      task.is_priority === true &&
+      task.status === 'done' &&
+      (task.scheduled_date === todayDate || task.completed_day_date === todayDate),
+  ).length;
+
+  const openMitIds = new Set(openMits.map((task) => task.id));
+  const regularOpen = tasks
+    .filter((task) => task.status === 'todo' && !openMitIds.has(task.id))
+    .sort((a, b) => {
+      const aToday = a.scheduled_date === todayDate ? 0 : 1;
+      const bToday = b.scheduled_date === todayDate ? 0 : 1;
+      if (aToday !== bToday) return aToday - bToday;
+      const aHasDate = a.scheduled_date ? 0 : 1;
+      const bHasDate = b.scheduled_date ? 0 : 1;
+      if (aHasDate !== bHasDate) return aHasDate - bHasDate;
+      return (b.scheduled_date ?? '').localeCompare(a.scheduled_date ?? '');
+    });
+
+  const completedToday = tasks.filter(
+    (task) =>
+      task.status === 'done' &&
+      (task.completed_day_date === todayDate ||
+        (task.completed_day_date == null && task.scheduled_date === todayDate)),
+  );
+
+  return {
+    openMitCount: openMits.length,
+    openMitTitles: openMits.map((task) => task.title),
+    openMits: openMits.map((task) => ({
+      id: task.id,
+      title: task.title,
+      slot: task.priority_slot ?? null,
+    })),
+    mitPlanned,
+    mitCompleted,
+    openTasks: regularOpen.slice(0, 12).map((task) => ({
+      id: task.id,
+      title: task.title,
+      isPriority: task.is_priority === true,
+      slot: task.priority_slot ?? null,
+      scheduledDate: task.scheduled_date ?? null,
+    })),
+    completedToday: completedToday.slice(0, 6).map((task) => ({
+      id: task.id,
+      title: task.title,
+      isPriority: task.is_priority === true,
+      slot: task.priority_slot ?? null,
+    })),
+    openTaskCount: openMits.length + regularOpen.length,
+    completedTodayCount: completedToday.length,
+  };
+}
+
+export function sumLoggedFocusMinutesToday(
+  sessions: ReadonlyArray<{ duration_min: number | string | null; kind?: string | null }>,
+): number {
+  return sessions.reduce((sum, row) => {
+    const duration = toNum(row.duration_min);
+    return duration != null && duration > 0 ? sum + duration : sum;
+  }, 0);
 }
 
 
@@ -370,11 +490,10 @@ export async function buildDesktopStatusPayload(
     metricsRes,
     hydrationRes,
     tasksRes,
-    todayMitsRes,
     habitsRes,
     habitLogsRes,
     devicesRes,
-    blocksRes,
+    rollupsRes,
     todayMetricRes,
     studySessionsRes,
     dailyEntriesRes,
@@ -408,12 +527,6 @@ export async function buildDesktopStatusPayload(
       .order('scheduled_date', { ascending: false })
       .limit(200),
     supabase
-      .from('tasks')
-      .select('id, title, status, is_priority, scheduled_date, completed_day_date, priority_slot')
-      .eq('user_id', userId)
-      .eq('is_priority', true)
-      .eq('scheduled_date', todayDate),
-    supabase
       .from('habits')
       .select('id, name, cadence, archived, sort_order, time_of_day')
       .eq('user_id', userId)
@@ -431,7 +544,7 @@ export async function buildDesktopStatusPayload(
       .eq('user_id', userId)
       .order('created_at', { ascending: false })
       .limit(20),
-    loadYesterdayTodayDesktopBlocks(supabase, userId, yesterdayDate, todayDate),
+    loadRecentDesktopRollups(supabase, userId, yesterdayDate, todayDate, timezone),
     supabase
       .from('whoop_daily_metrics')
       .select('day_date, recovery_score, sleep_end')
@@ -459,11 +572,10 @@ export async function buildDesktopStatusPayload(
     metricsRes.error ||
     hydrationRes.error ||
     tasksRes.error ||
-    todayMitsRes.error ||
     habitsRes.error ||
     habitLogsRes.error ||
     devicesRes.error ||
-    blocksRes.error ||
+    rollupsRes.error ||
     todayMetricRes.error ||
     studySessionsRes.error ||
     dailyEntriesRes.error ||
@@ -488,29 +600,7 @@ export async function buildDesktopStatusPayload(
   const elapsedMs = activeFocus ? elapsedFocusMs(activeFocus, nowMs) : 0;
   const elapsedSec = Math.floor(elapsedMs / 1000);
 
-  const tasksById = new Map<string, NonNullable<typeof tasksRes.data>[number]>();
-  for (const task of tasksRes.data ?? []) {
-    tasksById.set(task.id, task);
-  }
-  for (const task of todayMitsRes.data ?? []) {
-    tasksById.set(task.id, task);
-  }
-  const tasks = Array.from(tasksById.values());
-  const openMits = tasks
-    .filter(
-      (task) =>
-        task.status === 'todo' && task.is_priority === true && task.scheduled_date === todayDate,
-    )
-    .sort((a, b) => (a.priority_slot ?? 99) - (b.priority_slot ?? 99));
-  const mitPlanned = tasks.filter(
-    (task) => task.is_priority === true && task.scheduled_date === todayDate,
-  ).length;
-  const mitCompleted = tasks.filter(
-    (task) =>
-      task.is_priority === true &&
-      task.status === 'done' &&
-      (task.scheduled_date === todayDate || task.completed_day_date === todayDate),
-  ).length;
+  const taskSummary = buildDesktopTasksSummary(tasksRes.data ?? [], todayDate);
 
   const habitLogs = habitLogsRes.data ?? [];
   const settledHabitIds = new Set(
@@ -556,8 +646,9 @@ export async function buildDesktopStatusPayload(
         ? 'active'
         : 'idle';
 
-  const blocks = (blocksRes.data ?? []) as DesktopActivityBlock[];
-  const rollups = rollupDesktopDays(blocks, metrics, timezone);
+  const rollups =
+    rollupsRes.days ??
+    rollupDesktopDays((rollupsRes.fallbackBlocks ?? []) as DesktopActivityBlock[], metrics, timezone);
   const todayMac: DesktopDayRollup | null =
     rollups.find((day) => day.dayDate === todayDate) ?? null;
   const yesterdayRollup = rollups.find((day) => day.dayDate === yesterdayDate) ?? null;
@@ -621,11 +712,7 @@ export async function buildDesktopStatusPayload(
       ? toNum(pendingCycle.strain)
       : toNum(primary?.strain);
   const strainBudget = computeStrainBudget(metrics, currentVitals, todayDate);
-  const loggedMinToday = (studySessionsRes.data ?? []).reduce((sum, row) => {
-    if ((row.kind ?? 'study') !== 'deep_work') return sum;
-    const duration = toNum(row.duration_min);
-    return duration != null && duration > 0 ? sum + duration : sum;
-  }, 0);
+  const loggedMinToday = sumLoggedFocusMinutesToday(studySessionsRes.data ?? []);
   const remainingSec =
     activeFocus &&
     (activeFocus.mode === 'pomodoro' || activeFocus.mode === 'countdown') &&
@@ -710,17 +797,7 @@ export async function buildDesktopStatusPayload(
       displayClock: activeFocus ? formatElapsedClock(elapsedSec) : null,
       loggedMinToday,
     },
-    tasks: {
-      openMitCount: openMits.length,
-      openMitTitles: openMits.map((task) => task.title),
-      openMits: openMits.map((task) => ({
-        id: task.id,
-        title: task.title,
-        slot: task.priority_slot ?? null,
-      })),
-      mitPlanned,
-      mitCompleted,
-    },
+    tasks: taskSummary,
     habits: {
       remaining: remainingHabits,
       items: habitItems,

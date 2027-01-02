@@ -37,6 +37,7 @@ import {
   sanitizeWhoopDailyRow,
   sanitizeWhoopWorkoutRow,
 } from '@/lib/whoop/client';
+import { buildDesktopTasksSummary, sumLoggedFocusMinutesToday } from '@/lib/desktop/status';
 import { getWhoopEncryptionKeyMode } from '@/lib/whoop/crypto';
 import type { ActiveFocusSession, WhoopDailyMetric } from '@/types/os';
 
@@ -805,5 +806,157 @@ describe('v2.12 WHOOP null-safe upsert sanitization', () => {
     expect(resolveWhoopTokenExpiresAt(Number.NaN, baseMs)).toBe('2027-01-01T13:00:00.000Z');
     expect(resolveWhoopTokenExpiresAt(-50, baseMs)).toBe('2027-01-01T13:00:00.000Z');
     expect(resolveWhoopTokenExpiresAt(7200, baseMs)).toBe('2027-01-01T14:00:00.000Z');
+  });
+});
+
+describe('v2.12 Task Bar backend (status summary + promote/demote/delete)', () => {
+  it('buildDesktopTasksSummary returns openMits, regular openTasks, completedToday, and accurate counts', () => {
+    const summary = buildDesktopTasksSummary(
+      [
+        {
+          id: '11111111-1111-4111-8111-111111111111',
+          title: 'MIT Slot 2',
+          status: 'todo',
+          is_priority: true,
+          scheduled_date: '2027-01-01',
+          completed_day_date: null,
+          priority_slot: 2,
+        },
+        {
+          id: '22222222-2222-4222-8222-222222222222',
+          title: 'MIT Slot 1',
+          status: 'todo',
+          is_priority: true,
+          scheduled_date: '2027-01-01',
+          completed_day_date: null,
+          priority_slot: 1,
+        },
+        {
+          id: '33333333-3333-4333-8333-333333333333',
+          title: 'Inbox unscheduled task',
+          status: 'todo',
+          is_priority: false,
+          scheduled_date: null,
+          completed_day_date: null,
+          priority_slot: null,
+        },
+        {
+          id: '44444444-4444-4444-8444-444444444444',
+          title: 'Today regular task',
+          status: 'todo',
+          is_priority: false,
+          scheduled_date: '2027-01-01',
+          completed_day_date: null,
+          priority_slot: null,
+        },
+        {
+          id: '55555555-5555-4555-8555-555555555555',
+          title: 'Completed today task',
+          status: 'done',
+          is_priority: false,
+          scheduled_date: '2027-01-01',
+          completed_day_date: '2027-01-01',
+          priority_slot: null,
+        },
+      ],
+      '2027-01-01',
+    );
+
+    expect(summary.openMits.map((t) => t.title)).toEqual(['MIT Slot 1', 'MIT Slot 2']);
+    expect(summary.openTasks?.map((t) => t.title)).toEqual([
+      'Today regular task',
+      'Inbox unscheduled task',
+    ]);
+    expect(summary.completedToday?.map((t) => t.title)).toEqual(['Completed today task']);
+    expect(summary.openTaskCount).toBe(4);
+    expect(summary.completedTodayCount).toBe(1);
+  });
+
+  it('sumLoggedFocusMinutesToday counts all focus kinds including study, deep_work, reading, and building', () => {
+    expect(
+      sumLoggedFocusMinutesToday([
+        { duration_min: 45, kind: 'study' },
+        { duration_min: 30, kind: 'deep_work' },
+        { duration_min: 20, kind: 'reading' },
+        { duration_min: 15, kind: 'building' },
+        { duration_min: null, kind: 'study' },
+      ]),
+    ).toBe(110);
+  });
+
+  it('handles promote_task_mit (demote & promote) and delete_task cleanly', async () => {
+    const taskId = '66666666-6666-4666-8666-666666666666';
+    expect(
+      DesktopQuickActionSchema.safeParse({
+        action: 'promote_task_mit',
+        taskId,
+        isPriority: true,
+      }).success,
+    ).toBe(true);
+    expect(
+      DesktopQuickActionSchema.safeParse({
+        action: 'delete_task',
+        taskId,
+      }).success,
+    ).toBe(true);
+
+    const demotedRow = { id: taskId, title: 'Ship menu bar', is_priority: false, priority_slot: null };
+    const demoteSupabase = {
+      from: vi.fn(() => ({
+        select: () => ({
+          eq: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: {
+                  id: taskId,
+                  title: 'Ship menu bar',
+                  status: 'todo',
+                  is_priority: true,
+                  scheduled_date: '2027-01-01',
+                  priority_slot: 1,
+                },
+                error: null,
+              }),
+            }),
+          }),
+        }),
+        update: () => ({
+          eq: () => ({
+            eq: () => ({
+              select: () => ({
+                single: async () => ({ data: demotedRow, error: null }),
+              }),
+            }),
+          }),
+        }),
+      })),
+    };
+
+    const demoteOutcome = await handleTasksAction(makeQuickActionContext(demoteSupabase), {
+      action: 'promote_task_mit',
+      taskId,
+      isPriority: false,
+    });
+    expect(demoteOutcome).toEqual({ ok: true, result: { task: demotedRow } });
+
+    const deleteSupabase = {
+      from: vi.fn(() => ({
+        update: () => ({
+          eq: () => ({
+            eq: () => ({
+              select: () => ({
+                maybeSingle: async () => ({ data: { id: taskId, status: 'archived' }, error: null }),
+              }),
+            }),
+          }),
+        }),
+      })),
+    };
+
+    const deleteOutcome = await handleTasksAction(makeQuickActionContext(deleteSupabase), {
+      action: 'delete_task',
+      taskId,
+    });
+    expect(deleteOutcome).toEqual({ ok: true, result: { deleted: true, id: taskId } });
   });
 });

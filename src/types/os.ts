@@ -799,6 +799,21 @@ export interface DesktopStatusApiPayload {
     openMits: Array<{ id: string; title: string; slot: number | null }>;
     mitPlanned: number;
     mitCompleted: number;
+    openTasks?: Array<{
+      id: string;
+      title: string;
+      isPriority: boolean;
+      slot: number | null;
+      scheduledDate: string | null;
+    }>;
+    completedToday?: Array<{
+      id: string;
+      title: string;
+      isPriority: boolean;
+      slot: number | null;
+    }>;
+    openTaskCount?: number;
+    completedTodayCount?: number;
   };
   habits: {
     remaining: number;

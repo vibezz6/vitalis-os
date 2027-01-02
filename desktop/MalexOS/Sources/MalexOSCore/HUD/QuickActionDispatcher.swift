@@ -214,6 +214,29 @@ public final class QuickActionDispatcher {
         ))
     }
 
+    public func promoteTaskMit(taskId: String, isPriority: Bool) async -> Result<DesktopStatus?, Error> {
+        let trimmed = taskId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failure(DesktopAPIError.badRequest("Task id is required."))
+        }
+        return await post(QuickActionRequest(
+            action: "promote_task_mit",
+            taskId: trimmed,
+            isPriority: isPriority
+        ))
+    }
+
+    public func deleteTask(taskId: String) async -> Result<DesktopStatus?, Error> {
+        let trimmed = taskId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failure(DesktopAPIError.badRequest("Task id is required."))
+        }
+        return await post(QuickActionRequest(
+            action: "delete_task",
+            taskId: trimmed
+        ))
+    }
+
     public func setTrackingPaused(_ paused: Bool) async -> Result<DesktopStatus?, Error> {
         await post(QuickActionRequest(
             action: "pause_tracking",

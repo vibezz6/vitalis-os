@@ -93,15 +93,40 @@ extension MenuBarPopoverView {
                     }
                 }
 
-                if !mits.isEmpty {
-                    CompactCard {
-                        VStack(alignment: .leading, spacing: 4) {
+                CompactCard {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
                             Text("Top Priorities")
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(ObsidianTokens.mutedText)
-                            ForEach(Array(mits.enumerated()), id: \.offset) { index, mit in
-                                mitRow(mit, index: index)
+                            Spacer()
+                            Text("\(model.status?.tasks.mitCompleted ?? 0)/3")
+                                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                .foregroundStyle(ObsidianTokens.mutedText)
+                                .monospacedDigit()
+                        }
+                        ForEach(Array(mits.enumerated()), id: \.element.id) { index, mit in
+                            mitRow(mit, index: index)
+                        }
+                        if (model.status?.tasks.mitPlanned ?? 0) < 3 && mits.count < 3 {
+                            HStack(spacing: 6) {
+                                TextField("+ Add MIT", text: $mitDraft)
+                                    .textFieldStyle(.plain)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(ObsidianTokens.primaryText)
+                                    .onSubmit {
+                                        let trimmed = mitDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        guard !trimmed.isEmpty else { return }
+                                        onCommand(.inlineCaptureTask(title: trimmed, isPriority: true))
+                                    }
+                                Button("Add") {
+                                    let trimmed = mitDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    guard !trimmed.isEmpty else { return }
+                                    onCommand(.inlineCaptureTask(title: trimmed, isPriority: true))
+                                }
+                                .buttonStyle(ObsidianPillButtonStyle(minHeight: 20))
                             }
+                            .frame(height: 24)
                         }
                     }
                 }
@@ -126,11 +151,14 @@ extension MenuBarPopoverView {
             Spacer(minLength: 0)
             Rectangle().fill(ObsidianTokens.hairlineSubtle).frame(height: 1)
             feedbackBar
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 footerButton("Snap") { onCommand(.captureSnapRegion(targetAppPID: nil)) }
                 footerButton("Sleep") { onCommand(.enterSleepMode) }
                 footerButton("Open") { onCommand(.openMainWindow(path: nil)) }
                 Spacer(minLength: 0)
+                if model.permissionsNeedAttention {
+                    footerButton("Perms") { onCommand(.openPermissions) }
+                }
                 footerButton("Prefs") { onCommand(.openPreferences) }
             }
             .padding(.horizontal, 12)

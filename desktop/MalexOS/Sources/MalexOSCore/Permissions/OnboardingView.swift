@@ -39,24 +39,30 @@ public struct OnboardingView: View {
     public var rows: [OnboardingPermissionRow]
     public var showRelaunchGuidance: Bool
     public var signingCaption: String?
+    public var statusNote: String?
     public var onOpen: (String) -> Void
     public var onRecheck: () -> Void
     public var onRelaunch: () -> Void
+    public var onResetStale: (() -> Void)?
 
     public init(
         rows: [OnboardingPermissionRow],
         showRelaunchGuidance: Bool = false,
         signingCaption: String? = nil,
+        statusNote: String? = nil,
         onOpen: @escaping (String) -> Void,
         onRecheck: @escaping () -> Void,
-        onRelaunch: @escaping () -> Void = {}
+        onRelaunch: @escaping () -> Void = {},
+        onResetStale: (() -> Void)? = nil
     ) {
         self.rows = rows
         self.showRelaunchGuidance = showRelaunchGuidance
         self.signingCaption = signingCaption
+        self.statusNote = statusNote
         self.onOpen = onOpen
         self.onRecheck = onRecheck
         self.onRelaunch = onRelaunch
+        self.onResetStale = onResetStale
     }
 
     public var body: some View {
@@ -115,18 +121,28 @@ public struct OnboardingView: View {
             if showRelaunchGuidance {
                 ObsidianSectionCard {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Screen Recording requires a relaunch")
+                        Text("Already toggled ON in Settings but still denied?")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(ObsidianTokens.primaryText)
-                        Text("macOS caches Screen Recording per launch. If MalexOS is not listed in Screen & System Audio Recording, click + and select /Applications/MalexOS.app, enable it, then click Quit & Relaunch MalexOS.")
+                        Text("macOS keeps old ad-hoc build hashes when you toggle an existing row off/on. Click Reset Stale Entries below (or remove MalexOS with – in Settings), then re-add /Applications/MalexOS.app via + and click Quit & Relaunch MalexOS.")
                             .font(.system(size: 11))
                             .foregroundStyle(ObsidianTokens.mutedText)
                             .fixedSize(horizontal: false, vertical: true)
+                        if let statusNote, !statusNote.isEmpty {
+                            Text(statusNote)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(ObsidianTokens.recoveryGreen)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
             }
 
             HStack(spacing: 10) {
+                if showRelaunchGuidance, let onResetStale {
+                    Button("Reset Stale Entries", action: onResetStale)
+                        .buttonStyle(ObsidianPillButtonStyle())
+                }
                 Spacer()
                 Button("Quit & Relaunch MalexOS", action: onRelaunch)
                     .buttonStyle(ObsidianPillButtonStyle())

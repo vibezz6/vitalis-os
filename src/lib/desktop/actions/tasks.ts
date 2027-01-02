@@ -20,7 +20,14 @@ const PROMOTE_DRAFT_MAX_ATTEMPTS = 4;
 
 export type TasksAction = Extract<
   DesktopQuickAction,
-  { action: 'capture_task' | 'complete_task' | 'trim_mits_to_slot_1' }
+  {
+    action:
+      | 'capture_task'
+      | 'complete_task'
+      | 'promote_task_mit'
+      | 'delete_task'
+      | 'trim_mits_to_slot_1';
+  }
 >;
 
 export async function handleTasksAction(
@@ -216,6 +223,110 @@ export async function handleTasksAction(
         if (keepError) throw new Error(keepError.message);
       }
       return okResult({ keptId: kept?.id ?? null, demotedIds });
+    }
+
+    case 'promote_task_mit': {
+      const { data: existing, error: fetchError } = await ctx.supabase
+        .from('tasks')
+        .select('id, title, status, is_priority, scheduled_date, priority_slot')
+        .eq('id', action.taskId)
+        .eq('user_id', ctx.userId)
+        .maybeSingle();
+      if (fetchError) throw new Error(fetchError.message);
+      if (!existing || existing.status === 'archived') {
+        return errorResult(404, { error: 'Task not found' });
+      }
+
+      if (!action.isPriority) {
+        const { data: updated, error: updateError } = await ctx.supabase
+          .from('tasks')
+          .update({ is_priority: false, priority_slot: null })
+          .eq('id', action.taskId)
+          .eq('user_id', ctx.userId)
+          .select(TASK_COLUMNS)
+          .single();
+        if (updateError || !updated) {
+          throw new Error(updateError?.message || 'Could not update task');
+        }
+        return okResult({ task: updated });
+      }
+
+      if (existing.is_priority === true && existing.scheduled_date === ctx.profile.todayDate) {
+        const { data: current } = await ctx.supabase
+          .from('tasks')
+          .select(TASK_COLUMNS)
+          .eq('id', action.taskId)
+          .eq('user_id', ctx.userId)
+          .maybeSingle();
+        return okResult({ task: current ?? existing });
+      }
+
+      const loadTodayMitTasks = async () => {
+        const { data: todayTasks, error: tasksError } = await ctx.supabase
+          .from('tasks')
+          .select('id, title, status, is_priority, scheduled_date, priority_slot')
+          .eq('user_id', ctx.userId)
+          .eq('scheduled_date', ctx.profile.todayDate)
+          .in('status', ['todo', 'done']);
+        if (tasksError) throw new Error(tasksError.message);
+        return todayTasks ?? [];
+      };
+
+      const mitSlotsFull = () =>
+        errorResult(409, {
+          ok: false,
+          error: 'All 3 MIT slots are taken for today.',
+          code: 'mit_slots_full',
+        });
+
+      for (let attempt = 0; attempt < PROMOTE_DRAFT_MAX_ATTEMPTS; attempt += 1) {
+        const todayTasks = await loadTodayMitTasks();
+        const { occupiedSlots, openMitCount } = summarizeOpenTodayTasks(
+          todayTasks,
+          ctx.profile.todayDate,
+        );
+        const slot = nextOpenMitSlot(occupiedSlots);
+        if (openMitCount >= 3 || slot == null) {
+          return mitSlotsFull();
+        }
+        const { data: updated, error: updateError } = await ctx.supabase
+          .from('tasks')
+          .update({
+            is_priority: true,
+            priority_slot: slot,
+            scheduled_date: ctx.profile.todayDate,
+          })
+          .eq('id', action.taskId)
+          .eq('user_id', ctx.userId)
+          .select(TASK_COLUMNS)
+          .single();
+        if (!updateError && updated) {
+          return okResult({ task: updated });
+        }
+        if (!isUniqueViolation(updateError)) {
+          throw new Error(updateError?.message || 'Could not promote task to MIT');
+        }
+      }
+      return mitSlotsFull();
+    }
+
+    case 'delete_task': {
+      const { data: archived, error: archiveError } = await ctx.supabase
+        .from('tasks')
+        .update({
+          status: 'archived',
+          is_priority: false,
+          priority_slot: null,
+        })
+        .eq('id', action.taskId)
+        .eq('user_id', ctx.userId)
+        .select('id, status')
+        .maybeSingle();
+      if (archiveError) throw new Error(archiveError.message);
+      if (!archived) {
+        return errorResult(404, { error: 'Task not found' });
+      }
+      return okResult({ deleted: true, id: archived.id });
     }
   }
 }

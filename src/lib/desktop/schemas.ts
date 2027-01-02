@@ -331,6 +331,21 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
     .strict(),
   z
     .object({
+      action: z.literal('promote_task_mit'),
+      taskId: UuidString,
+      isPriority: z.boolean(),
+      idempotencyKey: OptionalIdempotencyKey,
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('delete_task'),
+      taskId: UuidString,
+      idempotencyKey: OptionalIdempotencyKey,
+    })
+    .strict(),
+  z
+    .object({
       action: z.literal('whoop_sync'),
       mode: z.literal('incremental').optional(),
       idempotencyKey: OptionalIdempotencyKey,

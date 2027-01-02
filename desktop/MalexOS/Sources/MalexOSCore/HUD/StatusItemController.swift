@@ -1,5 +1,7 @@
 import AppKit
+import ApplicationServices
 import Combine
+import CoreGraphics
 import SwiftUI
 
 /// Bounded FIFO set of completed focus session IDs so multi-month 24/7 uptime
@@ -82,6 +84,7 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
     private var recentSnapsRefreshGeneration = 0
     private var recentSnapsTask: Task<Void, Never>?
     private var snapTriggerTask: Task<Void, Never>?
+    private var feedbackClearTask: Task<Void, Never>?
 
     public var presentedStatus: DesktopStatus? { currentStatus }
 
@@ -126,6 +129,7 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         cancellables.removeAll()
         snapTriggerTask?.cancel()
+        feedbackClearTask?.cancel()
         recentSnapsTask?.cancel()
         focusTickTimer?.invalidate()
         focusCompletionTimer?.invalidate()
@@ -190,6 +194,9 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         model.now = Date()
         model.isRitualActionInFlight = false
         model.isHarvestInFlight = false
+        if let currentFeedback = model.feedback, currentFeedback.hasSuffix("…"), !model.feedbackIsError {
+            clearFeedback()
+        }
         completedFocusIds.prune(retaining: status.focus.active?.id)
         refreshTitle()
         maybeFireFocusComplete(now: Date())
@@ -282,11 +289,21 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
     }
 
     public func showFeedback(_ message: String, isError: Bool = false) {
+        feedbackClearTask?.cancel()
         model.feedback = message
         model.feedbackIsError = isError
+        guard !isError, !message.hasSuffix("…") else { return }
+        let expected = message
+        feedbackClearTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_800_000_000)
+            guard !Task.isCancelled, let self, self.model.feedback == expected else { return }
+            self.model.feedback = nil
+            self.model.feedbackIsError = false
+        }
     }
 
     public func clearFeedback() {
+        feedbackClearTask?.cancel()
         model.feedback = nil
         model.feedbackIsError = false
     }
@@ -387,7 +404,16 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
             showFeedback(completed ? "Checking habit…" : "Updating habit…")
             onCommand(command)
         case .completeTask:
-            showFeedback("Completing MIT…")
+            showFeedback("Completing task…")
+            onCommand(command)
+        case .setTaskDone(_, let done):
+            showFeedback(done ? "Completing task…" : "Reopening task…")
+            onCommand(command)
+        case .promoteTaskMit(_, let isPriority):
+            showFeedback(isPriority ? "Promoting to MIT…" : "Moving to tasks…")
+            onCommand(command)
+        case .deleteTask:
+            showFeedback("Removing task…")
             onCommand(command)
         case .openSpotlight:
             closePopover()
@@ -460,6 +486,9 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
             model.hologramVisible = AppConfig.shared.hologramVisible
             showFeedback(model.hologramVisible ? "Hologram on" : "Hologram off")
         case .openMainWindow:
+            closePopover()
+            onCommand(command)
+        case .openPermissions:
             closePopover()
             onCommand(command)
         case .openPreferences:
@@ -574,6 +603,7 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         freezeCapturePID()
         onPopoverWillOpen?()
         model.now = Date()
+        model.permissionsNeedAttention = !CGPreflightScreenCaptureAccess() || !AXIsProcessTrusted()
         refreshRecentSnaps()
         resizePopoverIfNeeded()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -621,10 +651,14 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         menu.addItem(menuItem("Enter Sleep Mode", action: #selector(menuEnterSleepMode)))
         menu.addItem(menuItem("Sync WHOOP", action: #selector(menuSyncWhoop)))
         menu.addItem(.separator())
+        let compactItem = menuItem("Compact Menu Bar", action: #selector(menuToggleCompactBar))
+        compactItem.state = AppConfig.shared.menuBarStyle == .compact ? .on : .off
+        menu.addItem(compactItem)
         let simpleItem = menuItem("Simple Mode", action: #selector(menuToggleSimpleMode))
         simpleItem.state = .off
         menu.addItem(simpleItem)
         menu.addItem(menuItem("Open MalexOS", action: #selector(menuOpenMain)))
+        menu.addItem(menuItem("Permissions…", action: #selector(menuOpenPermissions)))
         menu.addItem(menuItem("Preferences…", action: #selector(menuOpenPreferences)))
         menu.addItem(menuItem("Quit MalexOS", action: #selector(menuQuit)))
         return menu
@@ -720,6 +754,7 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
         let targetPID = explicitPID ?? frozenCapturePID ?? externalPIDProvider()
         closePopover()
         snapTriggerTask?.cancel()
+        feedbackClearTask?.cancel()
         snapTriggerTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 120_000_000)
             guard !Task.isCancelled, let self else { return }
@@ -766,6 +801,17 @@ public final class StatusItemController: NSObject, StatusPresenting, NSPopoverDe
 
     @objc private func menuEnterSleepMode() {
         dispatchCommand(.enterSleepMode)
+    }
+
+    @objc private func menuToggleCompactBar() {
+        let next: MenuBarStyle = AppConfig.shared.menuBarStyle == .compact ? .full : .compact
+        AppConfig.shared.menuBarStyle = next
+        lastFormattedTitleKey = nil
+        refreshTitle()
+    }
+
+    @objc private func menuOpenPermissions() {
+        onCommand(.openPermissions)
     }
 
     @objc private func menuToggleSimpleMode() {

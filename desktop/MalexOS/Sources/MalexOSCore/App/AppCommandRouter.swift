@@ -44,7 +44,13 @@ extension AppDelegate {
 
     func undoLastBottle() async {
         let result = await dispatcher?.hydrateUndo()
-        guard case .success(let status) = result else { return }
+        guard case .success(let status) = result else {
+            if case .failure(let error) = result {
+                statusItem?.showFeedback(error.localizedDescription, isError: true)
+            }
+            return
+        }
+        statusItem?.showFeedback("Undid last bottle")
         let hydration = status?.hydration ?? poller?.latestStatus?.hydration
         if let hydration {
             toast?.show("Undo · \(HUDTitleFormatter.formatBottles(hydration.todayBottles))/\(hydration.goalBottles)")
@@ -316,20 +322,51 @@ extension AppDelegate {
         }
     }
 
+    private func runPopoverAction(
+        successMessage: String,
+        requirePaired: Bool = true,
+        operation: @escaping @MainActor () async -> Result<DesktopStatus?, Error>?
+    ) {
+        if requirePaired, !isPaired() {
+            statusItem?.showFeedback(HUDToastCopy.pairFirst, isError: true)
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await operation()
+            switch result {
+            case .success:
+                self.statusItem?.showFeedback(successMessage)
+            case .failure(let error):
+                self.statusItem?.showFeedback(error.localizedDescription, isError: true)
+            case .none:
+                self.statusItem?.showFeedback("Action unavailable.", isError: true)
+            }
+        }
+    }
+
     public func dispatchCommand(_ command: MalexCommand) {
         switch command {
         case .hydrateBottle:
-            Task { @MainActor in _ = await self.dispatcher?.hydrateBottle() }
+            runPopoverAction(successMessage: "Logged +1 bottle") { [weak self] in
+                await self?.dispatcher?.hydrateBottle()
+            }
         case .hydrateHalf:
-            Task { @MainActor in _ = await self.dispatcher?.hydrateHalf() }
+            runPopoverAction(successMessage: "Logged +½ bottle") { [weak self] in
+                await self?.dispatcher?.hydrateHalf()
+            }
         case .hydrateUndo:
             Task { @MainActor in await self.undoLastBottle() }
         case .toggleFocus:
-            Task { @MainActor in _ = await self.dispatcher?.toggleFocus(currentStatus: self.poller?.latestStatus) }
+            let starting = poller?.latestStatus?.focus.active == nil
+            runPopoverAction(successMessage: starting ? "Focus started" : "Focus saved") { [weak self] in
+                await self?.dispatcher?.toggleFocus(currentStatus: self?.poller?.latestStatus)
+            }
         case .startFocusPreset(let subject, let mode, let plannedMin):
             _ = lockInEngine?.start(customSubject: subject, kind: "deep_work", mode: mode, plannedMin: plannedMin)
-            Task { @MainActor in
-                _ = await self.dispatcher?.startFocus(
+            topLockInBar?.refresh()
+            runPopoverAction(successMessage: "Started \(subject)") { [weak self] in
+                await self?.dispatcher?.startFocus(
                     subject: subject,
                     kind: "deep_work",
                     mode: mode,
@@ -339,11 +376,12 @@ extension AppDelegate {
             }
         case .startLockInPreset(let preset):
             _ = lockInEngine?.start(preset: preset)
+            topLockInBar?.refresh()
             if let launch = preset.launchUrl, let url = URL(string: launch) {
                 NSWorkspace.shared.open(url)
             }
-            Task { @MainActor in
-                _ = await self.dispatcher?.startFocus(
+            runPopoverAction(successMessage: "Locked in · \(preset.label)") { [weak self] in
+                await self?.dispatcher?.startFocus(
                     subject: preset.label,
                     kind: preset.kind,
                     mode: preset.defaultMode,
@@ -363,6 +401,7 @@ extension AppDelegate {
             topLockInBar?.refresh()
             toast?.show("Kept off-screen time · Lock-In resumed")
         case .pauseResumeFocus:
+            let wasPaused = poller?.latestStatus?.focus.active?.pausedAt != nil
             if lockInEngine?.phase == .running {
                 lockInEngine?.pause()
                 topLockInBar?.refresh()
@@ -370,18 +409,22 @@ extension AppDelegate {
                 lockInEngine?.resume()
                 topLockInBar?.refresh()
             }
-            Task { @MainActor in _ = await self.dispatcher?.pauseOrResumeFocus(currentStatus: self.poller?.latestStatus) }
+            runPopoverAction(successMessage: wasPaused ? "Focus resumed" : "Focus paused") { [weak self] in
+                await self?.dispatcher?.pauseOrResumeFocus(currentStatus: self?.poller?.latestStatus)
+            }
         case .stopFocus(let rating):
             let completion = lockInEngine?.finish(focusRating: rating, notes: nil)
             topLockInBar?.refresh()
-            Task { @MainActor in _ = await self.dispatcher?.stopFocus(rating: rating, completion: completion) }
+            runPopoverAction(successMessage: "Focus session saved") { [weak self] in
+                await self?.dispatcher?.stopFocus(rating: rating, completion: completion)
+            }
         case .extendFocus(let minutes):
             Task { @MainActor in await self.performExtendFocus(minutes: minutes) }
         case .startMitFocus(let title, let taskId):
             _ = lockInEngine?.start(customSubject: title, kind: "deep_work", mode: "countdown", plannedMin: 50, taskId: taskId)
             topLockInBar?.refresh()
-            Task { @MainActor in
-                _ = await self.dispatcher?.startFocus(
+            runPopoverAction(successMessage: "Focusing on \(title)") { [weak self] in
+                await self?.dispatcher?.startFocus(
                     subject: title,
                     kind: "deep_work",
                     mode: "countdown",
@@ -397,9 +440,25 @@ extension AppDelegate {
             topLockInBar?.isEnabled = next
             statusItem?.applyFocusPillEnabled(next)
         case .toggleHabit(let habitId, let completed):
-            Task { @MainActor in _ = await self.dispatcher?.toggleHabit(habitId: habitId, completed: completed) }
+            runPopoverAction(successMessage: completed ? "Habit checked" : "Habit unchecked") { [weak self] in
+                await self?.dispatcher?.toggleHabit(habitId: habitId, completed: completed)
+            }
         case .completeTask(let taskId):
-            Task { @MainActor in _ = await self.dispatcher?.completeTask(taskId: taskId, done: true) }
+            runPopoverAction(successMessage: "Completed task") { [weak self] in
+                await self?.dispatcher?.completeTask(taskId: taskId, done: true)
+            }
+        case .setTaskDone(let taskId, let done):
+            runPopoverAction(successMessage: done ? "Completed task" : "Reopened task") { [weak self] in
+                await self?.dispatcher?.completeTask(taskId: taskId, done: done)
+            }
+        case .promoteTaskMit(let taskId, let isPriority):
+            runPopoverAction(successMessage: isPriority ? "Promoted to MIT" : "Moved to tasks") { [weak self] in
+                await self?.dispatcher?.promoteTaskMit(taskId: taskId, isPriority: isPriority)
+            }
+        case .deleteTask(let taskId):
+            runPopoverAction(successMessage: "Removed task") { [weak self] in
+                await self?.dispatcher?.deleteTask(taskId: taskId)
+            }
         case .openSpotlight:
             spotlight?.toggleSpotlight()
         case .captureSnapWindow(let pid):
@@ -424,7 +483,9 @@ extension AppDelegate {
         case .openSnapsFolder:
             archiveStore?.openFolder()
         case .syncWhoop:
-            Task { @MainActor in _ = await self.dispatcher?.syncWhoop() }
+            runPopoverAction(successMessage: "WHOOP synced") { [weak self] in
+                await self?.dispatcher?.syncWhoop()
+            }
         case .lockMorningPlan(let promote):
             Task { @MainActor in await self.lockMorningPlan(promoteYesterdayDrafts: promote) }
         case .keepMit1:
@@ -461,6 +522,8 @@ extension AppDelegate {
             } else {
                 mainWindow?.showMainWindow()
             }
+        case .openPermissions:
+            showPermissions()
         case .openPreferences:
             showPreferences()
         case .quitApp:
@@ -483,8 +546,8 @@ extension AppDelegate {
         let next = !activityMonitor.isPaused
         activityMonitor.setPaused(next)
         statusItem?.applyTrackingPaused(next)
-        Task { @MainActor in
-            _ = await dispatcher?.setTrackingPaused(next)
+        runPopoverAction(successMessage: next ? "Passive tracking paused" : "Passive tracking resumed") { [weak self] in
+            await self?.dispatcher?.setTrackingPaused(next)
         }
     }
 

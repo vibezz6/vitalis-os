@@ -237,14 +237,6 @@ public final class ScreenOCRService: ScreenOCRControlling {
     ) async {
         let preflightGranted = CGPreflightScreenCaptureAccess()
 
-        if !preflightGranted, mode == .region {
-            let failure = ScreenCaptureFailure.permissionDenied(
-                detail: "CGPreflightScreenCaptureAccess returned false"
-            )
-            handleCaptureFailure(failure, mode: mode)
-            return
-        }
-
         let resolved = resolveCaptureTarget(targetAppPID: targetAppPID)
         var sourceApp = Self.cappedSourceApp(resolved.sourceApp)
         var bundleId = resolved.bundleId
@@ -256,18 +248,30 @@ public final class ScreenOCRService: ScreenOCRControlling {
         }
 
         let captureOutcome: SnapCaptureResult
-        if !preflightGranted, mode == .window {
+        if !preflightGranted {
             // macOS 14+ SCContentSharingPicker offers an Apple-sanctioned one-shot capture
-            // even before persistent Screen Recording is granted or relaunched.
-            captureOutcome = await captureViaContentSharingPicker()
+            // for both window and region snaps even before persistent Screen Recording is granted/relaunched.
+            Self.logger.notice("CGPreflightScreenCaptureAccess is false; launching macOS SCContentSharingPicker for one-shot capture")
+            let picked = await captureViaContentSharingPicker()
+            if case .failed(let pickerFailure) = picked {
+                if pickerFailure.isPermissionIssue {
+                    captureOutcome = .failed(.permissionDenied(
+                        detail: "CGPreflightScreenCaptureAccess returned false"
+                    ))
+                } else {
+                    captureOutcome = .failed(pickerFailure)
+                }
+            } else {
+                captureOutcome = picked
+            }
         } else {
             let primary = await captureImage(
                 mode: mode,
                 targetAppPID: resolved.pid,
                 preflightGranted: preflightGranted
             )
-            if case .failed(let failure) = primary, failure.isPermissionIssue, mode == .window {
-                Self.logger.warning("Persistent window capture hit permission error; offering SCContentSharingPicker fallback: \(String(describing: failure), privacy: .public)")
+            if case .failed(let failure) = primary, failure.isPermissionIssue {
+                Self.logger.warning("Persistent capture hit permission error; offering SCContentSharingPicker fallback: \(String(describing: failure), privacy: .public)")
                 let fallback = await captureViaContentSharingPicker()
                 switch fallback {
                 case .image, .privateWindow, .cancelled:

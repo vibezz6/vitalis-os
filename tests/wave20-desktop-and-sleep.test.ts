@@ -410,14 +410,14 @@ describe('wave 20.5 web hardening', () => {
     expect(trimBlock).toContain('kept.priority_slot !== 1');
   });
 
-  it('filters soft-deleted daily_entries and sums only deep_work minutes in desktop status', () => {
+  it('filters soft-deleted daily_entries and sums logged focus/Lock-In minutes in desktop status', () => {
     const source = readFileSync(
       path.resolve(import.meta.dirname, '../src/lib/desktop/status.ts'),
       'utf8',
     );
     expect(source).toContain(".select('duration_min, kind')");
     expect(source).toContain(".is('deleted_at', null)");
-    expect(source).toContain("(row.kind ?? 'study') !== 'deep_work'");
+    expect(source).toContain('sumLoggedFocusMinutesToday');
   });
 
   it('degrades optional desktop search tables instead of failing the whole query', () => {

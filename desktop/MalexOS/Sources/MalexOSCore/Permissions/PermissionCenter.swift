@@ -136,6 +136,35 @@ public final class PermissionCenter: PermissionChecking {
         terminateExecutor()
     }
 
+    /// Clears stale ad-hoc cdhash entries for MalexOS via Apple's documented `tccutil reset`
+    /// so the user's next System Settings toggle binds cleanly to the current signing requirement.
+    @discardableResult
+    public func resetStalePermissions() -> Bool {
+        let bundleId = Bundle.main.bundleIdentifier ?? "app.malexos.desktop"
+        let services = ["ScreenCapture", "Accessibility", "AppleEvents"]
+        var allSucceeded = true
+        for service in services {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+            proc.arguments = ["reset", service, bundleId]
+            proc.standardOutput = Pipe()
+            proc.standardError = Pipe()
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                if proc.terminationStatus != 0 {
+                    allSucceeded = false
+                }
+            } catch {
+                allSucceeded = false
+            }
+        }
+        didOpenScreenRecordingSettings = false
+        lastScreenCaptureFailure = nil
+        onboarding?.refresh()
+        return allSucceeded
+    }
+
     public func openSettings(for pane: String) {
         switch pane {
         case "notifications":

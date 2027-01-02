@@ -24,6 +24,9 @@ public enum MalexCommand: Sendable {
     // Tasks & Habits
     case toggleHabit(habitId: String, completed: Bool)
     case completeTask(taskId: String)
+    case setTaskDone(taskId: String, done: Bool)
+    case promoteTaskMit(taskId: String, isPriority: Bool)
+    case deleteTask(taskId: String)
 
     // Capture & Snaps
     case openSpotlight
@@ -55,6 +58,7 @@ public enum MalexCommand: Sendable {
     case toggleTrackingPause
     case toggleHologram
     case openMainWindow(path: String?)
+    case openPermissions
     case openPreferences
     case quitApp
 }

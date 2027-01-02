@@ -79,6 +79,7 @@ final class MenuBarPopoverModel: ObservableObject {
     @Published var scratchpadClearNonce: Int = 0
     @Published var lockInIdleAwaySeconds: Int? = nil
     @Published var simpleMode: Bool = false
+    @Published var permissionsNeedAttention: Bool = false
 }
 
 struct MenuBarPopoverView: View {
@@ -93,6 +94,9 @@ struct MenuBarPopoverView: View {
     @State var captureDraft = ""
     @State var captureMode: InlineCaptureMode = .note
     @State var mitDraft = ""
+    @State var taskDraft = ""
+    @State var showCompletedTasks = false
+    @State var hoveredTaskID: String?
     @State var scratchDraft = ""
     @State var snapThumbnails: [String: NSImage] = [:]
     @State var thumbnailGeneration = 0
@@ -142,6 +146,7 @@ struct MenuBarPopoverView: View {
         }
         .onChange(of: model.inlineCaptureClearNonce) { _, _ in
             captureDraft = ""
+            taskDraft = ""
         }
         .onChange(of: model.mitAddClearNonce) { _, _ in
             mitDraft = ""
@@ -232,10 +237,11 @@ struct MenuBarPopoverView: View {
     }
 
     private var tabSwitcher: some View {
-        let openMitCount = model.status?.tasks.openMitCount ?? 0
+        let openTaskCount = model.status?.tasks.openTaskCount ?? (model.status?.tasks.openMitCount ?? 0)
         return HStack(spacing: 4) {
-            tabButton(.now, badge: openMitCount)
+            tabButton(.now, badge: openTaskCount)
             tabButton(.capture, badge: model.snapTodayCount)
+            tabButton(.body, badge: 0)
         }
     }
 
@@ -301,6 +307,22 @@ struct MenuBarPopoverView: View {
                 .help("Enter Sleep Mode — Night Sanctuary")
             footerButton("Open") { onCommand(.openMainWindow(path: nil)) }
             footerButton("Prefs") { onCommand(.openPreferences) }
+            Button {
+                onCommand(.openPermissions)
+            } label: {
+                HStack(spacing: 4) {
+                    if model.permissionsNeedAttention {
+                        Circle()
+                            .fill(ObsidianTokens.recoveryAmber)
+                            .frame(width: 5, height: 5)
+                    }
+                    Text("Perms")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(model.permissionsNeedAttention ? ObsidianTokens.recoveryAmber : ObsidianTokens.mutedText)
+                }
+            }
+            .buttonStyle(.plain)
+            .help("macOS Screen Recording & Accessibility Permissions")
             footerButton("Bar") { onCommand(.toggleFocusPill) }
                 .help(model.focusPillEnabled ? "Top Lock-In Bar on" : "Top Lock-In Bar off")
             Spacer(minLength: 0)
