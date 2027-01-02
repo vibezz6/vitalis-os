@@ -764,8 +764,19 @@ public struct TelemetryBlock: Codable, Equatable, Sendable {
     public let domain: String?
     public let context_switches: Int
     public let is_late_night: Bool
+    public let is_lock_in: Bool?
 
-    public init(started_at: String, ended_at: String, duration_sec: Int, category: DesktopActivityCategory, app_name: String, domain: String?, context_switches: Int, is_late_night: Bool) {
+    public init(
+        started_at: String,
+        ended_at: String,
+        duration_sec: Int,
+        category: DesktopActivityCategory,
+        app_name: String,
+        domain: String?,
+        context_switches: Int,
+        is_late_night: Bool,
+        is_lock_in: Bool? = nil
+    ) {
         self.started_at = started_at
         self.ended_at = ended_at
         self.duration_sec = duration_sec
@@ -774,6 +785,7 @@ public struct TelemetryBlock: Codable, Equatable, Sendable {
         self.domain = domain
         self.context_switches = context_switches
         self.is_late_night = is_late_night
+        self.is_lock_in = is_lock_in
     }
 }
 
@@ -781,11 +793,13 @@ public struct TelemetryRequest: Codable, Equatable, Sendable {
     public let deviceId: String?
     public let sentAt: String
     public let blocks: [TelemetryBlock]
+    public let isLockIn: Bool?
 
-    public init(deviceId: String?, sentAt: String, blocks: [TelemetryBlock]) {
+    public init(deviceId: String?, sentAt: String, blocks: [TelemetryBlock], isLockIn: Bool? = nil) {
         self.deviceId = deviceId
         self.sentAt = sentAt
         self.blocks = blocks
+        self.isLockIn = isLockIn
     }
 }
 
@@ -838,6 +852,7 @@ public struct QuickActionRequest: Codable, Equatable, Sendable {
     public var trimmedIdleSec: Int?
     public var idlePauses: Int?
     public var appBreakdown: [LockInAppSlice]?
+    public var idempotencyKey: String?
 
     public init(
         action: String,
@@ -875,7 +890,8 @@ public struct QuickActionRequest: Codable, Equatable, Sendable {
         verifiedSec: Int? = nil,
         trimmedIdleSec: Int? = nil,
         idlePauses: Int? = nil,
-        appBreakdown: [LockInAppSlice]? = nil
+        appBreakdown: [LockInAppSlice]? = nil,
+        idempotencyKey: String? = nil
     ) {
         self.action = action
         self.id = id
@@ -913,6 +929,7 @@ public struct QuickActionRequest: Codable, Equatable, Sendable {
         self.trimmedIdleSec = trimmedIdleSec
         self.idlePauses = idlePauses
         self.appBreakdown = appBreakdown
+        self.idempotencyKey = idempotencyKey
     }
 }
 
@@ -1009,17 +1026,44 @@ public struct DesktopSessionCredentials: Codable, Equatable, Sendable {
     }
 }
 
+public enum ScreenRecordingPermissionState: String, Equatable, Sendable {
+    case granted
+    case needsRelaunchAfterGrant
+    case missing
+}
+
+public enum CodeSigningStatus: Equatable, Sendable {
+    case signed(authority: String)
+    case adHoc
+    case unknown
+}
+
 public struct PermissionSnapshot: Equatable, Sendable {
     public let notificationsGranted: Bool
     public let screenRecordingGranted: Bool
     public let accessibilityGranted: Bool
     public let launchAtLoginEnabled: Bool
+    public let screenRecordingState: ScreenRecordingPermissionState
+    public let signingStatus: CodeSigningStatus
 
-    public init(notificationsGranted: Bool, screenRecordingGranted: Bool, accessibilityGranted: Bool, launchAtLoginEnabled: Bool) {
+    public var screenRecordingNeedsRelaunch: Bool {
+        screenRecordingState == .needsRelaunchAfterGrant
+    }
+
+    public init(
+        notificationsGranted: Bool,
+        screenRecordingGranted: Bool,
+        accessibilityGranted: Bool,
+        launchAtLoginEnabled: Bool,
+        screenRecordingState: ScreenRecordingPermissionState? = nil,
+        signingStatus: CodeSigningStatus = .unknown
+    ) {
         self.notificationsGranted = notificationsGranted
         self.screenRecordingGranted = screenRecordingGranted
         self.accessibilityGranted = accessibilityGranted
         self.launchAtLoginEnabled = launchAtLoginEnabled
+        self.screenRecordingState = screenRecordingState ?? (screenRecordingGranted ? .granted : .missing)
+        self.signingStatus = signingStatus
     }
 }
 

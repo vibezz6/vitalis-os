@@ -340,6 +340,7 @@ export type Database = {
           ended_at: string
           id?: string
           is_late_night?: boolean
+          is_lock_in?: boolean
           started_at: string
           updated_at?: string
           user_id: string
@@ -356,6 +357,7 @@ export type Database = {
           ended_at?: string
           id?: string
           is_late_night?: boolean
+          is_lock_in?: boolean
           started_at?: string
           updated_at?: string
           user_id?: string
@@ -2299,6 +2301,24 @@ export type Database = {
           isOneToOne: true
           isSetofReturn: false
         }
+      }
+      get_desktop_activity_daily_rollups: {
+        Args: { p_start_date: string; p_timezone?: string }
+        Returns: {
+          block_count: number
+          call_sec: number
+          comms_sec: number
+          context_switches: number
+          day_date: string
+          deep_work_sec: number
+          distraction_sec: number
+          hourly_buckets: Json
+          idle_sec: number
+          late_night_sec: number
+          private_sec: number
+          shallow_sec: number
+          top_apps: Json
+        }[]
       }
       upsert_desktop_activity_blocks: {
         Args: { p_blocks: Json; p_device_id?: string }

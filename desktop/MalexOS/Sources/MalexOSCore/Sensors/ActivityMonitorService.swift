@@ -199,7 +199,7 @@ public final class ActivityMonitorService: TrackingControlling {
         refreshCadenceLabels()
         let interval = TimeInterval(max(1, currentSampleIntervalSec))
         let cadence = Self.cadence(
-            isPaused: isPaused,
+            isPaused: isPaused && !isLockInActive,
             isScreenLocked: isScreenLocked,
             isIdle: lastSampleWasIdle,
             isCall: lastSampleWasCall,
@@ -265,12 +265,12 @@ public final class ActivityMonitorService: TrackingControlling {
         lastFrontmostBundleID = collected.frontmostBundleID
         lastSampleWasIdle = collected.isIdle
         lastSampleWasCall = collected.isCall
-        let closed = aggregator.ingest(collected.asActivitySample())
+        let closed = aggregator.ingest(collected.asActivitySample(isLockIn: isLockInActive))
         if !closed.isEmpty {
             queue.enqueue(closed)
             flushUploader(force: false)
         }
-        let snapshot = aggregator.snapshot(from: collected.asActivitySample())
+        let snapshot = aggregator.snapshot(from: collected.asActivitySample(isLockIn: isLockInActive))
         latestSample = snapshot
         onSample(snapshot)
         refreshCadenceLabels()
@@ -292,14 +292,18 @@ public final class ActivityMonitorService: TrackingControlling {
     }
 
     private func refreshCadenceLabels() {
+        let effectivePaused = (isPaused && !isLockInActive) || !isRunning
         let cadence = Self.cadence(
-            isPaused: isPaused || !isRunning,
+            isPaused: effectivePaused,
             isScreenLocked: isScreenLocked,
             isIdle: lastSampleWasIdle,
             isCall: lastSampleWasCall,
             lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
         )
-        if isPaused {
+        if isSleepModeSuspended {
+            currentSampleIntervalSec = 0
+            sensorModeLabel = "paused (sleep)"
+        } else if effectivePaused {
             currentSampleIntervalSec = 0
             sensorModeLabel = "paused"
         } else if isScreenLocked {
@@ -307,7 +311,7 @@ public final class ActivityMonitorService: TrackingControlling {
             sensorModeLabel = "paused (locked)"
         } else {
             currentSampleIntervalSec = cadence.interval
-            sensorModeLabel = cadence.label
+            sensorModeLabel = (isPaused && isLockInActive) ? "\(cadence.interval)s lock-in" : cadence.label
         }
     }
 
@@ -332,14 +336,14 @@ public final class ActivityMonitorService: TrackingControlling {
     }
 
     private func handleWillSleep() {
-        guard !isPaused else { return }
+        guard !isPaused || isLockInActive else { return }
         let closed = aggregator.flush(at: Date())
         queue.enqueue(closed)
         flushUploader(force: true)
     }
 
     private func handleDidWake() {
-        if !isPaused {
+        if !isPaused || isLockInActive {
             flushUploader(force: true)
         }
         onMorningWake()
@@ -492,14 +496,15 @@ private struct CollectedSensorSample: Sendable {
     let frontmostCoversScreen: Bool
     let frontmostBundleID: String?
 
-    func asActivitySample() -> ActivitySample {
+    func asActivitySample(isLockIn: Bool = false) -> ActivitySample {
         ActivitySample(
             timestamp: timestamp,
             category: category,
             appName: appName,
             domain: domain,
             isCall: isCall,
-            isIdle: isIdle
+            isIdle: isIdle,
+            isLockIn: isLockIn
         )
     }
 }

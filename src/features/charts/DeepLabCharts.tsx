@@ -153,6 +153,7 @@ export function DeepLabSection({
         timezone={data.timezone}
         range={range}
         blocks={data.desktopActivity?.blocks ?? []}
+        days={data.desktopActivity?.days ?? []}
         metrics={data.allHistoryMetrics}
         desktopConnected={Boolean(data.desktopStatus?.connected)}
       />

@@ -6,6 +6,7 @@ import { getAuthenticatedOwner } from '@/lib/supabase/auth';
 import {
   exchangeWhoopCode,
   resolvePreservedRefreshToken,
+  resolveWhoopTokenExpiresAt,
   syncWhoopDataForUser,
   WhoopSyncError,
 } from '@/lib/whoop/client';
@@ -48,7 +49,7 @@ export async function GET(request: Request) {
 
   try {
     const tokenData = await exchangeWhoopCode(code, url.origin);
-    const expiresAt = new Date(Date.now() + tokenData.expires_in * 1000).toISOString();
+    const expiresAt = resolveWhoopTokenExpiresAt(tokenData.expires_in);
 
     const { data: existingConn, error: existingConnErr } = await supabase
       .from('whoop_connections')

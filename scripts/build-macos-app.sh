@@ -8,6 +8,9 @@ APP_DIR="$DIST_DIR/MalexOS.app"
 ICON_PNG="$DIST_DIR/MalexOS-icon-1024.png"
 ICONSET_DIR="$DIST_DIR/AppIcon.iconset"
 ICNS_PATH="$DIST_DIR/AppIcon.icns"
+BUNDLE_ID="app.malexos.desktop"
+SIGNING_IDENTITY="${MALEXOS_SIGNING_IDENTITY:-MalexOS Local Signing}"
+SIGNING_KEYCHAIN="${MALEXOS_SIGNING_KEYCHAIN:-$HOME/Library/Keychains/login.keychain-db}"
 
 INSTALL=0
 for arg in "$@"; do
@@ -62,9 +65,62 @@ cp "$ICNS_PATH" "$APP_DIR/Contents/Resources/AppIcon.icns"
 printf 'APPL????' > "$APP_DIR/Contents/PkgInfo"
 rm -rf "$ICONSET_DIR" "$ICON_PNG" "$ICNS_PATH"
 
-echo "Ad-hoc signing (no hardened runtime)…"
-codesign --force --deep --sign - "$APP_DIR"
-codesign --verify --verbose "$APP_DIR"
+resolve_signing_identity() {
+  local line=""
+  line="$(security find-identity -v -p codesigning "$SIGNING_KEYCHAIN" 2>/dev/null \
+    | grep -F "\"$SIGNING_IDENTITY\"" | head -n 1 || true)"
+  if [[ -n "$line" ]]; then
+    echo "trusted"
+    return 0
+  fi
+  line="$(security find-identity -p codesigning "$SIGNING_KEYCHAIN" 2>/dev/null \
+    | grep -F "\"$SIGNING_IDENTITY\"" | head -n 1 || true)"
+  if [[ -n "$line" ]]; then
+    echo "untrusted"
+    return 0
+  fi
+  echo "none"
+}
+
+SIGN_STATUS="$(resolve_signing_identity)"
+DESIGNATED_REQ="=designated => identifier \"$BUNDLE_ID\" and certificate leaf[subject.CN] = \"$SIGNING_IDENTITY\""
+
+if [[ "$SIGN_STATUS" == "trusted" || "$SIGN_STATUS" == "untrusted" ]]; then
+  echo "Signing MalexOS.app with \"$SIGNING_IDENTITY\" (stable designated requirement)…"
+  if codesign --force --deep --sign "$SIGNING_IDENTITY" --requirements "$DESIGNATED_REQ" "$APP_DIR"; then
+    codesign --verify --verbose "$APP_DIR"
+    echo "Designated requirement:"
+    codesign -dr - "$APP_DIR" 2>&1 | sed 's/^/  /'
+    if [[ "$SIGN_STATUS" == "untrusted" ]]; then
+      echo "" >&2
+      echo "⚠ WARNING: \"$SIGNING_IDENTITY\" is in Keychain but not marked Always Trust for Code Signing." >&2
+      echo "  For best macOS TCC stability, trust it in Keychain Access → login → \"$SIGNING_IDENTITY\" → Trust → Code Signing: Always Trust." >&2
+      echo "" >&2
+    fi
+  else
+    echo "⚠ WARNING: Signing with \"$SIGNING_IDENTITY\" failed; falling back to ad-hoc signing." >&2
+    SIGN_STATUS="none"
+  fi
+fi
+
+if [[ "$SIGN_STATUS" == "none" ]]; then
+  cat >&2 <<EOF
+
+========================================================================
+⚠ WARNING: Falling back to ad-hoc codesign ("-").
+  Ad-hoc signatures have NO stable designated requirement; every rebuild
+  changes the binary cdhash and INVALIDATES macOS Screen Recording,
+  Accessibility, Automation TCC grants, and Keychain ACLs.
+  Fix permanently by running:
+    ./scripts/setup-local-signing.sh
+    ./scripts/reset-macos-permissions.sh
+    ./scripts/build-macos-app.sh --install
+========================================================================
+
+EOF
+  codesign --force --deep --sign - "$APP_DIR"
+  codesign --verify --verbose "$APP_DIR"
+fi
 
 INSTALLER="$DIST_DIR/Install MalexOS.command"
 cat > "$INSTALLER" <<'EOF'

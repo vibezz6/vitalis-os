@@ -200,22 +200,27 @@ describe('weekly recurrence helpers', () => {
 
 describe('desktop complete_task weekly wiring', () => {
   it('spawns or removes weekly recurrences before building desktop status', () => {
-    const source = readFileSync(
+    const routeSource = readFileSync(
       path.resolve(import.meta.dirname, '../src/app/api/desktop/quick-action/route.ts'),
       'utf8',
     );
-    expect(source).toContain("from '@/lib/tasks/weekly-recurrence'");
-    expect(source).toContain('spawnNextWeeklyTask');
-    expect(source).toContain('removeUntouchedWeeklySpawn');
-    expect(source).toContain('result = { task: data, spawnedTask, removedSpawnId }');
-    const completeIdx = source.indexOf("case 'complete_task'");
-    const statusIdx = source.indexOf('buildDesktopStatusPayload', completeIdx);
-    const spawnIdx = source.indexOf('spawnNextWeeklyTask', completeIdx);
-    const removeIdx = source.indexOf('removeUntouchedWeeklySpawn', completeIdx);
+    const tasksSource = readFileSync(
+      path.resolve(import.meta.dirname, '../src/lib/desktop/actions/tasks.ts'),
+      'utf8',
+    );
+    expect(tasksSource).toContain("from '@/lib/tasks/weekly-recurrence'");
+    expect(tasksSource).toContain('spawnNextWeeklyTask');
+    expect(tasksSource).toContain('removeUntouchedWeeklySpawn');
+    expect(tasksSource).toContain('okResult({ task: data, spawnedTask, removedSpawnId })');
+    const completeIdx = tasksSource.indexOf("case 'complete_task'");
+    const spawnIdx = tasksSource.indexOf('spawnNextWeeklyTask', completeIdx);
+    const removeIdx = tasksSource.indexOf('removeUntouchedWeeklySpawn', completeIdx);
     expect(completeIdx).toBeGreaterThan(-1);
     expect(spawnIdx).toBeGreaterThan(completeIdx);
     expect(removeIdx).toBeGreaterThan(completeIdx);
-    expect(statusIdx).toBeGreaterThan(spawnIdx);
-    expect(statusIdx).toBeGreaterThan(removeIdx);
+    const dispatchIdx = routeSource.indexOf('dispatchQuickAction(ctx, action)');
+    const statusIdx = routeSource.indexOf('buildDesktopStatusPayload', dispatchIdx);
+    expect(dispatchIdx).toBeGreaterThan(-1);
+    expect(statusIdx).toBeGreaterThan(dispatchIdx);
   });
 });

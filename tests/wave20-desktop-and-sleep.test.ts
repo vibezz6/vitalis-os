@@ -360,34 +360,49 @@ describe('save_day_checkin column mapping', () => {
 
 describe('wave 20.5 web hardening', () => {
   it('wires log_untracked_focus idempotency, promote retries, scratchpad CAS, and MIT slot 1', () => {
-    const source = readFileSync(
-      path.resolve(import.meta.dirname, '../src/app/api/desktop/quick-action/route.ts'),
+    const focusSource = readFileSync(
+      path.resolve(import.meta.dirname, '../src/lib/desktop/actions/focus.ts'),
+      'utf8',
+    );
+    const ritualsSource = readFileSync(
+      path.resolve(import.meta.dirname, '../src/lib/desktop/actions/rituals.ts'),
+      'utf8',
+    );
+    const journalSource = readFileSync(
+      path.resolve(import.meta.dirname, '../src/lib/desktop/actions/journal.ts'),
+      'utf8',
+    );
+    const tasksSource = readFileSync(
+      path.resolve(import.meta.dirname, '../src/lib/desktop/actions/tasks.ts'),
       'utf8',
     );
 
-    const focusIdx = source.indexOf("case 'log_untracked_focus'");
-    const trimIdx = source.indexOf("case 'trim_mits_to_slot_1'");
+    const focusIdx = focusSource.indexOf("case 'log_untracked_focus'");
     expect(focusIdx).toBeGreaterThan(-1);
-    expect(source.slice(focusIdx, trimIdx)).toContain('...(action.id ? { id: action.id } : {})');
-    expect(source.slice(focusIdx, trimIdx)).toContain('isUniqueViolation(error)');
-    expect(source.slice(focusIdx, trimIdx)).toContain(".from('study_sessions')");
+    const focusBlock = focusSource.slice(focusIdx);
+    expect(focusBlock).toContain('resolveMutationId');
+    expect(focusBlock).toContain('...(recordId ? { id: recordId } : {})');
+    expect(focusBlock).toContain('isUniqueViolation(error)');
+    expect(focusBlock).toContain(".from('study_sessions')");
 
-    const promoteIdx = source.indexOf('promoteYesterdayDrafts');
+    const promoteIdx = ritualsSource.indexOf('promoteYesterdayDrafts');
     expect(promoteIdx).toBeGreaterThan(-1);
-    expect(source).toContain('isUniqueViolation(insertError)');
-    expect(source).toContain('refreshOpenTodayTasks');
-    expect(source).toContain('PROMOTE_DRAFT_MAX_ATTEMPTS');
+    expect(ritualsSource).toContain('isUniqueViolation(insertError)');
+    expect(ritualsSource).toContain('refreshOpenTodayTasks');
+    expect(ritualsSource).toContain('PROMOTE_DRAFT_MAX_ATTEMPTS');
 
-    const scratchIdx = source.indexOf("case 'append_scratchpad'");
+    const scratchIdx = journalSource.indexOf("case 'append_scratchpad'");
     expect(scratchIdx).toBeGreaterThan(-1);
-    const scratchBlock = source.slice(scratchIdx, focusIdx);
+    const scratchBlock = journalSource.slice(scratchIdx);
     expect(scratchBlock).toContain(".select('body, updated_at')");
     expect(scratchBlock).toContain(".eq('updated_at', existing.updated_at)");
     expect(scratchBlock).toContain('Scratchpad was updated concurrently. Please retry.');
     expect(scratchBlock).toContain('SCRATCHPAD_CAS_ATTEMPTS');
     expect(scratchBlock).not.toContain('onConflict');
 
-    const trimBlock = source.slice(trimIdx);
+    const trimIdx = tasksSource.indexOf("case 'trim_mits_to_slot_1'");
+    expect(trimIdx).toBeGreaterThan(-1);
+    const trimBlock = tasksSource.slice(trimIdx);
     const demoteIdx = trimBlock.indexOf('is_priority: false, priority_slot: null');
     const keepIdx = trimBlock.indexOf('is_priority: true, priority_slot: 1');
     expect(demoteIdx).toBeGreaterThan(-1);

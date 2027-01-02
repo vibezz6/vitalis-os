@@ -3,6 +3,8 @@ import { getHourInTimeZone } from '@/lib/format';
 import type {
   DesktopActivityBlock,
   DesktopActivityCategory,
+  DesktopAppShare,
+  DesktopDayHourlyRaw,
   DesktopDayRollup,
   DesktopHourlyFocusBucket,
   DesktopLateNightSleepCorrelation,
@@ -286,6 +288,106 @@ export function rollupDesktopDays(
   return rollups;
 }
 
+export interface DesktopRollupRpcRow {
+  day_date: string;
+  deep_work_sec: number | string | null;
+  shallow_sec: number | string | null;
+  comms_sec: number | string | null;
+  call_sec: number | string | null;
+  distraction_sec: number | string | null;
+  idle_sec: number | string | null;
+  private_sec: number | string | null;
+  context_switches: number | string | null;
+  block_count: number | string | null;
+  late_night_sec: number | string | null;
+  top_apps: unknown;
+  hourly_buckets: unknown;
+}
+
+function parseTopAppsJson(raw: unknown): DesktopAppShare[] {
+  if (!Array.isArray(raw)) return [];
+  const items: DesktopAppShare[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    const appName = typeof rec.appName === "string" ? rec.appName.trim() : "";
+    const minutes = toNum(rec.minutes as number | string | null | undefined);
+    if (!appName || minutes == null || minutes < 0) continue;
+    items.push({ appName, minutes: round1(minutes) });
+  }
+  return items.slice(0, TOP_APP_LIMIT);
+}
+
+function parseHourlyBucketsJson(raw: unknown): DesktopDayHourlyRaw[] {
+  if (!Array.isArray(raw)) return [];
+  const buckets: DesktopDayHourlyRaw[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    const hour = toNum(rec.hour as number | string | null | undefined);
+    const deepSec = toNum(rec.deepSec as number | string | null | undefined);
+    const activeSec = toNum(rec.activeSec as number | string | null | undefined);
+    if (hour == null || !Number.isInteger(hour) || hour < 0 || hour > 23) continue;
+    buckets.push({
+      hour,
+      deepSec: Math.max(0, Math.round(deepSec ?? 0)),
+      activeSec: Math.max(0, Math.round(activeSec ?? 0)),
+    });
+  }
+  buckets.sort((a, b) => a.hour - b.hour);
+  return buckets;
+}
+
+/**
+ * Converts server-side SQL rollup rows from `get_desktop_activity_daily_rollups`
+ * into canonical `DesktopDayRollup` objects matching `rollupDesktopDays`.
+ */
+export function normalizeDesktopRollupRows(
+  rows: readonly DesktopRollupRpcRow[],
+): DesktopDayRollup[] {
+  const rollups: DesktopDayRollup[] = [];
+  for (const row of rows) {
+    const blockCount = Math.max(0, Math.round(toNum(row.block_count) ?? 0));
+    if (blockCount <= 0 || !row.day_date) continue;
+    const deepWorkMin = minutesFromSeconds(Math.max(0, toNum(row.deep_work_sec) ?? 0));
+    const shallowMin = minutesFromSeconds(Math.max(0, toNum(row.shallow_sec) ?? 0));
+    const commsMin = minutesFromSeconds(Math.max(0, toNum(row.comms_sec) ?? 0));
+    const callMin = minutesFromSeconds(Math.max(0, toNum(row.call_sec) ?? 0));
+    const distractionMin = minutesFromSeconds(Math.max(0, toNum(row.distraction_sec) ?? 0));
+    const idleMin = minutesFromSeconds(Math.max(0, toNum(row.idle_sec) ?? 0));
+    const privateMin = minutesFromSeconds(Math.max(0, toNum(row.private_sec) ?? 0));
+    const activeMin = round1(
+      deepWorkMin + shallowMin + commsMin + callMin + distractionMin + privateMin,
+    );
+    const contextSwitches = Math.max(0, Math.round(toNum(row.context_switches) ?? 0));
+    const lateNightScreenMin = minutesFromSeconds(Math.max(0, toNum(row.late_night_sec) ?? 0));
+
+    rollups.push({
+      dayDate: row.day_date,
+      deepWorkMin,
+      shallowMin,
+      commsMin,
+      callMin,
+      distractionMin,
+      idleMin,
+      privateMin,
+      activeMin,
+      contextSwitches,
+      contextSwitchesPerHour:
+        activeMin >= CONTEXT_SWITCH_MIN_ACTIVE_MIN
+          ? round1(contextSwitches / (activeMin / 60))
+          : null,
+      lateNightScreenMin,
+      topApps: parseTopAppsJson(row.top_apps),
+      blockCount,
+      hourlyBuckets: parseHourlyBucketsJson(row.hourly_buckets),
+    });
+  }
+  rollups.sort((a, b) => a.dayDate.localeCompare(b.dayDate));
+  return rollups;
+}
+
+
 export function computePearsonR(xs: number[], ys: number[]): number | null {
   if (xs.length !== ys.length || xs.length < DESKTOP_CORRELATION_PROVISIONAL_N) {
     return null;
@@ -357,6 +459,36 @@ function computeHourlyDeepWork(
     };
   });
 }
+
+function computeHourlyDeepWorkFromDays(
+  days: DesktopDayRollup[],
+  rangeStart: string,
+  todayDate: string,
+): DesktopHourlyFocusBucket[] {
+  const deepSec = Array.from({ length: 24 }, () => 0);
+  const activeSec = Array.from({ length: 24 }, () => 0);
+
+  for (const day of days) {
+    if (!inInclusiveWindow(day.dayDate, rangeStart, todayDate)) continue;
+    for (const bucket of day.hourlyBuckets ?? []) {
+      if (bucket.hour < 0 || bucket.hour > 23) continue;
+      deepSec[bucket.hour] += bucket.deepSec;
+      activeSec[bucket.hour] += bucket.activeSec;
+    }
+  }
+
+  return Array.from({ length: 24 }, (_, hour) => {
+    const deepWorkMin = minutesFromSeconds(deepSec[hour] ?? 0);
+    const activeMin = minutesFromSeconds(activeSec[hour] ?? 0);
+    return {
+      hour,
+      deepWorkMin,
+      activeMin,
+      sharePct: activeMin > 0 ? Math.round((deepWorkMin / activeMin) * 100) : 0,
+    };
+  });
+}
+
 
 function peakHourFromBuckets(buckets: DesktopHourlyFocusBucket[]): number | null {
   let peakHour: number | null = null;
@@ -603,25 +735,144 @@ function computeLateNightSleep(
   };
 }
 
+
+function summarizeLateNightPairs(
+  paired: Array<{ lateNightScreenMin: number; nextHrv: number; nextDeepMin: number }>,
+): DesktopLateNightSleepCorrelation {
+  const high = paired.filter((row) => row.lateNightScreenMin >= LATE_NIGHT_HIGH_MIN);
+  const low = paired.filter((row) => row.lateNightScreenMin < LATE_NIGHT_HIGH_MIN);
+  const pairedDays = paired.length;
+  const highLateNightDays = high.length;
+  const lowLateNightDays = low.length;
+
+  const pearsonReady = pairedDays >= DESKTOP_CORRELATION_PROVISIONAL_N;
+  const pearsonLateNightVsNextHrv = pearsonReady
+    ? computePearsonR(
+        paired.map((row) => row.lateNightScreenMin),
+        paired.map((row) => row.nextHrv),
+      )
+    : null;
+  const pearsonLateNightVsNextDeepMin = pearsonReady
+    ? computePearsonR(
+        paired.map((row) => row.lateNightScreenMin),
+        paired.map((row) => row.nextDeepMin),
+      )
+    : null;
+
+  const highAvgNextHrv = mean(
+    high.map((row) => row.nextHrv),
+    1,
+  );
+  const lowAvgNextHrv = mean(
+    low.map((row) => row.nextHrv),
+    1,
+  );
+  const highAvgNextDeepMin = mean(
+    high.map((row) => row.nextDeepMin),
+    1,
+  );
+  const lowAvgNextDeepMin = mean(
+    low.map((row) => row.nextDeepMin),
+    1,
+  );
+
+  const state: InsightReadiness =
+    pairedDays >= DESKTOP_CORRELATION_READY_N &&
+    highLateNightDays >= DESKTOP_CORRELATION_READY_N &&
+    lowLateNightDays >= DESKTOP_CORRELATION_READY_N
+      ? "ready"
+      : pairedDays >= DESKTOP_CORRELATION_PROVISIONAL_N &&
+          highLateNightDays >= DESKTOP_CORRELATION_PROVISIONAL_N &&
+          lowLateNightDays >= DESKTOP_CORRELATION_PROVISIONAL_N
+        ? "provisional"
+        : "locked";
+
+  const remainingHigh = Math.max(0, DESKTOP_CORRELATION_READY_N - highLateNightDays);
+  const remainingLow = Math.max(0, DESKTOP_CORRELATION_READY_N - lowLateNightDays);
+
+  let summary = `Need 7+ paired nights in both high (≥30 min late-night screen) and low (<30 min) groups (${highLateNightDays} high / ${lowLateNightDays} low; ${pairedDays} paired).`;
+  if (state === "ready" && highAvgNextHrv != null && lowAvgNextHrv != null) {
+    summary = `Observed difference: Nights with ≥30 min late-night screen preceded ${highAvgNextHrv} ms HRV and ${highAvgNextDeepMin} min deep sleep (n=${highLateNightDays}) vs ${lowAvgNextHrv} ms HRV and ${lowAvgNextDeepMin} min deep sleep after <30 min nights (n=${lowLateNightDays}).`;
+  } else if (state === "provisional") {
+    summary = `Early signal: ${pairedDays} paired nights (${highLateNightDays} high / ${lowLateNightDays} low late-night screen). Need ${remainingHigh} more high and ${remainingLow} more low nights to reach 14 before comparing next-day HRV and deep sleep.`;
+  }
+
+  return {
+    state,
+    pairedDays,
+    pearsonLateNightVsNextHrv,
+    pearsonLateNightVsNextDeepMin,
+    highLateNightDays,
+    lowLateNightDays,
+    highAvgNextHrv,
+    lowAvgNextHrv,
+    highAvgNextDeepMin,
+    lowAvgNextDeepMin,
+    deltaNextHrv:
+      highAvgNextHrv != null && lowAvgNextHrv != null ? round1(highAvgNextHrv - lowAvgNextHrv) : null,
+    deltaNextDeepMin:
+      highAvgNextDeepMin != null && lowAvgNextDeepMin != null
+        ? round1(highAvgNextDeepMin - lowAvgNextDeepMin)
+        : null,
+    summary,
+  };
+}
+
+function computeLateNightSleepFromDays(
+  todayDate: string,
+  rangeStart: string,
+  days: DesktopDayRollup[],
+  metricByDate: Map<string, WhoopDailyMetric>,
+): DesktopLateNightSleepCorrelation {
+  const paired: Array<{ lateNightScreenMin: number; nextHrv: number; nextDeepMin: number }> = [];
+  for (const day of days) {
+    if (day.blockCount <= 0) continue;
+    if (!inInclusiveWindow(day.dayDate, rangeStart, todayDate)) continue;
+    const nextMetric = metricByDate.get(shiftDayDate(day.dayDate, 1));
+    const nextHrv = toNum(nextMetric?.hrv_rmssd_milli);
+    const nextDeepMin = toNum(nextMetric?.deep_min);
+    if (nextHrv == null || nextDeepMin == null) continue;
+    paired.push({
+      lateNightScreenMin: day.lateNightScreenMin,
+      nextHrv,
+      nextDeepMin,
+    });
+  }
+  return summarizeLateNightPairs(paired);
+}
+
 export function computeDesktopPhysiology(input: {
   todayDate: string;
   timezone: string;
   range: OSRange;
   blocks: DesktopActivityBlock[];
   metrics: WhoopDailyMetric[];
+  days?: DesktopDayRollup[];
 }): DesktopPhysiology {
-  const { todayDate, timezone, range, blocks, metrics } = input;
-  if (blocks.length === 0) return emptyPhysiology();
+  const { todayDate, timezone, range, blocks, metrics, days } = input;
+  const hasPrecomputedDays = Array.isArray(days) && days.length > 0;
+  if (!hasPrecomputedDays && blocks.length === 0) return emptyPhysiology();
 
-  const allDays = rollupDesktopDays(blocks, metrics, timezone);
+  const allDays = hasPrecomputedDays
+    ? [...days].sort((a, b) => a.dayDate.localeCompare(b.dayDate))
+    : rollupDesktopDays(blocks, metrics, timezone);
   const rangeStart = shiftDayDate(todayDate, -(range - 1));
   const last7Start = shiftDayDate(todayDate, -6);
   const last14Start = shiftDayDate(todayDate, -13);
   const rangeDays = allDays.filter((row) => inInclusiveWindow(row.dayDate, rangeStart, todayDate));
   const metricByDate = metricsByDate(metrics);
   const byDay = blocksByDay(blocks);
-  const hourlyDeepWork = computeHourlyDeepWork(blocks, rangeStart, todayDate, timezone);
+  const useDayHourly = hasPrecomputedDays && allDays.some((day) => day.hourlyBuckets !== undefined);
+  const hourlyDeepWork = useDayHourly
+    ? computeHourlyDeepWorkFromDays(allDays, rangeStart, todayDate)
+    : computeHourlyDeepWork(blocks, rangeStart, todayDate, timezone);
   const trends = computeDesktopTrends(todayDate, allDays, hourlyDeepWork);
+  const blocksCoverAllDays =
+    blocks.length > 0 && allDays.every((day) => (byDay.get(day.dayDate)?.length ?? 0) > 0);
+  const lateNightSleep =
+    hasPrecomputedDays && !blocksCoverAllDays
+      ? computeLateNightSleepFromDays(todayDate, rangeStart, allDays, metricByDate)
+      : computeLateNightSleep(todayDate, rangeStart, byDay, blocks, metricByDate, timezone);
 
   return {
     hasTelemetry: true,
@@ -629,14 +880,7 @@ export function computeDesktopPhysiology(input: {
     last7: allDays.filter((row) => inInclusiveWindow(row.dayDate, last7Start, todayDate)),
     last14: allDays.filter((row) => inInclusiveWindow(row.dayDate, last14Start, todayDate)),
     recoveryFocus: computeRecoveryFocus(rangeDays, metricByDate),
-    lateNightSleep: computeLateNightSleep(
-      todayDate,
-      rangeStart,
-      byDay,
-      blocks,
-      metricByDate,
-      timezone,
-    ),
+    lateNightSleep,
     hourlyDeepWork,
     trends,
   };

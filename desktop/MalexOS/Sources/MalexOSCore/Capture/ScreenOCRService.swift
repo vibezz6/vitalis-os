@@ -1,11 +1,30 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import os
 import ScreenCaptureKit
 import Vision
 
+public enum ScreenCaptureFailure: Equatable, Sendable {
+    case permissionDenied(detail: String)
+    case staleGrantNeedsRelaunch(detail: String)
+    case windowOccludedOrUnavailable(detail: String)
+    case systemError(domain: String, code: Int, description: String)
+
+    public var isPermissionIssue: Bool {
+        switch self {
+        case .permissionDenied, .staleGrantNeedsRelaunch:
+            return true
+        case .windowOccludedOrUnavailable, .systemError:
+            return false
+        }
+    }
+}
+
 @MainActor
 public final class ScreenOCRService: ScreenOCRControlling {
+    private static let logger = Logger(subsystem: "app.malexos.desktop", category: "screen-ocr")
+
     private let api: DesktopAPIClienting
     private let permissions: PermissionChecking
     private let onSaved: (OCRDestination, String) -> Void
@@ -16,6 +35,7 @@ public final class ScreenOCRService: ScreenOCRControlling {
     private let composer: SnapNoteComposerController
     private var inFlight = false
     private var ocrJob: SnapOCRJob?
+    public private(set) var lastCaptureFailure: ScreenCaptureFailure?
 
     public var onSnapArchiveChanged: (() -> Void)?
 
@@ -62,6 +82,16 @@ public final class ScreenOCRService: ScreenOCRControlling {
         }
     }
 
+    /// Checks applications included in an `SCContentFilter` (such as from `SCContentSharingPicker`)
+    /// against `PrivacyBlacklist` so one-shot picker captures keep identical privacy guarantees.
+    nonisolated public static func containsRedactedApplication(
+        apps: [(appName: String, bundleId: String?)]
+    ) -> Bool {
+        apps.contains { app in
+            PrivacyBlacklist.isRedacted(appName: app.appName, bundleId: app.bundleId)
+        }
+    }
+
     /// Converts a display-local top-left `sourceRect` into the global top-left space used by `SCWindow.frame`.
     nonisolated public static func screenCaptureTopLeftRect(sourceRect: CGRect, displayFrame: CGRect) -> CGRect {
         CGRect(
@@ -70,6 +100,91 @@ public final class ScreenOCRService: ScreenOCRControlling {
             width: sourceRect.width,
             height: sourceRect.height
         )
+    }
+
+    nonisolated public static func isUserCancelledCaptureError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == SCStreamErrorDomain, nsError.code == SCStreamError.userStopped.rawValue {
+            return true
+        }
+        let lower = nsError.localizedDescription.lowercased()
+        return lower.contains("user cancelled") || lower.contains("user canceled")
+    }
+
+    /// Classifies ScreenCaptureKit / CoreGraphics capture errors into actionable causes
+    /// instead of collapsing everything into an opaque `.failed` state.
+    nonisolated public static func classifyCaptureError(
+        _ error: Error,
+        preflightGranted: Bool
+    ) -> ScreenCaptureFailure {
+        let nsError = error as NSError
+        let description = nsError.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        let detail = description.isEmpty ? "\(nsError.domain) (\(nsError.code))" : "\(description) [\(nsError.domain) \(nsError.code)]"
+        let lower = description.lowercased()
+
+        if nsError.domain == SCStreamErrorDomain {
+            switch nsError.code {
+            case SCStreamError.userDeclined.rawValue, SCStreamError.missingEntitlements.rawValue:
+                return preflightGranted
+                    ? .staleGrantNeedsRelaunch(detail: detail)
+                    : .permissionDenied(detail: detail)
+            case SCStreamError.noCaptureSource.rawValue,
+                 SCStreamError.failedToStart.rawValue,
+                 SCStreamError.attemptToStartStreamState.rawValue,
+                 SCStreamError.failedApplicationConnectionInvalid.rawValue,
+                 SCStreamError.failedApplicationConnectionInterrupted.rawValue,
+                 SCStreamError.failedNoMatchingApplicationContext.rawValue:
+                return .windowOccludedOrUnavailable(detail: detail)
+            default:
+                break
+            }
+        }
+
+        let looksLikePermission = lower.contains("declined")
+            || lower.contains("not permitted")
+            || lower.contains("permission")
+            || lower.contains("screen recording")
+            || lower.contains("tcc")
+            || lower.contains("authorized")
+            || lower.contains("entitlement")
+        if looksLikePermission {
+            return preflightGranted
+                ? .staleGrantNeedsRelaunch(detail: detail)
+                : .permissionDenied(detail: detail)
+        }
+
+        let looksLikeWindowIssue = lower.contains("no capture source")
+            || lower.contains("occluded")
+            || lower.contains("off-screen")
+            || lower.contains("minimized")
+            || lower.contains("window not found")
+            || lower.contains("display not found")
+        if looksLikeWindowIssue {
+            return .windowOccludedOrUnavailable(detail: detail)
+        }
+
+        return .systemError(
+            domain: nsError.domain,
+            code: nsError.code,
+            description: description.isEmpty ? "Unknown ScreenCaptureKit error" : description
+        )
+    }
+
+    nonisolated public static func userFacingMessage(
+        for failure: ScreenCaptureFailure,
+        mode: SnapCaptureMode
+    ) -> String {
+        let target = mode == .region ? "selected region" : "frontmost window"
+        switch failure {
+        case .permissionDenied(let detail):
+            return "Screen Recording denied (\(detail)). Enable MalexOS in System Settings → Privacy & Security → Screen & System Audio Recording (click + → /Applications/MalexOS.app if missing), then Quit & Relaunch."
+        case .staleGrantNeedsRelaunch(let detail):
+            return "Screen Recording permission changed or went stale (\(detail)). Click Quit & Relaunch MalexOS so macOS refreshes access."
+        case .windowOccludedOrUnavailable(let detail):
+            return "Could not capture the \(target) — window may be minimized, hidden, or occluded (\(detail))."
+        case .systemError(let domain, let code, let description):
+            return "Screen capture failed (\(domain) #\(code)): \(description)"
+        }
     }
 
     public func captureAndOCR(destination: OCRDestination) {
@@ -120,64 +235,97 @@ public final class ScreenOCRService: ScreenOCRControlling {
         targetAppPID: pid_t?,
         forcedDestination: SnapNoteDestination?
     ) async {
-        if !CGPreflightScreenCaptureAccess() {
-            permissions.openOnboarding()
-            NotificationCenterClient.shared.post(
-                title: "MalexOS",
-                body: "Screen Recording is needed to read text locally. Pixels never leave this Mac."
+        let preflightGranted = CGPreflightScreenCaptureAccess()
+
+        if !preflightGranted, mode == .region {
+            let failure = ScreenCaptureFailure.permissionDenied(
+                detail: "CGPreflightScreenCaptureAccess returned false"
             )
+            handleCaptureFailure(failure, mode: mode)
             return
         }
 
         let resolved = resolveCaptureTarget(targetAppPID: targetAppPID)
-        let sourceApp = Self.cappedSourceApp(resolved.sourceApp)
-        let bundleId = resolved.bundleId
-        if mode == .window, isRedactedCaptureTarget(pid: resolved.pid, appName: sourceApp, bundleId: bundleId) {
+        var sourceApp = Self.cappedSourceApp(resolved.sourceApp)
+        var bundleId = resolved.bundleId
+        if preflightGranted, mode == .window,
+           isRedactedCaptureTarget(pid: resolved.pid, appName: sourceApp, bundleId: bundleId)
+        {
             onToast("Private window — snap skipped")
             return
         }
-        let skipOCR = PrivacyBlacklist.isRedacted(appName: sourceApp, bundleId: bundleId)
-        let domain = await snapshotBrowserDomain(bundleId: bundleId)
 
-        let prepared: (pngData: Data, thumbnail: NSImage, pixelWidth: Int, pixelHeight: Int, job: SnapOCRJob)?
-        do {
-            switch await captureImage(mode: mode, targetAppPID: resolved.pid) {
-            case .cancelled:
-                return
-            case .privateWindow:
-                onToast("Private window — snap skipped")
-                return
-            case .failed:
-                NotificationCenterClient.shared.post(
-                    title: "MalexOS",
-                    body: mode == .region ? "Could not capture the selected region." : "Could not capture the frontmost window."
-                )
-                return
-            case .image(let captured):
-                let pixelWidth = captured.width
-                let pixelHeight = captured.height
-                let scale = NSScreen.main?.backingScaleFactor ?? 2
-                let encoded = await Task.detached(priority: .userInitiated) {
-                    Self.encodeSnapAssets(from: captured, maxHeightPoints: 156, scale: scale)
-                }.value
-                guard let encoded else {
-                    NotificationCenterClient.shared.post(
-                        title: "MalexOS",
-                        body: mode == .region ? "Could not capture the selected region." : "Could not capture the frontmost window."
-                    )
-                    return
+        let captureOutcome: SnapCaptureResult
+        if !preflightGranted, mode == .window {
+            // macOS 14+ SCContentSharingPicker offers an Apple-sanctioned one-shot capture
+            // even before persistent Screen Recording is granted or relaunched.
+            captureOutcome = await captureViaContentSharingPicker()
+        } else {
+            let primary = await captureImage(
+                mode: mode,
+                targetAppPID: resolved.pid,
+                preflightGranted: preflightGranted
+            )
+            if case .failed(let failure) = primary, failure.isPermissionIssue, mode == .window {
+                Self.logger.warning("Persistent window capture hit permission error; offering SCContentSharingPicker fallback: \(String(describing: failure), privacy: .public)")
+                let fallback = await captureViaContentSharingPicker()
+                switch fallback {
+                case .image, .privateWindow, .cancelled:
+                    captureOutcome = fallback
+                case .failed:
+                    captureOutcome = .failed(failure)
                 }
-                let thumbnail = NSImage(cgImage: encoded.thumbnail, size: encoded.thumbnailSize)
-
-                let job = SnapOCRJob()
-                ocrJob = job
-                if !skipOCR {
-                    startOCR(image: captured, job: job)
-                }
-                prepared = (encoded.pngData, thumbnail, pixelWidth, pixelHeight, job)
+            } else {
+                captureOutcome = primary
             }
         }
+
+        let prepared: (pngData: Data, thumbnail: NSImage, pixelWidth: Int, pixelHeight: Int, job: SnapOCRJob, skipOCR: Bool)?
+        switch captureOutcome {
+        case .cancelled:
+            return
+        case .privateWindow:
+            onToast("Private window — snap skipped")
+            return
+        case .failed(let failure):
+            handleCaptureFailure(failure, mode: mode)
+            return
+        case .image(let captured, let pickedAppName, let pickedBundleId):
+            lastCaptureFailure = nil
+            if let pickedAppName, !pickedAppName.isEmpty {
+                sourceApp = Self.cappedSourceApp(pickedAppName)
+            }
+            if let pickedBundleId {
+                bundleId = pickedBundleId
+            }
+            let skipOCR = PrivacyBlacklist.isRedacted(appName: sourceApp, bundleId: bundleId)
+            let pixelWidth = captured.width
+            let pixelHeight = captured.height
+            let scale = NSScreen.main?.backingScaleFactor ?? 2
+            let encoded = await Task.detached(priority: .userInitiated) {
+                Self.encodeSnapAssets(from: captured, maxHeightPoints: 156, scale: scale)
+            }.value
+            guard let encoded else {
+                let failure = ScreenCaptureFailure.systemError(
+                    domain: "app.malexos.desktop.snap",
+                    code: -1,
+                    description: "Failed to encode captured PNG image."
+                )
+                handleCaptureFailure(failure, mode: mode)
+                return
+            }
+            let thumbnail = NSImage(cgImage: encoded.thumbnail, size: encoded.thumbnailSize)
+
+            let job = SnapOCRJob()
+            ocrJob = job
+            if !skipOCR {
+                startOCR(image: captured, job: job)
+            }
+            prepared = (encoded.pngData, thumbnail, pixelWidth, pixelHeight, job, skipOCR)
+        }
+
         guard let prepared else { return }
+        let domain = await snapshotBrowserDomain(bundleId: bundleId)
         let pngData = prepared.pngData
         let thumbnail = prepared.thumbnail
         let pixelWidth = prepared.pixelWidth
@@ -197,7 +345,7 @@ public final class ScreenOCRService: ScreenOCRControlling {
             domain: domain,
             initialDestination: initialDestination,
             savePNG: true,
-            ocrSkipped: skipOCR
+            ocrSkipped: prepared.skipOCR
         )
 
         let result = await composer.present(session: session)
@@ -206,6 +354,21 @@ public final class ScreenOCRService: ScreenOCRControlling {
 
         guard let result else { return }
         await saveSnap(result: result, sourceApp: sourceApp, domain: domain, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
+    }
+
+    private func handleCaptureFailure(_ failure: ScreenCaptureFailure, mode: SnapCaptureMode) {
+        lastCaptureFailure = failure
+        permissions.recordScreenCaptureFailure(failure)
+        let message = Self.userFacingMessage(for: failure, mode: mode)
+        Self.logger.error("Screen capture failed (\(String(describing: failure), privacy: .public)): \(message, privacy: .public)")
+        if failure.isPermissionIssue {
+            permissions.openOnboarding()
+        }
+        onToast(message)
+        NotificationCenterClient.shared.post(
+            title: "MalexOS",
+            body: message
+        )
     }
 
     private func saveSnap(
@@ -275,12 +438,16 @@ public final class ScreenOCRService: ScreenOCRControlling {
         }
     }
 
-    private func captureImage(mode: SnapCaptureMode, targetAppPID: pid_t?) async -> SnapCaptureResult {
+    private func captureImage(
+        mode: SnapCaptureMode,
+        targetAppPID: pid_t?,
+        preflightGranted: Bool
+    ) async -> SnapCaptureResult {
         if mode == .region {
             guard let selection = await regionSelector.selectRegion() else { return .cancelled }
-            return await captureRegionImage(selection)
+            return await captureRegionImage(selection, preflightGranted: preflightGranted)
         }
-        return await captureWindowImage(targetAppPID: targetAppPID)
+        return await captureWindowImage(targetAppPID: targetAppPID, preflightGranted: preflightGranted)
     }
 
     private func snapshotBrowserDomain(bundleId: String?) async -> String? {
@@ -308,11 +475,14 @@ public final class ScreenOCRService: ScreenOCRControlling {
     }
 
     /// Captures a dragged region from the selected display. Never substitutes another display.
-    private func captureRegionImage(_ selection: ScreenRegionSelection) async -> SnapCaptureResult {
+    private func captureRegionImage(
+        _ selection: ScreenRegionSelection,
+        preflightGranted: Bool
+    ) async -> SnapCaptureResult {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let display = content.displays.first(where: { $0.displayID == selection.displayID }) else {
-                return .failed
+                return .failed(.windowOccludedOrUnavailable(detail: "Selected display \(selection.displayID) not found"))
             }
 
             let captureRect = Self.screenCaptureTopLeftRect(
@@ -347,18 +517,24 @@ public final class ScreenOCRService: ScreenOCRControlling {
             configuration.showsCursor = false
             configuration.captureResolution = .best
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
-            return .image(image)
+            return .image(image, appName: nil, bundleId: nil)
         } catch {
-            return .failed
+            if Self.isUserCancelledCaptureError(error) {
+                return .cancelled
+            }
+            return .failed(Self.classifyCaptureError(error, preflightGranted: preflightGranted))
         }
     }
 
     /// Captures one in-memory image of the target or frontmost non-MalexOS window.
-    private func captureWindowImage(targetAppPID: pid_t?) async -> SnapCaptureResult {
+    private func captureWindowImage(
+        targetAppPID: pid_t?,
+        preflightGranted: Bool
+    ) async -> SnapCaptureResult {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let window = pickCaptureWindow(from: content.windows, targetAppPID: targetAppPID) else {
-                return .failed
+                return .failed(.windowOccludedOrUnavailable(detail: "No on-screen non-MalexOS window available"))
             }
             if isRedactedSCWindow(window) {
                 return .privateWindow
@@ -373,10 +549,85 @@ public final class ScreenOCRService: ScreenOCRControlling {
             configuration.captureResolution = .best
 
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
-            return .image(image)
+            return .image(
+                image,
+                appName: window.owningApplication?.applicationName,
+                bundleId: window.owningApplication?.bundleIdentifier
+            )
         } catch {
-            return .failed
+            if Self.isUserCancelledCaptureError(error) {
+                return .cancelled
+            }
+            return .failed(Self.classifyCaptureError(error, preflightGranted: preflightGranted))
         }
+    }
+
+    /// macOS 14+ system content-sharing picker fallback when persistent Screen Recording is not yet active.
+    /// Excludes MalexOS + running PrivacyBlacklist apps and re-verifies `filter.includedApplications` before capture.
+    private func captureViaContentSharingPicker() async -> SnapCaptureResult {
+        let excludedBundleIDs = buildPickerExcludedBundleIDs()
+        let session = ContentSharingPickerSession(excludedBundleIDs: excludedBundleIDs)
+        switch await session.pickFilter() {
+        case .cancelled:
+            return .cancelled
+        case .failed(let error):
+            if Self.isUserCancelledCaptureError(error) {
+                return .cancelled
+            }
+            return .failed(Self.classifyCaptureError(error, preflightGranted: false))
+        case .selected(let filter):
+            var primaryAppName: String?
+            var primaryBundleId: String?
+            if #available(macOS 15.2, *) {
+                let includedApps = filter.includedApplications.map {
+                    (appName: $0.applicationName, bundleId: $0.bundleIdentifier as String?)
+                }
+                if Self.containsRedactedApplication(apps: includedApps) {
+                    return .privateWindow
+                }
+                let primaryApp = filter.includedApplications.first {
+                    $0.bundleIdentifier != Bundle.main.bundleIdentifier
+                }
+                primaryAppName = primaryApp?.applicationName
+                primaryBundleId = primaryApp?.bundleIdentifier
+            }
+            do {
+                let configuration = SCStreamConfiguration()
+                let scale = CGFloat(max(filter.pointPixelScale, Float(NSScreen.main?.backingScaleFactor ?? 2)))
+                let rect = filter.contentRect
+                if rect.width >= 1, rect.height >= 1 {
+                    configuration.width = Self.roundedPixelDimension(points: rect.width, scale: scale)
+                    configuration.height = Self.roundedPixelDimension(points: rect.height, scale: scale)
+                }
+                configuration.showsCursor = false
+                configuration.captureResolution = .best
+                let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+                return .image(
+                    image,
+                    appName: primaryAppName,
+                    bundleId: primaryBundleId
+                )
+            } catch {
+                if Self.isUserCancelledCaptureError(error) {
+                    return .cancelled
+                }
+                return .failed(Self.classifyCaptureError(error, preflightGranted: false))
+            }
+        }
+    }
+
+    private func buildPickerExcludedBundleIDs() -> [String] {
+        var ids = Set<String>()
+        if let selfId = Bundle.main.bundleIdentifier {
+            ids.insert(selfId)
+        }
+        for app in NSWorkspace.shared.runningApplications {
+            guard let bundleId = app.bundleIdentifier, !bundleId.isEmpty else { continue }
+            if PrivacyBlacklist.isRedacted(appName: app.localizedName, bundleId: bundleId) {
+                ids.insert(bundleId)
+            }
+        }
+        return Array(ids)
     }
 
     private func resolveCaptureTarget(targetAppPID: pid_t?) -> (pid: pid_t?, sourceApp: String, bundleId: String?) {
@@ -576,10 +827,76 @@ public final class ScreenOCRService: ScreenOCRControlling {
 }
 
 private enum SnapCaptureResult {
-    case image(CGImage)
+    case image(CGImage, appName: String?, bundleId: String?)
     case cancelled
     case privateWindow
-    case failed
+    case failed(ScreenCaptureFailure)
+}
+
+private enum ContentSharingPickerOutcome {
+    case selected(SCContentFilter)
+    case cancelled
+    case failed(Error)
+}
+
+@MainActor
+private final class ContentSharingPickerSession: NSObject, SCContentSharingPickerObserver {
+    private let excludedBundleIDs: [String]
+    private var continuation: CheckedContinuation<ContentSharingPickerOutcome, Never>?
+
+    init(excludedBundleIDs: [String]) {
+        self.excludedBundleIDs = excludedBundleIDs
+        super.init()
+    }
+
+    func pickFilter() async -> ContentSharingPickerOutcome {
+        await withCheckedContinuation { continuation in
+            self.continuation = continuation
+            let picker = SCContentSharingPicker.shared
+            var config = SCContentSharingPickerConfiguration()
+            config.allowedPickerModes = [.singleWindow]
+            config.allowsChangingSelectedContent = false
+            config.excludedBundleIDs = excludedBundleIDs
+            picker.defaultConfiguration = config
+            picker.add(self)
+            picker.isActive = true
+            picker.present(using: .window)
+        }
+    }
+
+    private func finish(_ outcome: ContentSharingPickerOutcome) {
+        guard let continuation else { return }
+        self.continuation = nil
+        let picker = SCContentSharingPicker.shared
+        picker.remove(self)
+        picker.isActive = false
+        continuation.resume(returning: outcome)
+    }
+
+    nonisolated func contentSharingPicker(
+        _ picker: SCContentSharingPicker,
+        didUpdateWith filter: SCContentFilter,
+        for stream: SCStream?
+    ) {
+        Task { @MainActor in
+            self.finish(.selected(filter))
+        }
+    }
+
+    nonisolated func contentSharingPicker(
+        _ picker: SCContentSharingPicker,
+        didCancelFor stream: SCStream?
+    ) {
+        Task { @MainActor in
+            self.finish(.cancelled)
+        }
+    }
+
+    nonisolated func contentSharingPickerStartDidFailWithError(_ error: Error) {
+        Task { @MainActor in
+            self.finish(.failed(error))
+        }
+    }
 }
 
 private struct EncodedSnapAssets: @unchecked Sendable {

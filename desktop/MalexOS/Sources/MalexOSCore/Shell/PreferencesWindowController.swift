@@ -192,6 +192,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             onPermissions: { [weak self] in
                 self?.permissions.openOnboarding()
             },
+            onRelaunchApp: { [weak self] in
+                self?.permissions.relaunchApplication()
+            },
             onTrackingChanged: { [weak self] enabled in
                 self?.onTrackingChanged(enabled)
                 self?.refreshDiagnostics()

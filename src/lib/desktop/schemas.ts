@@ -22,6 +22,7 @@ const PRIVACY_FORBIDDEN_KEY_SET = new Set<string>(PRIVACY_FORBIDDEN_KEYS);
 const DateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const UuidString = z.string().uuid();
 const OptionalUuid = UuidString.optional();
+const OptionalIdempotencyKey = z.string().trim().min(1).max(128).optional();
 const IsoTimestamp = z.string().refine((value) => Number.isFinite(Date.parse(value)), {
   message: 'Invalid timestamp',
 });
@@ -59,6 +60,7 @@ export type NormalizedDesktopBlock = {
   domain: string | null;
   context_switches: number;
   is_late_night: boolean;
+  is_lock_in: boolean;
 };
 
 export class DesktopTelemetryError extends Error {
@@ -134,6 +136,7 @@ const DesktopTelemetryBlockSchema = z
     duration_sec: z.number().int().optional(),
     day_date: DateString.optional(),
     is_late_night: z.boolean().optional(),
+    is_lock_in: z.boolean().optional(),
   })
   .strict();
 
@@ -142,13 +145,86 @@ export const DesktopTelemetrySchema = z
     blocks: z.array(DesktopTelemetryBlockSchema).min(1).max(288),
     deviceId: UuidString.optional(),
     sentAt: IsoTimestamp.optional(),
+    isLockIn: z.boolean().optional(),
   })
   .strict();
 
+export type DesktopTelemetryBlockInput = z.infer<typeof DesktopTelemetryBlockSchema>;
+
+/**
+ * Enforces the v2 tracking pause boundary:
+ * - When passive tracking is active (`trackingPaused = false`), all blocks are allowed.
+ * - When passive tracking is paused (`trackingPaused = true`), active Lock-In blocks
+ *   (explicit `block.is_lock_in = true`, request-level `isLockIn = true`, or blocks
+ *   overlapping a currently running Lock-In session unless explicitly tagged `is_lock_in = false`)
+ *   upload cleanly, while passive background blocks are skipped or rejected with 423.
+ */
+export function filterTelemetryBlocksForPauseState<
+  T extends { started_at: string; ended_at: string; is_lock_in?: boolean },
+>(input: {
+  blocks: readonly T[];
+  trackingPaused: boolean;
+  requestIsLockIn?: boolean;
+  activeLockInSession?: { startedAt: string; pausedAt: string | null; isLockIn?: boolean } | null;
+}): { allowed: T[]; skippedPassive: number; rejectPaused: boolean } {
+  const { blocks, trackingPaused, requestIsLockIn, activeLockInSession } = input;
+  if (!trackingPaused) {
+    return { allowed: [...blocks], skippedPassive: 0, rejectPaused: false };
+  }
+
+  const activeRunningLockIn = Boolean(
+    activeLockInSession?.isLockIn === true && !activeLockInSession.pausedAt,
+  );
+  const activeStartMs =
+    activeRunningLockIn && activeLockInSession
+      ? Date.parse(activeLockInSession.startedAt) - 5 * 60_000
+      : Number.POSITIVE_INFINITY;
+
+  const allowed: T[] = [];
+  for (const block of blocks) {
+    if (block.is_lock_in === false) {
+      continue;
+    }
+    if (block.is_lock_in === true || requestIsLockIn === true) {
+      allowed.push({ ...block, is_lock_in: true });
+      continue;
+    }
+    if (activeRunningLockIn && Number.isFinite(activeStartMs)) {
+      const endedMs = Date.parse(block.ended_at);
+      if (Number.isFinite(endedMs) && endedMs >= activeStartMs) {
+        allowed.push({ ...block, is_lock_in: true });
+      }
+    }
+  }
+
+  return {
+    allowed,
+    skippedPassive: blocks.length - allowed.length,
+    rejectPaused: allowed.length === 0,
+  };
+}
+
 export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('hydrate_bottle'), id: OptionalUuid }).strict(),
-  z.object({ action: z.literal('hydrate_half'), id: OptionalUuid }).strict(),
-  z.object({ action: z.literal('hydrate_undo') }).strict(),
+  z
+    .object({
+      action: z.literal('hydrate_bottle'),
+      id: OptionalUuid,
+      idempotencyKey: OptionalIdempotencyKey,
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('hydrate_half'),
+      id: OptionalUuid,
+      idempotencyKey: OptionalIdempotencyKey,
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('hydrate_undo'),
+      idempotencyKey: OptionalIdempotencyKey,
+    })
+    .strict(),
   z
     .object({
       action: z.literal('focus_start'),
@@ -160,10 +236,11 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
       goalId: UuidString.nullable().optional(),
       isLockIn: z.boolean().optional(),
       presetKey: z.string().trim().min(1).max(48).nullable().optional(),
+      idempotencyKey: OptionalIdempotencyKey,
     })
     .strict(),
-  z.object({ action: z.literal('focus_pause') }).strict(),
-  z.object({ action: z.literal('focus_resume') }).strict(),
+  z.object({ action: z.literal('focus_pause'), idempotencyKey: OptionalIdempotencyKey }).strict(),
+  z.object({ action: z.literal('focus_resume'), idempotencyKey: OptionalIdempotencyKey }).strict(),
   z
     .object({
       action: z.literal('focus_stop'),
@@ -186,6 +263,7 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
         )
         .max(24)
         .optional(),
+      idempotencyKey: OptionalIdempotencyKey,
     })
     .strict(),
   z
@@ -193,6 +271,7 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
       action: z.literal('capture_note'),
       id: OptionalUuid,
       text: z.string().trim().min(1).max(600),
+      idempotencyKey: OptionalIdempotencyKey,
     })
     .strict(),
   z
@@ -201,12 +280,14 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
       id: OptionalUuid,
       title: z.string().trim().min(1).max(200),
       isPriority: z.boolean().optional(),
+      idempotencyKey: OptionalIdempotencyKey,
     })
     .strict(),
   z
     .object({
       action: z.literal('focus_extend'),
       minutes: z.union([z.literal(5), z.literal(10), z.literal(15)]),
+      idempotencyKey: OptionalIdempotencyKey,
     })
     .strict(),
   z
@@ -218,6 +299,7 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
       url: OptionalHttpUrl,
       source_app: OptionalSourceApp,
       kind: VaultKind.optional(),
+      idempotencyKey: OptionalIdempotencyKey,
     })
     .strict(),
   z
@@ -227,6 +309,7 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
       text: z.string().trim().min(1).max(600),
       source_app: OptionalSourceApp,
       day_date: DateString.optional(),
+      idempotencyKey: OptionalIdempotencyKey,
     })
     .strict(),
   z
@@ -235,6 +318,7 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
       habitId: UuidString.optional(),
       habit_id: UuidString.optional(),
       completed: z.boolean().optional(),
+      idempotencyKey: OptionalIdempotencyKey,
     })
     .strict(),
   z
@@ -242,14 +326,22 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
       action: z.literal('complete_task'),
       taskId: UuidString,
       done: z.boolean().optional().default(true),
+      idempotencyKey: OptionalIdempotencyKey,
     })
     .strict(),
-  z.object({ action: z.literal('whoop_sync'), mode: z.literal('incremental').optional() }).strict(),
+  z
+    .object({
+      action: z.literal('whoop_sync'),
+      mode: z.literal('incremental').optional(),
+      idempotencyKey: OptionalIdempotencyKey,
+    })
+    .strict(),
   z
     .object({
       action: z.literal('pause_tracking'),
       paused: z.boolean(),
       deviceId: UuidString.optional(),
+      idempotencyKey: OptionalIdempotencyKey,
     })
     .strict(),
   z
@@ -260,6 +352,7 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
       eveningOpenLoops: z.string().trim().max(1000).nullable().optional(),
       tomorrowMitDrafts: z.array(z.string().trim().max(160)).max(3).optional(),
       promoteYesterdayDrafts: z.boolean().optional(),
+      idempotencyKey: OptionalIdempotencyKey,
     })
     .strict(),
   z
@@ -268,12 +361,14 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
       dayRating: z.number().int().min(1).max(5).nullable().optional(),
       energyLevel: z.number().int().min(1).max(5).nullable().optional(),
       mood: z.string().trim().max(60).nullable().optional(),
+      idempotencyKey: OptionalIdempotencyKey,
     })
     .strict(),
   z
     .object({
       action: z.literal('append_scratchpad'),
       text: z.string().trim().min(1).max(2000),
+      idempotencyKey: OptionalIdempotencyKey,
     })
     .strict(),
   z
@@ -283,11 +378,13 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
       durationMin: z.number().int().min(5).max(720),
       subject: z.string().trim().min(1).max(80).optional().default('Mac deep work'),
       notes: z.string().trim().max(500).nullable().optional(),
+      idempotencyKey: OptionalIdempotencyKey,
     })
     .strict(),
   z
     .object({
       action: z.literal('trim_mits_to_slot_1'),
+      idempotencyKey: OptionalIdempotencyKey,
     })
     .strict(),
 ]).superRefine((value, ctx) => {
@@ -299,6 +396,8 @@ export const DesktopQuickActionSchema = z.discriminatedUnion('action', [
     path: ['habitId'],
   });
 });
+
+export type DesktopQuickAction = z.infer<typeof DesktopQuickActionSchema>;
 
 /** daily_entries columns written by save_day_checkin. */
 export const SAVE_DAY_CHECKIN_COLUMNS = {
@@ -343,6 +442,7 @@ export function normalizeTelemetryBlocks(
   blocks: unknown,
   timezone: string,
   now: Date = new Date(),
+  options?: { requestIsLockIn?: boolean },
 ): NormalizedDesktopBlock[] {
   const parsed = z.array(DesktopTelemetryBlockSchema).min(1).max(288).safeParse(blocks);
   if (!parsed.success) {
@@ -374,6 +474,8 @@ export function normalizeTelemetryBlocks(
 
     const isPrivate = block.category === 'private';
     const localHour = getHourInTimeZone(block.started_at, timezone);
+    const isLockIn =
+      block.is_lock_in === true || (block.is_lock_in !== false && options?.requestIsLockIn === true);
     const normalized: NormalizedDesktopBlock = {
       day_date: formatDateInTimeZone(block.started_at, timezone),
       started_at: new Date(startedMs).toISOString(),
@@ -384,6 +486,7 @@ export function normalizeTelemetryBlocks(
       domain: isPrivate ? null : sanitizeDomain(block.domain),
       context_switches: block.context_switches ?? 0,
       is_late_night: localHour >= 22 || localHour < 5,
+      is_lock_in: isLockIn,
     };
 
     byStartedAt.set(normalized.started_at, normalized);

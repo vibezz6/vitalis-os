@@ -20,6 +20,7 @@ SnapNoteStudioTests.run(runner)
 Wave23MenuBarOSTests.run(runner)
 V2EnginesTests.run(runner)
 Wave2LongevityTests.run(runner)
+V212PermissionsAndCaptureTests.run(runner)
 
 print("\nSummary: \(runner.passed) passed, \(runner.failed) failed")
 if runner.failed > 0 {

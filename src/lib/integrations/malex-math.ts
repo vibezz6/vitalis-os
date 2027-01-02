@@ -257,26 +257,31 @@ export async function fetchMalexMathBridgeSummary(options?: {
     let targetUserId: string | null = process.env.MALEX_MATH_USER_ID?.trim() || null;
 
     if (!targetUserId && targetEmail) {
-      const { data: usersPage, error: listErr } = await client.auth.admin.listUsers({
-        page: 1,
-        perPage: 50,
-      });
-      if (listErr) {
-        const isTimeout =
-          deadline.signal.aborted ||
-          listErr.name === 'TimeoutError' ||
-          listErr.name === 'AbortError' ||
-          /timeout|aborted/i.test(listErr.message);
-        return emptyMalexMathSummary({
-          configured: true,
-          reason: isTimeout ? 'timeout' : 'network_error',
-          recoveryScore: options?.recoveryScore,
+      for (let page = 1; page <= 5; page += 1) {
+        const { data: usersPage, error: listErr } = await client.auth.admin.listUsers({
+          page,
+          perPage: 50,
         });
+        if (listErr) {
+          const isTimeout =
+            deadline.signal.aborted ||
+            listErr.name === 'TimeoutError' ||
+            listErr.name === 'AbortError' ||
+            /timeout|aborted/i.test(listErr.message);
+          return emptyMalexMathSummary({
+            configured: true,
+            reason: isTimeout ? 'timeout' : 'network_error',
+            recoveryScore: options?.recoveryScore,
+          });
+        }
+        const users = usersPage?.users ?? [];
+        const match = users.find((u) => u.email?.trim().toLowerCase() === targetEmail);
+        if (match?.id) {
+          targetUserId = match.id;
+          break;
+        }
+        if (users.length < 50) break;
       }
-      const match = usersPage?.users?.find(
-        (u) => u.email?.trim().toLowerCase() === targetEmail,
-      );
-      targetUserId = match?.id ?? null;
     }
 
     if (!targetUserId) {

@@ -3,6 +3,7 @@ import SwiftUI
 public enum OnboardingPermissionStatus: String, Equatable, Sendable {
     case granted
     case missing
+    case needsRelaunch
     case managedInSettings
 }
 
@@ -36,17 +37,26 @@ public struct OnboardingPermissionRow: Identifiable, Equatable {
 
 public struct OnboardingView: View {
     public var rows: [OnboardingPermissionRow]
+    public var showRelaunchGuidance: Bool
+    public var signingCaption: String?
     public var onOpen: (String) -> Void
     public var onRecheck: () -> Void
+    public var onRelaunch: () -> Void
 
     public init(
         rows: [OnboardingPermissionRow],
+        showRelaunchGuidance: Bool = false,
+        signingCaption: String? = nil,
         onOpen: @escaping (String) -> Void,
-        onRecheck: @escaping () -> Void
+        onRecheck: @escaping () -> Void,
+        onRelaunch: @escaping () -> Void = {}
     ) {
         self.rows = rows
+        self.showRelaunchGuidance = showRelaunchGuidance
+        self.signingCaption = signingCaption
         self.onOpen = onOpen
         self.onRecheck = onRecheck
+        self.onRelaunch = onRelaunch
     }
 
     public var body: some View {
@@ -59,6 +69,12 @@ public struct OnboardingView: View {
                     .font(.system(size: 13))
                     .foregroundStyle(ObsidianTokens.mutedText)
                     .fixedSize(horizontal: false, vertical: true)
+                if let signingCaption, !signingCaption.isEmpty {
+                    Text(signingCaption)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(ObsidianTokens.mutedText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             VStack(spacing: 10) {
@@ -80,6 +96,7 @@ public struct OnboardingView: View {
                                     Text(caption)
                                         .font(.system(size: 11))
                                         .foregroundStyle(ObsidianTokens.mutedText)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
 
@@ -95,14 +112,30 @@ public struct OnboardingView: View {
                 }
             }
 
-            HStack {
+            if showRelaunchGuidance {
+                ObsidianSectionCard {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Screen Recording requires a relaunch")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(ObsidianTokens.primaryText)
+                        Text("macOS caches Screen Recording per launch. If MalexOS is not listed in Screen & System Audio Recording, click + and select /Applications/MalexOS.app, enable it, then click Quit & Relaunch MalexOS.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ObsidianTokens.mutedText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
+            HStack(spacing: 10) {
                 Spacer()
+                Button("Quit & Relaunch MalexOS", action: onRelaunch)
+                    .buttonStyle(ObsidianPillButtonStyle())
                 Button("Recheck", action: onRecheck)
                     .buttonStyle(ObsidianPrimaryButtonStyle())
             }
         }
         .padding(24)
-        .frame(width: 520)
+        .frame(width: 540)
         .background(ObsidianTokens.background)
     }
 
@@ -110,6 +143,8 @@ public struct OnboardingView: View {
         switch status {
         case .granted:
             return ObsidianTokens.primaryText
+        case .needsRelaunch:
+            return ObsidianTokens.secondaryText
         case .managedInSettings, .missing:
             return ObsidianTokens.mutedText
         }
@@ -119,6 +154,8 @@ public struct OnboardingView: View {
         switch row.status {
         case .granted:
             return "Granted"
+        case .needsRelaunch:
+            return "Settings"
         case .managedInSettings:
             return row.actionTitle
         case .missing:

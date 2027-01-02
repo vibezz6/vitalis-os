@@ -85,8 +85,16 @@ export function isEncryptedWhoopToken(value: string | null | undefined): boolean
   return typeof value === 'string' && value.startsWith(PREFIX);
 }
 
+export type WhoopEncryptionKeyMode = 'dedicated' | 'fallback' | 'unconfigured';
+
+export function getWhoopEncryptionKeyMode(): WhoopEncryptionKeyMode {
+  if (dedicatedEncryptionKey()) return 'dedicated';
+  if (clientSecretKey()) return 'fallback';
+  return 'unconfigured';
+}
+
 export function isUsingFallbackEncryptionKey(): boolean {
-  return !dedicatedEncryptionKey() && Boolean(clientSecretKey());
+  return getWhoopEncryptionKeyMode() === 'fallback';
 }
 
 export function encryptWhoopToken(plaintext: string): string {

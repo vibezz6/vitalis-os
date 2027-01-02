@@ -275,6 +275,7 @@ describe('proxy desktop allowlist', () => {
   it('bypasses cookie auth only for exact bearer paths and POST refresh', () => {
     expect(DESKTOP_BEARER_PATHS).toEqual([
       '/api/desktop/status',
+      '/api/desktop/health',
       '/api/desktop/telemetry',
       '/api/desktop/quick-action',
       '/api/desktop/sync-whoop',

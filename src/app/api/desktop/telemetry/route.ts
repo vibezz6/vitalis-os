@@ -1,10 +1,12 @@
 import { safeApiError } from '@/lib/api/http';
 import { NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
+import { parseActiveFocus } from '@/lib/analytics/insights';
 import { getDesktopOrSessionOwner } from '@/lib/supabase/desktop-auth';
 import {
   DesktopTelemetryError,
   DesktopTelemetrySchema,
+  filterTelemetryBlocksForPauseState,
   hasForbiddenPrivacyKey,
   normalizeTelemetryBlocks,
 } from '@/lib/desktop/schemas';
@@ -28,11 +30,6 @@ export async function POST(request: Request) {
   const auth = await getDesktopOrSessionOwner(request);
   if (!auth.user) {
     return json({ error: auth.error }, auth.status);
-  }
-
-  if (auth.mode === 'desktop' && auth.trackingPaused) {
-    metric('desktop.telemetry', 1, { outcome: 'paused' });
-    return json({ error: 'Tracking is paused for this device.' }, 423);
   }
 
   const contentLength = Number(request.headers.get('content-length') ?? '');
@@ -68,13 +65,27 @@ export async function POST(request: Request) {
 
   const { data: profile, error: profileError } = await auth.supabase
     .from('profiles')
-    .select('timezone')
+    .select('timezone, active_focus')
     .eq('id', auth.user.id)
     .maybeSingle();
   if (profileError) {
     metric('desktop.telemetry', 1, { outcome: 'error' });
     return json({ error: 'Failed to load profile timezone' }, 500);
   }
+
+  const activeFocus = parseActiveFocus(profile?.active_focus ?? null);
+  const pauseDecision = filterTelemetryBlocksForPauseState({
+    blocks: parsed.data.blocks,
+    trackingPaused: auth.mode === 'desktop' && auth.trackingPaused,
+    requestIsLockIn: parsed.data.isLockIn,
+    activeLockInSession: activeFocus,
+  });
+
+  if (pauseDecision.rejectPaused) {
+    metric('desktop.telemetry', 1, { outcome: 'paused' });
+    return json({ error: 'Tracking is paused for this device.' }, 423);
+  }
+
   const fallbackTimeZone = readDesktopFallbackTimeZone(request);
   await persistDesktopTimeZoneIfEmpty(
     auth.supabase,
@@ -87,7 +98,9 @@ export async function POST(request: Request) {
 
   let blocks;
   try {
-    blocks = normalizeTelemetryBlocks(parsed.data.blocks, timezone, new Date());
+    blocks = normalizeTelemetryBlocks(pauseDecision.allowed, timezone, new Date(), {
+      requestIsLockIn: parsed.data.isLockIn,
+    });
   } catch (err) {
     const message = err instanceof DesktopTelemetryError ? err.message : 'Invalid telemetry blocks';
     metric('desktop.telemetry', 1, { outcome: 'invalid' });
@@ -119,10 +132,20 @@ export async function POST(request: Request) {
   if (error) {
     metric('desktop.telemetry', 1, { outcome: 'error' });
     const status = error.code === '22023' ? 400 : 500;
-    return safeApiError(error, status === 400 ? 'Invalid telemetry payload.' : 'Could not store telemetry blocks.', { status, context: 'desktop/telemetry' });
+    return safeApiError(
+      error,
+      status === 400 ? 'Invalid telemetry payload.' : 'Could not store telemetry blocks.',
+      { status, context: 'desktop/telemetry' },
+    );
   }
 
-  metric('desktop.telemetry', 1, { outcome: 'success' });
+  const outcome = auth.mode === 'desktop' && auth.trackingPaused ? 'lock_in_while_paused' : 'success';
+  metric('desktop.telemetry', 1, { outcome });
   metric('desktop.telemetry.duration_ms', performance.now() - startedAt);
-  return json({ ok: true, upserted: upserted ?? blocks.length, todayDate });
+  return json({
+    ok: true,
+    upserted: upserted ?? blocks.length,
+    todayDate,
+    ...(pauseDecision.skippedPassive > 0 ? { skippedPassive: pauseDecision.skippedPassive } : {}),
+  });
 }

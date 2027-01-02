@@ -153,6 +153,32 @@ function peakHourFromBlocks(
   return peakHour;
 }
 
+
+function peakHourFromDays(days: DesktopDayRollup[]): number | null {
+  const deepSec = Array.from({ length: 24 }, () => 0);
+  let hasBuckets = false;
+  for (const day of days) {
+    for (const bucket of day.hourlyBuckets ?? []) {
+      if (bucket.hour < 0 || bucket.hour > 23) continue;
+      hasBuckets = true;
+      deepSec[bucket.hour] += bucket.deepSec;
+    }
+  }
+  if (!hasBuckets) return null;
+
+  let peakHour: number | null = null;
+  let peakMin = 0;
+  for (let hour = 0; hour < 24; hour += 1) {
+    const deepWorkMin = roundTo((deepSec[hour] ?? 0) / 60, 1);
+    if (deepWorkMin < PEAK_HOUR_MIN_DEEP_WORK_MIN) continue;
+    if (peakHour == null || deepWorkMin > peakMin) {
+      peakHour = hour;
+      peakMin = deepWorkMin;
+    }
+  }
+  return peakHour;
+}
+
 function workingSetVolumeLb(session: WorkoutSession & { sets: WorkoutSet[] }): number {
   let volume = 0;
   for (const set of session.sets ?? []) {
@@ -307,7 +333,8 @@ export function compileWeeklyDigest(input: WeeklyDigestInput): WeeklyDigest {
     peakHour:
       macDayCount === 0
         ? null
-        : peakHourFromBlocks(desktopBlocks, weekStart, windowEnd, input.timezone),
+        : peakHourFromBlocks(desktopBlocks, weekStart, windowEnd, input.timezone) ??
+          peakHourFromDays(macDays),
     gymSessions: weekSessions.length,
     gymVolumeLb,
     prCount: weekPrs.length,

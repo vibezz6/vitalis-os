@@ -636,6 +636,12 @@ export interface DesktopAppShare {
   minutes: number;
 }
 
+export interface DesktopDayHourlyRaw {
+  hour: number;
+  deepSec: number;
+  activeSec: number;
+}
+
 export interface DesktopDayRollup {
   dayDate: string;
   deepWorkMin: number;
@@ -651,6 +657,7 @@ export interface DesktopDayRollup {
   lateNightScreenMin: number;
   topApps: DesktopAppShare[];
   blockCount: number;
+  hourlyBuckets?: DesktopDayHourlyRaw[];
 }
 
 export interface DesktopStatusSummary {

@@ -16,9 +16,13 @@ import {
   shiftDayDate,
 } from '@/lib/analytics/insights';
 import { formatDateInTimeZone, isValidTimeZone } from '@/lib/format';
-import { rollupDesktopDays } from '@/lib/analytics/desktop-physiology';
+import {
+  normalizeDesktopRollupRows,
+  rollupDesktopDays,
+  type DesktopRollupRpcRow,
+} from '@/lib/analytics/desktop-physiology';
 import { ACTIVE_PRESENCE_MS } from '@/lib/desktop/status';
-import { BACKUP_PAGE_SIZE, fetchAllPages } from '@/lib/os/backup';
+import { fetchAllPages } from '@/lib/os/backup';
 import {
   DAILY_ENTRY_COLUMNS,
   DAILY_ENTRY_SUMMARY_COLUMNS,
@@ -39,6 +43,7 @@ import {
 } from '@/lib/api/columns';
 import type {
   DesktopActivityBlock,
+  DesktopDayRollup,
   DesktopDevice,
   DesktopStatusSummary,
   HabitLog,
@@ -53,74 +58,86 @@ import type {
 
 const STALE_SYNC_MS = 30 * 60_000;
 const ERROR_BACKOFF_MS = 15 * 60_000;
-const DESKTOP_BLOCK_MAX_PAGES = 26;
+const TODAY_DESKTOP_BLOCK_LIMIT = 300;
+const FALLBACK_DESKTOP_BLOCK_LIMIT = 1000;
 
 type DesktopDeviceStatusRow = Pick<
   DesktopDevice,
   'id' | 'label' | 'tracking_paused' | 'last_seen_at' | 'revoked_at'
 >;
 
-function isPageCeilingError(error: { message: string } | null): boolean {
-  return Boolean(error?.message.includes('safety ceiling'));
+function isMissingRpcError(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false;
+  if (error.code === '42883' || error.code === 'PGRST202') return true;
+  return /could not find the function|does not exist/i.test(error.message ?? '');
 }
 
-async function fetchNewestDesktopBlocks(
-  supabase: SupabaseClient<Database>,
-  userId: string,
-  windowStart: string,
-): Promise<{ data: DesktopActivityBlock[] | null; error: { message: string } | null }> {
-  const rows: DesktopActivityBlock[] = [];
-  for (let page = 0; page < DESKTOP_BLOCK_MAX_PAGES; page += 1) {
-    const from = page * BACKUP_PAGE_SIZE;
-    const to = from + BACKUP_PAGE_SIZE - 1;
-    const { data, error } = await supabase
-      .from('desktop_activity_blocks')
-      .select(DESKTOP_ACTIVITY_BLOCK_COLUMNS)
-      .eq('user_id', userId)
-      .gte('day_date', windowStart)
-      .order('started_at', { ascending: false })
-      .order('id', { ascending: false })
-      .range(from, to);
-    if (error) return { data: null, error };
-    const chunk = data ?? [];
-    rows.push(...chunk);
-    if (chunk.length < BACKUP_PAGE_SIZE) {
-      return { data: rows, error: null };
-    }
-  }
-  return { data: rows, error: null };
-}
-
-async function loadDesktopActivityBlocks(
+async function loadDesktopActivitySummary(
   supabase: SupabaseClient<Database>,
   userId: string,
   todayDate: string,
-): Promise<{ blocks: DesktopActivityBlock[]; truncated: boolean; error: { message: string } | null }> {
+  timezone: string,
+): Promise<{
+  blocks: DesktopActivityBlock[];
+  days: DesktopDayRollup[] | null;
+  truncated: boolean;
+  error: { message: string } | null;
+}> {
   const windowStart = shiftDayDate(todayDate, -89);
-  const first = await fetchAllPages<DesktopActivityBlock>(
-    () =>
-      supabase
-        .from('desktop_activity_blocks')
-        .select(DESKTOP_ACTIVITY_BLOCK_COLUMNS)
-        .eq('user_id', userId)
-        .gte('day_date', windowStart)
-        .order('day_date', { ascending: true })
-        .order('started_at', { ascending: true })
-        .order('id', { ascending: true }),
-    { maxPages: DESKTOP_BLOCK_MAX_PAGES },
-  );
-  if (!first.error) {
-    return { blocks: first.data ?? [], truncated: false, error: null };
-  }
-  if (!isPageCeilingError(first.error)) {
-    return { blocks: [], truncated: false, error: first.error };
+  const [rollupRes, todayBlocksRes] = await Promise.all([
+    supabase.rpc('get_desktop_activity_daily_rollups', {
+      p_start_date: windowStart,
+      p_timezone: timezone,
+    }),
+    supabase
+      .from('desktop_activity_blocks')
+      .select(DESKTOP_ACTIVITY_BLOCK_COLUMNS)
+      .eq('user_id', userId)
+      .eq('day_date', todayDate)
+      .order('started_at', { ascending: true })
+      .order('id', { ascending: true })
+      .limit(TODAY_DESKTOP_BLOCK_LIMIT),
+  ]);
+
+  if (!rollupRes.error) {
+    if (todayBlocksRes.error) {
+      return { blocks: [], days: null, truncated: false, error: todayBlocksRes.error };
+    }
+    const days = normalizeDesktopRollupRows((rollupRes.data ?? []) as DesktopRollupRpcRow[]);
+    return {
+      blocks: todayBlocksRes.data ?? [],
+      days,
+      truncated: false,
+      error: null,
+    };
   }
 
-  const newest = await fetchNewestDesktopBlocks(supabase, userId, windowStart);
-  if (newest.error) {
-    return { blocks: [], truncated: true, error: newest.error };
+  if (!isMissingRpcError(rollupRes.error)) {
+    return { blocks: [], days: null, truncated: false, error: rollupRes.error };
   }
-  return { blocks: newest.data ?? [], truncated: true, error: null };
+
+  // Bounded fallback if migration 000019 RPC has not been applied yet (single query, never 26 pages).
+  const fallbackStart = shiftDayDate(todayDate, -13);
+  const { data: fallbackRows, error: fallbackErr } = await supabase
+    .from('desktop_activity_blocks')
+    .select(DESKTOP_ACTIVITY_BLOCK_COLUMNS)
+    .eq('user_id', userId)
+    .gte('day_date', fallbackStart)
+    .order('started_at', { ascending: false })
+    .order('id', { ascending: false })
+    .limit(FALLBACK_DESKTOP_BLOCK_LIMIT);
+
+  if (fallbackErr) {
+    return { blocks: [], days: null, truncated: true, error: fallbackErr };
+  }
+
+  const rows = [...(fallbackRows ?? [])].reverse();
+  return {
+    blocks: rows,
+    days: null,
+    truncated: rows.length >= FALLBACK_DESKTOP_BLOCK_LIMIT,
+    error: null,
+  };
 }
 
 function newestLastSeenAt(devices: DesktopDeviceStatusRow[]): string | null {
@@ -432,7 +449,7 @@ export async function loadOSPayloadForUser(
       .from('desktop_devices')
       .select('id, label, tracking_paused, last_seen_at, revoked_at')
       .eq('user_id', user.id),
-    loadDesktopActivityBlocks(supabase, user.id, todayDate),
+    loadDesktopActivitySummary(supabase, user.id, todayDate, timezone),
   ]);
 
   const queryError =
@@ -519,7 +536,8 @@ export async function loadOSPayloadForUser(
 
   const allHistoryMetrics = dailyRes.data ?? [];
   const desktopBlocks = desktopBlocksRes.blocks;
-  const desktopDays = rollupDesktopDays(desktopBlocks, allHistoryMetrics, timezone);
+  const desktopDays =
+    desktopBlocksRes.days ?? rollupDesktopDays(desktopBlocks, allHistoryMetrics, timezone);
   const desktopToday = desktopDays.find((row) => row.dayDate === todayDate) ?? null;
   const desktopStatus = buildDesktopStatus(
     desktopDevicesRes.data ?? [],

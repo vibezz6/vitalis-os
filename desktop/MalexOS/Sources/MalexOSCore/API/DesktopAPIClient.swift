@@ -103,7 +103,11 @@ public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
     }
 
     public func postQuickAction(_ body: QuickActionRequest) async throws -> QuickActionResponse {
-        try await send(method: "POST", path: "/api/desktop/quick-action", body: body)
+        var extraHeaders: [String: String] = [:]
+        if let key = (body.idempotencyKey ?? body.id)?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+            extraHeaders["Idempotency-Key"] = String(key.prefix(128))
+        }
+        return try await send(method: "POST", path: "/api/desktop/quick-action", body: body, extraHeaders: extraHeaders)
     }
 
     public func postWhoopSync() async throws -> Bool {
@@ -175,7 +179,8 @@ public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
         path: String,
         queryItems: [URLQueryItem] = [],
         body: Body?,
-        timeout: TimeInterval = DesktopAPIClient.defaultTimeout
+        timeout: TimeInterval = DesktopAPIClient.defaultTimeout,
+        extraHeaders: [String: String] = [:]
     ) async throws -> Response {
         guard var credentials = keychain.load() else {
             throw DesktopAPIError.notAuthenticated
@@ -185,7 +190,7 @@ public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
             credentials = try await renewSession(using: credentials)
         }
 
-        let first = try await perform(method: method, path: path, queryItems: queryItems, body: body, timeout: timeout, credentials: credentials)
+        let first = try await perform(method: method, path: path, queryItems: queryItems, body: body, timeout: timeout, credentials: credentials, extraHeaders: extraHeaders)
         if first.status != 401 {
             return try decode(Response.self, data: first.data, status: first.status)
         }
@@ -202,7 +207,7 @@ public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
             throw DesktopAPIError.network(error.localizedDescription)
         }
 
-        let retry = try await perform(method: method, path: path, queryItems: queryItems, body: body, timeout: timeout, credentials: refreshed)
+        let retry = try await perform(method: method, path: path, queryItems: queryItems, body: body, timeout: timeout, credentials: refreshed, extraHeaders: extraHeaders)
         if retry.status == 401 {
             keychain.clear()
             throw DesktopAPIError.unauthorized
@@ -216,9 +221,13 @@ public final class DesktopAPIClient: DesktopAPIClienting, @unchecked Sendable {
         queryItems: [URLQueryItem],
         body: Body?,
         timeout: TimeInterval,
-        credentials: DesktopSessionCredentials
+        credentials: DesktopSessionCredentials,
+        extraHeaders: [String: String] = [:]
     ) async throws -> (data: Data, status: Int) {
         var request = try makeRequest(method: method, path: path, queryItems: queryItems, timeout: timeout, credentials: credentials)
+        for (header, value) in extraHeaders {
+            request.setValue(value, forHTTPHeaderField: header)
+        }
         if let body {
             do {
                 request.httpBody = try encoder.encode(body)

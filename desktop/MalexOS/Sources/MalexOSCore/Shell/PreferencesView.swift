@@ -53,6 +53,7 @@ public struct PreferencesView: View {
     var onDisconnect: () -> Void
     var onChooseMirrorFolder: () -> Void
     var onPermissions: () -> Void
+    var onRelaunchApp: () -> Void
     var onTrackingChanged: (Bool) -> Void
     var onHologramChanged: (Bool) -> Void
     var onFocusPillChanged: (Bool) -> Void
@@ -81,6 +82,7 @@ public struct PreferencesView: View {
         onDisconnect: @escaping () -> Void,
         onChooseMirrorFolder: @escaping () -> Void,
         onPermissions: @escaping () -> Void,
+        onRelaunchApp: @escaping () -> Void = {},
         onTrackingChanged: @escaping (Bool) -> Void,
         onHologramChanged: @escaping (Bool) -> Void,
         onFocusPillChanged: @escaping (Bool) -> Void = { _ in },
@@ -99,6 +101,7 @@ public struct PreferencesView: View {
         self.onDisconnect = onDisconnect
         self.onChooseMirrorFolder = onChooseMirrorFolder
         self.onPermissions = onPermissions
+        self.onRelaunchApp = onRelaunchApp
         self.onTrackingChanged = onTrackingChanged
         self.onHologramChanged = onHologramChanged
         self.onFocusPillChanged = onFocusPillChanged
@@ -265,8 +268,15 @@ public struct PreferencesView: View {
             }
 
             section("Permissions") {
-                Button("Permissions Checklist…", action: onPermissions)
-                    .buttonStyle(ObsidianPillButtonStyle())
+                HStack(spacing: 8) {
+                    Button("Permissions Checklist…", action: onPermissions)
+                        .buttonStyle(ObsidianPillButtonStyle())
+                    Button("Quit & Relaunch MalexOS", action: onRelaunchApp)
+                        .buttonStyle(ObsidianPillButtonStyle())
+                }
+                Text("macOS caches Screen Recording per launch. If MalexOS is missing in Screen & System Audio Recording, click + → /Applications/MalexOS.app, enable it, then click Quit & Relaunch MalexOS.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(ObsidianTokens.mutedText)
             }
         }
     }

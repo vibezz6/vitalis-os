@@ -7,6 +7,7 @@ public struct ActivitySample: Equatable, Sendable {
     public let domain: String?
     public let isCall: Bool
     public let isIdle: Bool
+    public let isLockIn: Bool
 
     public init(
         timestamp: Date,
@@ -14,7 +15,8 @@ public struct ActivitySample: Equatable, Sendable {
         appName: String,
         domain: String?,
         isCall: Bool,
-        isIdle: Bool
+        isIdle: Bool,
+        isLockIn: Bool = false
     ) {
         self.timestamp = timestamp
         self.category = category
@@ -22,6 +24,7 @@ public struct ActivitySample: Equatable, Sendable {
         self.domain = domain
         self.isCall = isCall
         self.isIdle = isIdle
+        self.isLockIn = isLockIn
     }
 }
 
@@ -148,7 +151,8 @@ public final class ActivityBlockAggregator {
             app_name: privacyForced ? "Private" : sanitizedAppName(dominantApp),
             domain: privacyForced ? nil : dominantDomain,
             context_switches: min(500, max(0, bucket.contextSwitches)),
-            is_late_night: Self.isLateNight(at: started, calendar: calendar)
+            is_late_night: Self.isLateNight(at: started, calendar: calendar),
+            is_lock_in: bucket.hasLockInSample ? true : nil
         )
     }
 
@@ -182,9 +186,13 @@ private struct OpenBucket {
     var lastTimestamp: Date?
     var firstSampleAt: Date?
     var lastSampleAt: Date?
+    var hasLockInSample: Bool = false
 
     mutating func append(_ sample: ActivitySample, intervalSec: Int) {
         samples.append(sample)
+        if sample.isLockIn {
+            hasLockInSample = true
+        }
         accumulatedSec += intervalSec
         lastTimestamp = sample.timestamp
         if firstSampleAt == nil {

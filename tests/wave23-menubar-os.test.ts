@@ -25,6 +25,8 @@ const KNOWN_MIGRATIONS = [
   '20261231000016_wave14_5_desktop_hardening.sql',
   '20270101000017_v2_sleep_and_lockin.sql',
   '20270101000018_v25_simple_mode.sql',
+  '20270101000019_v212_backend_hardening.sql',
+    '20270101000020_v212_drop_redundant_indexes.sql',
 ];
 
 describe('wave 23 menubar OS contracts', () => {
@@ -124,15 +126,19 @@ describe('wave 23 menubar OS contracts', () => {
     expect(preview).toHaveLength(300);
   });
 
-  it('locks quick-action route source for focus_extend, isPriority, mit_slots_full, and 409', () => {
-    const source = readFileSync(
+  it('locks quick-action route & domain handlers for focus_extend, isPriority, mit_slots_full, and 409', () => {
+    const routeSource = readFileSync(
       path.resolve(ROOT, 'src/app/api/desktop/quick-action/route.ts'),
       'utf8',
     );
-    expect(source).toContain('focus_extend');
-    expect(source).toContain('isPriority');
-    expect(source).toContain('mit_slots_full');
-    expect(source).toContain('409');
+    const tasksSource = readFileSync(
+      path.resolve(ROOT, 'src/lib/desktop/actions/tasks.ts'),
+      'utf8',
+    );
+    expect(routeSource).toContain('focus_extend');
+    expect(tasksSource).toContain('isPriority');
+    expect(tasksSource).toContain('mit_slots_full');
+    expect(tasksSource).toContain('409');
   });
 
   it('locks status.ts to select quick_notes and scratchpad', () => {

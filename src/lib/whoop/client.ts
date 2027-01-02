@@ -703,7 +703,57 @@ type DailyInsert = Database['public']['Tables']['whoop_daily_metrics']['Insert']
 type DailyRow = Database['public']['Tables']['whoop_daily_metrics']['Row'];
 type ConnRow = Database['public']['Tables']['whoop_connections']['Row'];
 
-function makeBaseDailyRow(userId: string, dayDate: string, existing?: DailyRow): DailyInsert {
+function finiteNumOrNull(value: unknown): number | null {
+  if (value == null || value === '') return null;
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function finiteIntOrNull(value: unknown): number | null {
+  const n = finiteNumOrNull(value);
+  return n == null ? null : Math.round(n);
+}
+
+function clampedNonNegInt(value: unknown, max = 2_147_483_647): number {
+  const n = finiteIntOrNull(value);
+  if (n == null || n < 0) return 0;
+  return Math.min(max, n);
+}
+
+function validIsoOrNull(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  return Number.isFinite(Date.parse(trimmed)) ? trimmed : null;
+}
+
+function sanitizeZoneDurations(
+  raw: unknown,
+): Database['public']['Tables']['whoop_workouts']['Insert']['zone_durations'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {};
+  }
+  const clean: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const n = finiteNumOrNull(v);
+    if (n != null && n >= 0) {
+      clean[k] = Math.round(n);
+    }
+  }
+  return clean;
+}
+
+/** Resolves a safe ISO expiration timestamp even if WHOOP omits or sends invalid expires_in. */
+export function resolveWhoopTokenExpiresAt(
+  expiresInSec: unknown,
+  nowMs = Date.now(),
+): string {
+  const parsed = finiteNumOrNull(expiresInSec);
+  const safeSec = parsed != null && parsed > 0 ? Math.min(parsed, 365 * 86_400) : 3600;
+  return new Date(nowMs + safeSec * 1000).toISOString();
+}
+
+export function makeBaseDailyRow(userId: string, dayDate: string, existing?: DailyRow): DailyInsert {
   return {
     user_id: userId,
     day_date: dayDate,
@@ -734,19 +784,134 @@ function makeBaseDailyRow(userId: string, dayDate: string, existing?: DailyRow):
     sleep_need_baseline_min: existing?.sleep_need_baseline_min ?? null,
     sleep_need_strain_min: existing?.sleep_need_strain_min ?? null,
     sleep_need_nap_min: existing?.sleep_need_nap_min ?? null,
-    nap_count: existing?.nap_count ?? 0,
-    nap_total_min: existing?.nap_total_min ?? 0,
+    nap_count: clampedNonNegInt(existing?.nap_count, 32_767),
+    nap_total_min: clampedNonNegInt(existing?.nap_total_min),
     step_count: existing?.step_count ?? null,
     respiratory_rate: existing?.respiratory_rate ?? null,
     strain: existing?.strain ?? null,
     kilojoule: existing?.kilojoule ?? null,
     avg_hr: existing?.avg_hr ?? null,
     max_hr: existing?.max_hr ?? null,
-    user_calibrating: existing?.user_calibrating ?? null,
+    user_calibrating: typeof existing?.user_calibrating === 'boolean' ? existing.user_calibrating : false,
     sleep_start: existing?.sleep_start ?? null,
     sleep_end: existing?.sleep_end ?? null,
     timezone_offset: existing?.timezone_offset ?? null,
     updated_at: new Date().toISOString(),
+  };
+}
+
+/**
+ * Guarantees every whoop_daily_metrics upsert row respects Postgres NOT NULL,
+ * smallint/integer, finite numeric, and timestamptz constraints.
+ */
+export function sanitizeWhoopDailyRow(row: DailyInsert): DailyInsert {
+  return {
+    ...row,
+    cycle_start: validIsoOrNull(row.cycle_start),
+    cycle_end: validIsoOrNull(row.cycle_end),
+    sleep_start: validIsoOrNull(row.sleep_start),
+    sleep_end: validIsoOrNull(row.sleep_end),
+    recovery_score: finiteNumOrNull(row.recovery_score),
+    hrv_rmssd_milli: finiteNumOrNull(row.hrv_rmssd_milli),
+    resting_heart_rate: finiteNumOrNull(row.resting_heart_rate),
+    spo2_percentage: finiteNumOrNull(row.spo2_percentage),
+    skin_temp_celsius: finiteNumOrNull(row.skin_temp_celsius),
+    sleep_performance: finiteNumOrNull(row.sleep_performance),
+    sleep_consistency: finiteNumOrNull(row.sleep_consistency),
+    sleep_efficiency: finiteNumOrNull(row.sleep_efficiency),
+    sleep_duration_min: finiteIntOrNull(row.sleep_duration_min),
+    rem_min: finiteIntOrNull(row.rem_min),
+    deep_min: finiteIntOrNull(row.deep_min),
+    light_min: finiteIntOrNull(row.light_min),
+    awake_min: finiteIntOrNull(row.awake_min),
+    sleep_debt_min: finiteIntOrNull(row.sleep_debt_min),
+    sleep_cycles: finiteIntOrNull(row.sleep_cycles),
+    sleep_disturbances: finiteIntOrNull(row.sleep_disturbances),
+    total_in_bed_min: finiteIntOrNull(row.total_in_bed_min),
+    sleep_need_baseline_min: finiteIntOrNull(row.sleep_need_baseline_min),
+    sleep_need_strain_min: finiteIntOrNull(row.sleep_need_strain_min),
+    sleep_need_nap_min: finiteIntOrNull(row.sleep_need_nap_min),
+    nap_count: clampedNonNegInt(row.nap_count, 32_767),
+    nap_total_min: clampedNonNegInt(row.nap_total_min),
+    step_count: finiteIntOrNull(row.step_count),
+    respiratory_rate: finiteNumOrNull(row.respiratory_rate),
+    strain: finiteNumOrNull(row.strain),
+    kilojoule: finiteNumOrNull(row.kilojoule),
+    avg_hr: finiteIntOrNull(row.avg_hr),
+    max_hr: finiteIntOrNull(row.max_hr),
+    user_calibrating: typeof row.user_calibrating === 'boolean' ? row.user_calibrating : false,
+    updated_at: validIsoOrNull(row.updated_at) ?? new Date().toISOString(),
+  };
+}
+
+/**
+ * Guarantees every whoop_workouts upsert row respects NOT NULL and type constraints.
+ * Returns null if required identifiers/timestamps are malformed so a bad upstream record
+ * never crashes the whole sync.
+ */
+export function sanitizeWhoopWorkoutRow(
+  userId: string,
+  w: {
+    id?: string | number | null;
+    start?: string | null;
+    end?: string | null;
+    timezone_offset?: string | null;
+    sport_name?: string | null;
+    sport_id?: number | null;
+    score?: {
+      strain?: number | null;
+      average_heart_rate?: number | null;
+      max_heart_rate?: number | null;
+      kilojoule?: number | null;
+      kilojoules?: number | null;
+      percent_recorded?: number | null;
+      distance_meter?: number | null;
+      zone_durations?: unknown;
+      zone_duration?: unknown;
+    } | null;
+  },
+  fallbackTimeZone = 'America/New_York',
+): Database['public']['Tables']['whoop_workouts']['Insert'] | null {
+  const workoutId = w.id != null ? String(w.id).trim() : '';
+  const startTime = validIsoOrNull(w.start);
+  if (!workoutId || !startTime) return null;
+
+  const endTime = validIsoOrNull(w.end);
+  const { timeOfDay } = toLocalDateAndHour(startTime, w.timezone_offset, fallbackTimeZone);
+  const startMs = Date.parse(startTime);
+  const endMs = endTime ? Date.parse(endTime) : Number.NaN;
+  const durationMin =
+    Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
+      ? Math.max(1, Math.round((endMs - startMs) / 60000))
+      : null;
+
+  const rawPct = finiteNumOrNull(w.score?.percent_recorded);
+  const pctRecorded =
+    rawPct != null
+      ? rawPct > 0 && rawPct <= 1
+        ? Math.round(rawPct * 10000) / 100
+        : Math.round(rawPct * 100) / 100
+      : null;
+  const rawDistance = finiteNumOrNull(w.score?.distance_meter);
+  const sportId = finiteIntOrNull(w.sport_id);
+
+  return {
+    user_id: userId,
+    whoop_workout_id: workoutId,
+    sport_id: sportId,
+    sport_name: formatSportName(w.sport_name, sportId),
+    start_time: startTime,
+    end_time: endTime,
+    timezone_offset: w.timezone_offset ?? null,
+    time_of_day: timeOfDay,
+    duration_min: durationMin,
+    strain: finiteNumOrNull(w.score?.strain),
+    avg_hr: finiteIntOrNull(w.score?.average_heart_rate),
+    max_hr: finiteIntOrNull(w.score?.max_heart_rate),
+    kilojoule: finiteNumOrNull(w.score?.kilojoule ?? w.score?.kilojoules),
+    distance_meter: rawDistance != null ? Math.round(rawDistance * 100) / 100 : null,
+    percent_recorded: pctRecorded,
+    zone_durations: sanitizeZoneDurations(w.score?.zone_durations ?? w.score?.zone_duration),
   };
 }
 
@@ -756,7 +921,7 @@ async function persistRefreshedTokens(
   conn: ConnRow,
   refreshed: WhoopTokenResponse,
 ): Promise<ConnRow> {
-  const newExpiresAt = new Date(Date.now() + refreshed.expires_in * 1000).toISOString();
+  const newExpiresAt = resolveWhoopTokenExpiresAt(refreshed.expires_in);
   const plaintextRefresh = refreshed.refresh_token
     ? refreshed.refresh_token
     : conn.refresh_token
@@ -1427,7 +1592,7 @@ export async function syncWhoopDataForUser(
       }
     }
 
-    const dailyRows = Array.from(dayMap.values());
+    const dailyRows = Array.from(dayMap.values()).map(sanitizeWhoopDailyRow);
     if (dailyRows.length > 0) {
       for (let i = 0; i < dailyRows.length; i += 50) {
         const chunk = dailyRows.slice(i, i + 50);
@@ -1455,48 +1620,9 @@ export async function syncWhoopDataForUser(
       .eq('nap_count', 0)
       .or('strain.is.null,strain.lte.0');
 
-    const workoutRows: Database['public']['Tables']['whoop_workouts']['Insert'][] = workouts.map(
-      (w) => {
-        const { timeOfDay } = toLocalDateAndHour(w.start, w.timezone_offset, fallbackTimeZone);
-        const startMs = Date.parse(w.start);
-        const endMs = w.end ? Date.parse(w.end) : NaN;
-        const durationMin =
-          Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
-            ? Math.max(1, Math.round((endMs - startMs) / 60000))
-            : null;
-
-        const rawZones = w.score?.zone_durations ?? w.score?.zone_duration ?? {};
-        const pctRecorded =
-          typeof w.score?.percent_recorded === 'number'
-            ? w.score.percent_recorded > 0 && w.score.percent_recorded <= 1
-              ? Math.round(w.score.percent_recorded * 10000) / 100
-              : Math.round(w.score.percent_recorded * 100) / 100
-            : null;
-
-        return {
-          user_id: userId,
-          whoop_workout_id: String(w.id),
-          sport_id: typeof w.sport_id === 'number' ? w.sport_id : null,
-          sport_name: formatSportName(w.sport_name, w.sport_id),
-          start_time: w.start,
-          end_time: w.end ?? null,
-          timezone_offset: w.timezone_offset ?? null,
-          time_of_day: timeOfDay,
-          duration_min: durationMin,
-          strain: w.score?.strain ?? null,
-          avg_hr: w.score?.average_heart_rate ?? null,
-          max_hr: w.score?.max_heart_rate ?? null,
-          kilojoule: w.score?.kilojoule ?? w.score?.kilojoules ?? null,
-          distance_meter:
-            typeof w.score?.distance_meter === 'number'
-              ? Math.round(w.score.distance_meter * 100) / 100
-              : null,
-          percent_recorded: pctRecorded,
-          zone_durations:
-            rawZones as Database['public']['Tables']['whoop_workouts']['Insert']['zone_durations'],
-        };
-      },
-    );
+    const workoutRows: Database['public']['Tables']['whoop_workouts']['Insert'][] = workouts
+      .map((w) => sanitizeWhoopWorkoutRow(userId, w, fallbackTimeZone))
+      .filter((row): row is Database['public']['Tables']['whoop_workouts']['Insert'] => row !== null);
 
     if (workoutRows.length > 0) {
       for (let i = 0; i < workoutRows.length; i += 50) {

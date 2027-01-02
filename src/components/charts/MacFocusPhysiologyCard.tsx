@@ -499,6 +499,7 @@ export function MacFocusPhysiologyCard({
   timezone,
   range,
   blocks,
+  days,
   metrics,
   desktopConnected = false,
 }: {
@@ -506,6 +507,7 @@ export function MacFocusPhysiologyCard({
   timezone: string;
   range: OSRange;
   blocks: DesktopActivityBlock[];
+  days?: DesktopDayRollup[];
   metrics: WhoopDailyMetric[];
   desktopConnected?: boolean;
 }) {
@@ -516,9 +518,10 @@ export function MacFocusPhysiologyCard({
         timezone,
         range,
         blocks: blocks ?? [],
+        days,
         metrics: metrics ?? [],
       }),
-    [todayDate, timezone, range, blocks, metrics],
+    [todayDate, timezone, range, blocks, days, metrics],
   );
 
   if (!physiology.hasTelemetry) return <EmptyStrip desktopConnected={desktopConnected} />;

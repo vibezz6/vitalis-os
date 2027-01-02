@@ -148,6 +148,13 @@ public protocol TrackingControlling: AnyObject {
 public protocol PermissionChecking: AnyObject {
     func snapshot() async -> PermissionSnapshot
     func openOnboarding()
+    func recordScreenCaptureFailure(_ failure: ScreenCaptureFailure)
+    func relaunchApplication()
+}
+
+public extension PermissionChecking {
+    func recordScreenCaptureFailure(_ failure: ScreenCaptureFailure) {}
+    func relaunchApplication() {}
 }
 
 @MainActor

@@ -114,7 +114,8 @@ public final class QuickActionDispatcher {
             verifiedSec: completion?.verifiedSec,
             trimmedIdleSec: completion?.trimmedIdleSec,
             idlePauses: completion?.idlePauses,
-            appBreakdown: slices
+            appBreakdown: slices,
+            idempotencyKey: completion?.sessionId ?? UUID().uuidString
         ))
         if case .success = result {
             onFocusStopped()
@@ -144,7 +145,7 @@ public final class QuickActionDispatcher {
         guard !trimmed.isEmpty else {
             return .failure(DesktopAPIError.badRequest("Note text is required."))
         }
-        return await post(QuickActionRequest(action: "capture_note", text: trimmed))
+        return await post(QuickActionRequest(action: "capture_note", id: UUID().uuidString, text: trimmed))
     }
 
     public func captureTask(_ title: String, isPriority: Bool = false) async -> Result<DesktopStatus?, Error> {
@@ -154,6 +155,7 @@ public final class QuickActionDispatcher {
         }
         return await post(QuickActionRequest(
             action: "capture_task",
+            id: UUID().uuidString,
             title: trimmed,
             isPriority: isPriority ? true : nil
         ))
@@ -185,6 +187,7 @@ public final class QuickActionDispatcher {
         }
         return await post(QuickActionRequest(
             action: "vault_ocr",
+            id: UUID().uuidString,
             title: trimmedTitle,
             notes: (trimmedNotes?.isEmpty == false) ? trimmedNotes : nil,
             url: trimmedURL

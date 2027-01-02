@@ -7,6 +7,7 @@ const METADATA_PATHS = new Set(['/manifest.webmanifest', '/icon', '/apple-icon',
 const SCHEDULE_CE_TYPE = 'com.vercel.schedule.v1beta';
 export const DESKTOP_BEARER_PATHS = [
   '/api/desktop/status',
+  '/api/desktop/health',
   '/api/desktop/telemetry',
   '/api/desktop/quick-action',
   '/api/desktop/sync-whoop',
