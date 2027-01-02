@@ -691,6 +691,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
 
     @objc public func openHome() { mainWindow?.load(path: "/") }
     @objc public func openToday() { mainWindow?.load(path: "/today") }
+    @objc public func openTasks() { mainWindow?.load(path: "/tasks") }
+    @objc public func openActivity() { mainWindow?.load(path: "/activity") }
+    @objc public func openSnaps() { mainWindow?.load(path: "/snaps") }
+    @objc public func openGoals() { mainWindow?.load(path: "/goals") }
+    @objc public func openVault() { mainWindow?.load(path: "/vault") }
     @objc public func openWorkout() { mainWindow?.load(path: "/workout") }
     @objc public func openJournal() { mainWindow?.load(path: "/journal") }
     @objc public func openCharts() { mainWindow?.load(path: "/charts") }
@@ -891,11 +896,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NotificationAct
 
         let viewMenuItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
-        viewMenu.addItem(withTitle: "Home", action: #selector(openHome), keyEquivalent: "1").target = self
-        viewMenu.addItem(withTitle: "Today", action: #selector(openToday), keyEquivalent: "2").target = self
-        viewMenu.addItem(withTitle: "Workout", action: #selector(openWorkout), keyEquivalent: "3").target = self
-        viewMenu.addItem(withTitle: "Journal", action: #selector(openJournal), keyEquivalent: "4").target = self
-        viewMenu.addItem(withTitle: "Charts", action: #selector(openCharts), keyEquivalent: "5").target = self
+        viewMenu.addItem(withTitle: "Command Center", action: #selector(openHome), keyEquivalent: "1").target = self
+        viewMenu.addItem(withTitle: "Lock-In Studio", action: #selector(openToday), keyEquivalent: "2").target = self
+        viewMenu.addItem(withTitle: "Tasks & MITs", action: #selector(openTasks), keyEquivalent: "3").target = self
+        viewMenu.addItem(withTitle: "Live Activity", action: #selector(openActivity), keyEquivalent: "4").target = self
+        viewMenu.addItem(withTitle: "Day Feed & Snaps", action: #selector(openSnaps), keyEquivalent: "5").target = self
+        viewMenu.addItem(withTitle: "Journal", action: #selector(openJournal), keyEquivalent: "6").target = self
+        viewMenu.addItem(withTitle: "Training", action: #selector(openWorkout), keyEquivalent: "7").target = self
+        viewMenu.addItem(withTitle: "Goals & Habits", action: #selector(openGoals), keyEquivalent: "").target = self
+        viewMenu.addItem(withTitle: "Scratchpad & Links", action: #selector(openVault), keyEquivalent: "").target = self
+        viewMenu.addItem(withTitle: "Vitals & Trends", action: #selector(openCharts), keyEquivalent: "").target = self
         viewMenu.addItem(withTitle: "Settings", action: #selector(openSettings), keyEquivalent: "6").target = self
         viewMenu.addItem(NSMenuItem.separator())
         viewMenu.addItem(withTitle: "Reload", action: #selector(reloadWeb), keyEquivalent: "r").target = self

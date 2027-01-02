@@ -491,7 +491,7 @@ export function DayHistorySnapsPanel({
             <p className="font-body text-[13px] text-on-surface-muted">
               No screenshots captured today yet. Take a Snap on Mac or paste an image to keep visual proof of your work.
             </p>
-            <Link href="/journal?view=timeline&tab=snaps" className={SECONDARY_PILL_CLASS}>
+            <Link href="/snaps" className={SECONDARY_PILL_CLASS}>
               Browse history
             </Link>
           </div>

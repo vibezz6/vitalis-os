@@ -581,3 +581,86 @@ public enum HUDTitleFormatter {
         )
     }
 }
+
+public struct AutopilotMenuBarCue: Equatable, Sendable {
+    public enum ActionKind: Equatable, Sendable {
+        case harvestDeepWork(minutes: Int)
+        case enterSleepMode
+        case focusMit(taskId: String, title: String, minutes: Int)
+        case logWater
+    }
+
+    public let label: String
+    public let cta: String
+    public let action: ActionKind
+    public let isUrgent: Bool
+
+    public init(label: String, cta: String, action: ActionKind, isUrgent: Bool = false) {
+        self.label = label
+        self.cta = cta
+        self.action = action
+        self.isUrgent = isUrgent
+    }
+}
+
+public extension HUDTitleFormatter {
+    /// Deterministic 1-line next-best-action cue for the macOS menu bar Now tab.
+    /// Returns `nil` when already in active focus or caught up so the bar stays calm.
+    static func nextAutopilotCue(status: DesktopStatus) -> AutopilotMenuBarCue? {
+        let unlogged = unloggedDeepWorkMinutes(status: status)
+        if unlogged >= 25 {
+            let mins = QuickActionDispatcher.clampedUntrackedFocusMinutes(unlogged)
+            return AutopilotMenuBarCue(
+                label: "Mac tracked +\(mins)m deep work",
+                cta: "Claim",
+                action: .harvestDeepWork(minutes: mins),
+                isUrgent: false
+            )
+        }
+
+        if status.focus.active != nil {
+            return nil
+        }
+
+        if status.circadian.isLateNight {
+            return AutopilotMenuBarCue(
+                label: "Late night · protect recovery",
+                cta: "Sleep",
+                action: .enterSleepMode,
+                isUrgent: true
+            )
+        }
+
+        if let firstMit = status.tasks.resolvedOpenMits.first(where: { !$0.id.isEmpty }) {
+            let mins: Int
+            switch status.vitals.recoveryZone {
+            case .green: mins = 50
+            case .amber: mins = 35
+            case .red: mins = 25
+            case .unknown: mins = 45
+            }
+            return AutopilotMenuBarCue(
+                label: "Next · \(firstMit.title)",
+                cta: "Focus \(mins)m",
+                action: .focusMit(taskId: firstMit.id, title: firstMit.title, minutes: mins),
+                isUrgent: false
+            )
+        }
+
+        let goal = Double(max(1, status.hydration.goalBottles))
+        let hour = status.circadian.localHour
+        if hour >= 11, status.hydration.todayBottles < goal {
+            let expectedFrac = min(1.0, max(0.15, Double(hour - 7) / 14.0))
+            if (goal * expectedFrac) - status.hydration.todayBottles >= 1.2 {
+                return AutopilotMenuBarCue(
+                    label: "Water behind pace (\(formatBottles(status.hydration.todayBottles))/\(status.hydration.goalBottles))",
+                    cta: "+1",
+                    action: .logWater,
+                    isUrgent: false
+                )
+            }
+        }
+
+        return nil
+    }
+}

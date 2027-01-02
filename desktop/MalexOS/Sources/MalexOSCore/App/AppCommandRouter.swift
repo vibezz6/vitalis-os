@@ -534,8 +534,8 @@ extension AppDelegate {
         case .openSnapInApp(let id, let dayDate):
             let normalizedId = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let path = normalizedId.isEmpty
-                ? "/journal?date=\(dayDate)"
-                : "/journal?date=\(dayDate)&snap=\(normalizedId)"
+                ? "/snaps?date=\(dayDate)"
+                : "/snaps?date=\(dayDate)&snap=\(normalizedId)"
             mainWindow?.load(path: path)
         case .copySnapImage(let id):
             let ok = archiveStore?.copyImageToPasteboard(id: id) == true

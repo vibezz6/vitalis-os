@@ -5,6 +5,7 @@ extension MenuBarPopoverView {
 
     var nowTab: some View {
         VStack(alignment: .leading, spacing: 6) {
+            autopilotCueBar
             inlineQuickCapture
             focusPowerCard
             mitCard
@@ -12,6 +13,51 @@ extension MenuBarPopoverView {
             compactHabitsCard
             compactHydrationBar
             snapActionStrip
+        }
+    }
+
+
+    @ViewBuilder
+    private var autopilotCueBar: some View {
+        if let status = model.status, let cue = HUDTitleFormatter.nextAutopilotCue(status: status) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(cue.isUrgent ? ObsidianTokens.recoveryAmber : ObsidianTokens.recoveryGreen)
+                    .frame(width: 6, height: 6)
+                Text(cue.label)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(ObsidianTokens.primaryText)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button(cue.cta) {
+                    switch cue.action {
+                    case .harvestDeepWork:
+                        guard !model.isHarvestInFlight else { return }
+                        onCommand(.harvestUnloggedDeepWork)
+                    case .enterSleepMode:
+                        onCommand(.enterSleepMode)
+                    case .focusMit(let taskId, let title, _):
+                        onCommand(.startMitFocus(title: title, taskId: taskId))
+                    case .logWater:
+                        onCommand(.hydrateBottle)
+                    }
+                }
+                .buttonStyle(ObsidianPillButtonStyle(
+                    tint: cue.isUrgent ? ObsidianTokens.recoveryAmber : ObsidianTokens.recoveryGreen,
+                    minHeight: 20
+                ))
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(ObsidianTokens.surfaceLow)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(
+                        (cue.isUrgent ? ObsidianTokens.recoveryAmber : ObsidianTokens.recoveryGreen).opacity(0.35),
+                        lineWidth: 1
+                    )
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 8))
         }
     }
 

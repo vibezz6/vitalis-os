@@ -282,6 +282,7 @@ describe('proxy desktop allowlist', () => {
       '/api/desktop/day-markdown',
       '/api/desktop/search',
       '/api/desktop/snaps',
+      '/api/v3/autopilot',
       '/api/sleep/sanctuary',
       '/api/integrations/malex-math',
       '/api/profile',

@@ -2,35 +2,28 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
-  AlertCircle,
-  BarChart3,
-  BookOpen,
-  Dumbbell,
+  Activity,
+  Camera,
+  CheckSquare,
   LayoutGrid,
   Moon,
-  PanelLeftClose,
-  PanelLeftOpen,
   Plus,
-  RefreshCw,
   Settings,
   Target,
   X,
 } from 'lucide-react';
 import { AmbientTabController } from '@/components/AmbientTabController';
+import { LeftRailNav } from '@/components/LeftRailNav';
 import { useOSActions, useOSData, useOSFocus, useOSMeta } from '@/components/OSProvider';
 import { QuickCapturePalette, type CaptureTab } from '@/components/QuickCapturePalette';
 import { ShortcutCheatSheet } from '@/components/ShortcutCheatSheet';
 import { ToastProvider, useToast } from '@/components/ui/ToastProvider';
 import { FOCUS_CLASS, KEYCAP_CLASS } from '@/components/ui/tokens';
 import { NightSanctuaryModal } from '@/features/sleep/NightSanctuaryModal';
+import { formatLastSyncedCompact } from '@/lib/format';
 import { useSimpleMode } from '@/lib/ui/simple-mode';
-import {
-  formatLastSyncedCompact,
-  getRecoveryBgClass,
-  getRecoveryColorClass,
-} from '@/lib/format';
 
 const RAIL_STORAGE_KEY = 'malexos:rail-collapsed:v2';
 const RAIL_EVENT = 'malexos:rail-toggle';
@@ -56,23 +49,37 @@ function getRailCollapsedServerSnapshot(): boolean {
   return false;
 }
 
-const NAV_ITEMS = [
-  { href: '/', label: 'Home', mobileLabel: 'Home', key: '1', Icon: LayoutGrid, simple: true },
-  { href: '/today', label: 'Lock-In', mobileLabel: 'Lock-In', key: '2', Icon: Target, simple: true },
-  { href: '/workout', label: 'Training', mobileLabel: 'Training', key: '3', Icon: Dumbbell, simple: true },
-  { href: '/journal', label: 'Journal', mobileLabel: 'Journal', key: '4', Icon: BookOpen, simple: true },
-  { href: '/charts', label: 'Insights', mobileLabel: 'Insights', key: '5', Icon: BarChart3, simple: false },
+const SHORTCUT_ROUTES = [
+  { href: '/', key: '1' },
+  { href: '/today', key: '2' },
+  { href: '/tasks', key: '3' },
+  { href: '/activity', key: '4' },
+  { href: '/snaps', key: '5' },
+  { href: '/journal', key: '6' },
+  { href: '/workout', key: '7' },
+] as const;
+
+const MOBILE_NAV_ITEMS = [
+  { href: '/', mobileLabel: 'Home', Icon: LayoutGrid, simple: true },
+  { href: '/tasks', mobileLabel: 'Tasks', Icon: CheckSquare, simple: true },
+  { href: '/today', mobileLabel: 'Lock-In', Icon: Target, simple: true },
+  { href: '/snaps', mobileLabel: 'Snaps', Icon: Camera, simple: true },
+  { href: '/activity', mobileLabel: 'Activity', Icon: Activity, simple: false },
 ] as const;
 
 const G_CHORDS: Record<string, string> = {
   h: '/',
   t: '/today',
   l: '/today',
+  k: '/tasks',
+  a: '/activity',
+  n: '/snaps',
+  g: '/goals',
+  v: '/vault',
   w: '/workout',
   j: '/journal',
   c: '/charts',
   s: '/settings',
-  v: '/journal?tab=saved',
   r: '/journal?view=review',
   d: '/journal?view=decisions',
 };
@@ -104,9 +111,15 @@ function AppShellFrame({
     useOSActions();
   const { showToast, dismissToast } = useToast();
   const { simpleMode } = useSimpleMode();
-  const visibleNavItems = simpleMode ? NAV_ITEMS.filter((item) => item.simple) : NAV_ITEMS;
+  const visibleMobileNav = simpleMode
+    ? MOBILE_NAV_ITEMS.filter((item) => item.simple)
+    : MOBILE_NAV_ITEMS;
 
-  const railCollapsed = useSyncExternalStore(subscribeRailCollapsed, getRailCollapsedSnapshot, getRailCollapsedServerSnapshot);
+  const railCollapsed = useSyncExternalStore(
+    subscribeRailCollapsed,
+    getRailCollapsedSnapshot,
+    getRailCollapsedServerSnapshot,
+  );
   const [sleepOpen, setSleepOpen] = useState(false);
   const [errorOpen, setErrorOpen] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -152,6 +165,24 @@ function AppShellFrame({
     setErrorOpen(false);
     setPaletteOpen(false);
     setShortcutsOpen(true);
+  }
+
+  function handleQuickWater() {
+    if (!data) return;
+    const bottleSizeMl = data.hydration.bottleSizeMl || 500;
+    const todayDate = data.todayDate;
+    void logWater(bottleSizeMl, todayDate).then((result) => {
+      if (!result.ok) dismissToast();
+    });
+    showToast({
+      message: '+1 bottle',
+      action: {
+        label: 'Undo',
+        onClick: () => {
+          void undoWater(todayDate);
+        },
+      },
+    });
   }
 
   // Keep relative "4m ago" label fresh every minute ONLY while visible
@@ -379,7 +410,7 @@ function AppShellFrame({
         return;
       }
 
-      const match = NAV_ITEMS.find((item) => item.key === event.key);
+      const match = SHORTCUT_ROUTES.find((item) => item.key === event.key);
       if (match && match.href !== pathname) {
         event.preventDefault();
         router.push(match.href);
@@ -407,13 +438,6 @@ function AppShellFrame({
   const lastSyncedCompact = data?.whoop.lastSyncedAt
     ? formatLastSyncedCompact(data.whoop.lastSyncedAt)
     : 'Not synced';
-  const isSettings = pathname === '/settings';
-
-  const todayMetric = data?.currentVitals.primary;
-  const recoveryScore =
-    todayMetric?.recovery_score != null ? Math.round(Number(todayMetric.recovery_score)) : null;
-  const hrvMs =
-    todayMetric?.hrv_rmssd_milli != null ? Math.round(Number(todayMetric.hrv_rmssd_milli)) : null;
 
   const trimmedFocusError = focusSyncError?.trim() || null;
   const osStatusLabel = trimmedFocusError
@@ -445,8 +469,6 @@ function AppShellFrame({
     }
   }
 
-  const lockInActive = Boolean(activeFocus && activeFocus.pausedAt == null);
-
   return (
     <div className="min-h-dvh w-full bg-background text-on-surface lg:grid lg:grid-cols-[auto_minmax(0,1fr)]">
       <a
@@ -456,245 +478,26 @@ function AppShellFrame({
         Skip to main content
       </a>
 
-      {/* Concept 2: Collapsible Spatial Left-Rail OS (Desktop lg+) */}
-      <aside
-        aria-label="MalexOS Navigation Rail"
-        className={`os-rail-scroll sticky top-0 hidden h-dvh shrink-0 flex-col justify-between overflow-y-auto border-r border-outline-subtle bg-surface transition-[width] duration-150 ease-out lg:flex ${
-          railCollapsed ? 'w-[64px] px-2 py-4' : 'w-[216px] px-3 py-4'
-        }`}
-      >
-        <div className="flex flex-col gap-5">
-          <div
-            className={`flex items-center ${railCollapsed ? 'justify-center' : 'justify-between px-1.5'}`}
-          >
-            {!railCollapsed ? (
-              <Link
-                href="/"
-                className={`inline-flex min-h-9 items-center gap-2.5 rounded-lg text-on-surface transition-opacity duration-100 hover:opacity-85 ${FOCUS_CLASS}`}
-              >
-                <span className="inline-block h-2 w-2 rounded-full bg-on-surface" aria-hidden="true" />
-                <span className="font-headline text-[17px] leading-6 tracking-tight">MalexOS</span>
-              </Link>
-            ) : null}
-            <button
-              type="button"
-              onClick={toggleRail}
-              aria-label={railCollapsed ? 'Expand navigation rail' : 'Collapse navigation rail'}
-              title={railCollapsed ? 'Expand rail (⌘\\)' : 'Collapse rail (⌘\\)'}
-              className={`inline-flex h-9 w-9 items-center justify-center rounded-lg text-on-surface-muted transition-colors duration-100 hover:bg-surface-container-low hover:text-on-surface ${FOCUS_CLASS}`}
-            >
-              {railCollapsed ? (
-                <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
-              ) : (
-                <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
-              )}
-            </button>
-          </div>
-
-          <nav aria-label="Primary" className="flex flex-col gap-1">
-            {visibleNavItems.map(({ href, label, Icon }) => {
-              const active = href === '/' ? pathname === '/' : pathname.startsWith(href);
-              const showLockInDot = href === '/today' && lockInActive;
-              return (
-                <Link
-                  key={href}
-                  href={href}
-                  aria-current={active ? 'page' : undefined}
-                  title={railCollapsed ? label : undefined}
-                  className={`group flex min-h-10 items-center rounded-lg px-2.5 text-[13px] font-medium transition-colors duration-100 ${FOCUS_CLASS} ${
-                    railCollapsed ? 'justify-center' : 'justify-between gap-2.5'
-                  } ${
-                    active
-                      ? 'border border-outline-subtle bg-surface-container-high text-on-surface'
-                      : 'border border-transparent text-on-surface-muted hover:bg-surface-container-low hover:text-on-surface'
-                  }`}
-                >
-                  <span className="flex min-w-0 items-center gap-2.5">
-                    <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    {!railCollapsed ? <span className="truncate">{label}</span> : null}
-                  </span>
-                  {!railCollapsed && showLockInDot ? (
-                    <span
-                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-recovery-green"
-                      aria-label="Lock-In active"
-                    />
-                  ) : null}
-                </Link>
-              );
-            })}
-          </nav>
-
-          {/* Biological Pulse & Focus Readout inside Rail */}
-          <div className="border-t border-outline-subtle pt-4">
-            {railCollapsed ? (
-              <div className="flex flex-col items-center gap-2">
-                <span
-                  title={
-                    recoveryScore != null
-                      ? `WHOOP Recovery ${recoveryScore}%${hrvMs != null ? ` · ${hrvMs} ms HRV` : ''}`
-                      : 'WHOOP'
-                  }
-                  className={`h-2.5 w-2.5 rounded-full ${getRecoveryBgClass(recoveryScore)}`}
-                />
-                {whoopConnected ? (
-                  <button
-                    type="button"
-                    onClick={() => void handleQuickSync()}
-                    disabled={syncing}
-                    aria-label="Sync WHOOP"
-                    title={`WHOOP synced ${lastSyncedCompact}`}
-                    className={`inline-flex h-9 w-9 items-center justify-center rounded-lg text-on-surface-muted hover:bg-surface-container-low hover:text-on-surface ${FOCUS_CLASS}`}
-                  >
-                    <RefreshCw
-                      className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-on-surface' : ''}`}
-                      aria-hidden="true"
-                    />
-                  </button>
-                ) : null}
-              </div>
-            ) : (
-              <div className="flex flex-col gap-2.5 px-1.5">
-                <div className="flex items-center justify-between gap-2 font-mono text-[12px] tabular-nums">
-                  <span className="flex items-center gap-2">
-                    <span
-                      className={`h-2 w-2 rounded-full ${getRecoveryBgClass(recoveryScore)}`}
-                      aria-hidden="true"
-                    />
-                    <span className={getRecoveryColorClass(recoveryScore)}>
-                      {recoveryScore != null ? `${recoveryScore}%` : '—'}
-                    </span>
-                  </span>
-                  {!simpleMode ? (
-                    <span className="text-on-surface-muted">
-                      {hrvMs != null ? `${hrvMs} ms HRV` : whoopConnected ? 'WHOOP' : 'Unlinked'}
-                    </span>
-                  ) : null}
-                </div>
-
-                {!simpleMode || activeFocus ? (
-                  <Link
-                    href="/today"
-                    className={`flex items-center gap-2 rounded-lg border border-outline-subtle bg-surface-container-lowest px-2.5 py-1.5 font-mono text-[11px] text-on-surface-muted transition-colors hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
-                  >
-                    <span
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                        lockInActive ? 'bg-recovery-green' : 'bg-outline'
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">
-                      {lockInActive
-                        ? `Lock-In: ${activeFocus?.subject}`
-                        : activeFocus
-                          ? `Paused: ${activeFocus.subject}`
-                          : 'Lock-In Ready'}
-                    </span>
-                  </Link>
-                ) : null}
-
-                {loading && !data ? (
-                  <div className="h-8 animate-pulse rounded-lg bg-surface-container-low" />
-                ) : whoopConnected ? (
-                  syncError && !syncing ? (
-                    <button
-                      ref={syncTriggerRef}
-                      type="button"
-                      onClick={() => setErrorOpen((open) => !open)}
-                      className={`flex min-h-8 items-center justify-between rounded-lg border border-outline bg-surface-container px-2.5 font-mono text-[11px] text-on-surface ${FOCUS_CLASS}`}
-                    >
-                      <span className="inline-flex items-center gap-1.5">
-                        <AlertCircle className="h-3 w-3" aria-hidden="true" />
-                        Sync issue
-                      </span>
-                      <span>View</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => void handleQuickSync()}
-                      disabled={syncing}
-                      className={`flex min-h-8 items-center justify-between rounded-lg px-2 font-mono text-[11px] text-on-surface-muted transition-colors hover:bg-surface-container-low hover:text-on-surface disabled:opacity-60 ${FOCUS_CLASS}`}
-                    >
-                      <span className="inline-flex items-center gap-1.5">
-                        <RefreshCw
-                          className={`h-3 w-3 ${syncing ? 'animate-spin text-on-surface' : ''}`}
-                          aria-hidden="true"
-                        />
-                        {syncing ? 'Syncing…' : lastSyncedCompact}
-                      </span>
-                      <span className="text-[10px] text-on-surface-muted/60">WHOOP</span>
-                    </button>
-                  )
-                ) : (
-                  <Link
-                    href="/settings#whoop-sync"
-                    className={`flex min-h-8 items-center gap-1.5 rounded-lg px-2 font-mono text-[11px] text-on-surface-muted hover:bg-surface-container-low hover:text-on-surface ${FOCUS_CLASS}`}
-                  >
-                    <span className="h-1.5 w-1.5 rounded-full bg-outline" aria-hidden="true" />
-                    Connect WHOOP
-                  </Link>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Pinned Bottom Rail Controls */}
-        <div className="flex flex-col gap-1.5 border-t border-outline-subtle pt-3">
-          <button
-            type="button"
-            onClick={() => setSleepOpen(true)}
-            title="Enter Sleep Mode — Night Sanctuary"
-            className={`flex min-h-10 items-center rounded-lg border border-outline-subtle bg-surface-container-lowest px-2.5 text-[13px] font-medium text-on-surface-variant transition-colors duration-100 hover:border-outline hover:bg-surface-container-low hover:text-on-surface ${FOCUS_CLASS} ${
-              railCollapsed ? 'justify-center' : 'justify-between gap-2'
-            }`}
-          >
-            <span className="flex items-center gap-2.5">
-              <Moon className="h-4 w-4 text-sleep-indigo" aria-hidden="true" />
-              {!railCollapsed ? <span>Sleep Mode</span> : null}
-            </span>
-            {!railCollapsed ? (
-              <span
-                className="inline-flex h-4 w-7 items-center rounded-full border border-outline-subtle bg-surface p-0.5"
-                aria-hidden="true"
-              >
-                <span className="h-2.5 w-2.5 rounded-full bg-on-surface-muted" />
-              </span>
-            ) : null}
-          </button>
-
-          <Link
-            href="/settings"
-            aria-current={isSettings ? 'page' : undefined}
-            title={railCollapsed ? 'Settings' : undefined}
-            className={`flex min-h-10 items-center rounded-lg px-2.5 text-[13px] font-medium transition-colors duration-100 ${FOCUS_CLASS} ${
-              railCollapsed ? 'justify-center' : 'gap-2.5'
-            } ${
-              isSettings
-                ? 'border border-outline-subtle bg-surface-container-high text-on-surface'
-                : 'border border-transparent text-on-surface-muted hover:bg-surface-container-low hover:text-on-surface'
-            }`}
-          >
-            <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />
-            {!railCollapsed ? <span>Settings</span> : null}
-          </Link>
-
-          {!railCollapsed && !simpleMode ? (
-            <div className="mt-1 flex items-center justify-between px-2 pt-1 font-mono text-[10px] text-on-surface-muted/70">
-              <button
-                type="button"
-                onClick={() => openPalette('note')}
-                className="hover:text-on-surface"
-              >
-                ⌘K Command
-              </button>
-              <button type="button" onClick={openShortcuts} className="hover:text-on-surface">
-                ? Keys
-              </button>
-            </div>
-          ) : null}
-        </div>
-      </aside>
+      {/* MalexOS v3.0 Expandable Left Command Rail */}
+      <Suspense fallback={<div className="hidden w-[256px] shrink-0 border-r border-outline-subtle bg-surface lg:block" />}>
+        <LeftRailNav
+          data={data}
+          activeFocus={activeFocus}
+          railCollapsed={railCollapsed}
+          simpleMode={simpleMode}
+          loading={loading}
+          syncing={syncing}
+          syncError={syncError}
+          onToggleRail={toggleRail}
+          onOpenPalette={openPalette}
+          onOpenShortcuts={openShortcuts}
+          onOpenSleep={() => setSleepOpen(true)}
+          onQuickSync={() => void handleQuickSync()}
+          onToggleSyncError={() => setErrorOpen((open) => !open)}
+          onQuickWater={handleQuickWater}
+          syncTriggerRef={syncTriggerRef}
+        />
+      </Suspense>
 
       {/* Main Content Workspace */}
       <div className="flex min-w-0 flex-1 flex-col">
@@ -905,7 +708,7 @@ function AppShellFrame({
           className="fixed inset-x-0 bottom-0 z-30 border-t border-outline-subtle bg-background/95 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-md lg:hidden"
         >
           <div className={`mx-auto grid max-w-md gap-1 ${simpleMode ? 'grid-cols-4' : 'grid-cols-5'}`}>
-            {visibleNavItems.map(({ href, mobileLabel, Icon }) => {
+            {visibleMobileNav.map(({ href, mobileLabel, Icon }) => {
               const active = href === '/' ? pathname === '/' : pathname.startsWith(href);
               return (
                 <Link

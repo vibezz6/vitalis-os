@@ -68,7 +68,7 @@ extension MenuBarPopoverView {
                         .foregroundStyle(ObsidianTokens.mutedText)
                     Spacer(minLength: 0)
                     Button("View All →") {
-                        onCommand(.openMainWindow(path: "/journal?view=snaps"))
+                        onCommand(.openMainWindow(path: "/snaps"))
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: 10, weight: .medium))
@@ -84,8 +84,8 @@ extension MenuBarPopoverView {
                     }
                 }
                 HStack(spacing: 12) {
-                    Button("Open in Journal") {
-                        onCommand(.openMainWindow(path: "/journal?view=snaps"))
+                    Button("Open Day Feed") {
+                        onCommand(.openMainWindow(path: "/snaps"))
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: 11, weight: .medium))

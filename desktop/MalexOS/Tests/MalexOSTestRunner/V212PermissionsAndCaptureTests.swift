@@ -350,6 +350,76 @@ enum V212PermissionsAndCaptureTests {
             ScreenOCRService.unmarkSnapSynced(saved.id.lowercased(), defaults: defaults)
             try t.expect(!ScreenOCRService.loadSyncedSnapIDs(defaults: defaults).contains(saved.id.lowercased()))
         }
+
+        t.test("v3.0 HUDTitleFormatter.nextAutopilotCue prioritizes harvest, late-night sleep, and MIT focus") {
+            let desktop = DesktopStatus.DesktopInfo(
+                connected: true, deviceId: "d1", label: "Mac", lastSeenAt: nil,
+                activeDeviceCount: 1, trackingPaused: false, presence: "active"
+            )
+            let whoop = DesktopStatus.WhoopInfo(connected: true, isStale: false, lastSyncedAt: nil, lastSyncErrorCode: nil)
+            let vitals = DesktopStatus.VitalsInfo(
+                dayDate: "2027-01-01", recoveryScore: 84, recoveryZone: .green,
+                hrvMs: 70, rhrBpm: 52, sleepMin: 460, sleepNeedMin: 450, sleepDebtMin: 0,
+                deepMin: 90, sleepStart: nil, sleepEnd: nil, strain: 8, illnessActive: false, isHistorical: false
+            )
+            let hydration = DesktopStatus.HydrationInfo(todayMl: 1500, goalMl: 3500, bottleSizeMl: 500, todayBottles: 3, goalBottles: 7)
+            let tasksWithMit = DesktopStatus.TasksInfo(
+                openMitCount: 1, openMitTitles: ["Ship v3"], mitPlanned: 1, mitCompleted: 0,
+                openMits: [DesktopStatus.OpenMitItem(id: "m1", title: "Ship v3", slot: 1)]
+            )
+            let habits = DesktopStatus.HabitsInfo(remaining: 0, items: [])
+            let wake = DesktopStatus.WakeBriefingInfo(ready: true, firstMorningSyncNeeded: false)
+
+            let harvestStatus = DesktopStatus(
+                ok: true, serverTime: "2027-01-01T15:00:00Z", todayDate: "2027-01-01",
+                timezone: "America/New_York", displayName: "Alex",
+                desktop: desktop, whoop: whoop, vitals: vitals, hydration: hydration,
+                focus: DesktopStatus.FocusInfo(active: nil, elapsedSec: 0, displayClock: nil, loggedMinToday: 0),
+                tasks: tasksWithMit, habits: habits,
+                todayMac: DesktopStatus.TodayMacRollup(
+                    dayDate: "2027-01-01", deepWorkMin: 40, shallowMin: 5, commsMin: 0,
+                    callMin: 0, distractionMin: 0, activeMin: 45, contextSwitches: 4, lateNightScreenMin: 0
+                ),
+                circadian: DesktopStatus.CircadianInfo(
+                    localHour: 10, isLateNight: false, sleepNeedMin: 450,
+                    suggestedWindDownAt: nil, lateNightScreenMin: 0, guardState: "clear"
+                ),
+                wakeBriefing: wake
+            )
+            let harvestCue = HUDTitleFormatter.nextAutopilotCue(status: harvestStatus)
+            try t.expectEqual(harvestCue?.cta, "Claim")
+
+            let lateStatus = DesktopStatus(
+                ok: true, serverTime: "2027-01-02T04:15:00Z", todayDate: "2027-01-01",
+                timezone: "America/New_York", displayName: "Alex",
+                desktop: desktop, whoop: whoop, vitals: vitals, hydration: hydration,
+                focus: DesktopStatus.FocusInfo(active: nil, elapsedSec: 0, displayClock: nil, loggedMinToday: 40),
+                tasks: tasksWithMit, habits: habits, todayMac: nil,
+                circadian: DesktopStatus.CircadianInfo(
+                    localHour: 23, isLateNight: true, sleepNeedMin: 450,
+                    suggestedWindDownAt: nil, lateNightScreenMin: 15, guardState: "watch"
+                ),
+                wakeBriefing: wake
+            )
+            let lateCue = HUDTitleFormatter.nextAutopilotCue(status: lateStatus)
+            try t.expectEqual(lateCue?.action, .enterSleepMode)
+            try t.expectEqual(lateCue?.isUrgent, true)
+
+            let mitStatus = DesktopStatus(
+                ok: true, serverTime: "2027-01-01T15:00:00Z", todayDate: "2027-01-01",
+                timezone: "America/New_York", displayName: "Alex",
+                desktop: desktop, whoop: whoop, vitals: vitals, hydration: hydration,
+                focus: DesktopStatus.FocusInfo(active: nil, elapsedSec: 0, displayClock: nil, loggedMinToday: 0),
+                tasks: tasksWithMit, habits: habits, todayMac: nil,
+                circadian: DesktopStatus.CircadianInfo(
+                    localHour: 10, isLateNight: false, sleepNeedMin: 450,
+                    suggestedWindDownAt: nil, lateNightScreenMin: 0, guardState: "clear"
+                ),
+                wakeBriefing: wake
+            )
+            let mitCue = HUDTitleFormatter.nextAutopilotCue(status: mitStatus)
+            try t.expectEqual(mitCue?.action, .focusMit(taskId: "m1", title: "Ship v3", minutes: 50))
+        }
     }
 }
 

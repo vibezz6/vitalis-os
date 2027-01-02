@@ -169,9 +169,18 @@ extension MenuBarPopoverView {
             let maxMinutes = max(topApps.map(\.minutes).max() ?? 1, 1)
             ObsidianSectionCard {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Mac Today")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(ObsidianTokens.mutedText)
+                    HStack {
+                        Text("Mac Today")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(ObsidianTokens.mutedText)
+                        Spacer(minLength: 0)
+                        Button("Live Activity →") {
+                            onCommand(.openMainWindow(path: "/activity"))
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(ObsidianTokens.secondaryText)
+                    }
                     HStack(spacing: 10) {
                         metric(label: "Deep work", value: HUDTitleFormatter.formatMacDuration(minutes: mac.deepWorkMin))
                         metric(label: "Active", value: HUDTitleFormatter.formatMacDuration(minutes: mac.activeMin))
