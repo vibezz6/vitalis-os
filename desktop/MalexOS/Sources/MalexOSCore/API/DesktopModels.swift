@@ -1507,6 +1507,9 @@ public struct DesktopSnapUploadRequest: Encodable, Equatable, Sendable {
     public let height: Int
     public let mimeType: String
     public let imageBase64: String
+    public let ocrBoxes: [NormalizedOCRBox]?
+    public let dhash: String?
+    public let clusterId: String?
 
     public init(
         id: String? = nil,
@@ -1520,7 +1523,10 @@ public struct DesktopSnapUploadRequest: Encodable, Equatable, Sendable {
         width: Int = 0,
         height: Int = 0,
         mimeType: String = "image/jpeg",
-        imageBase64: String
+        imageBase64: String,
+        ocrBoxes: [NormalizedOCRBox]? = nil,
+        dhash: String? = nil,
+        clusterId: String? = nil
     ) {
         self.id = id
         self.dayDate = dayDate
@@ -1534,6 +1540,9 @@ public struct DesktopSnapUploadRequest: Encodable, Equatable, Sendable {
         self.height = height
         self.mimeType = mimeType
         self.imageBase64 = imageBase64
+        self.ocrBoxes = ocrBoxes
+        self.dhash = dhash
+        self.clusterId = clusterId
     }
 }
 

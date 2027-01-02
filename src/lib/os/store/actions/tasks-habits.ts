@@ -365,6 +365,53 @@ export function createTasksHabitsActions(rt: OSStoreRuntime) {
     });
   };
 
+  const reorderTasks = async (ids: string[]) => {
+    if (ids.length === 0) return { ok: true, tasks: [] };
+    const tasks = rt.getData()?.tasks ?? [];
+    const byId = new Map(tasks.map((t) => [t.id, t]));
+    const nowIso = new Date().toISOString();
+    const optimistic: Task[] = [];
+    ids.forEach((id, idx) => {
+      const existing = byId.get(id);
+      if (existing) optimistic.push({ ...existing, sort_order: idx, updated_at: nowIso });
+    });
+    if (optimistic.length > 0) rt.overlays.upsertPendingTasks(optimistic);
+
+    return enqueueKeyed(taskQueues, 'reorder', async () => {
+      try {
+        const res = await fetch('/api/tasks', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'reorder', ids }),
+        });
+        if (res.status === 401) {
+          rt.pushLogin();
+          rt.overlays.clearPendingTasks(ids);
+          return { ok: false, error: 'Session expired.' };
+        }
+        const json = (await res.json().catch(() => ({}))) as {
+          tasks?: Task[];
+          error?: string;
+        };
+        if (!res.ok) {
+          rt.overlays.clearPendingTasks(ids);
+          return { ok: false, error: json.error || 'Could not reorder tasks.' };
+        }
+        const saved = json.tasks && json.tasks.length > 0 ? json.tasks : optimistic;
+        rt.setServerData((prev) =>
+          prev ? { ...prev, tasks: mergeTaskRows(prev.tasks, saved) } : prev,
+        );
+        rt.overlays.clearPendingTasks(ids);
+        rt.markMutated();
+        notifyDataSynced('task');
+        return { ok: true, tasks: saved };
+      } catch {
+        rt.overlays.clearPendingTasks(ids);
+        return { ok: false, error: 'Network error reordering tasks.' };
+      }
+    });
+  };
+
   const rolloverOpenTasks = async (todayDate?: string) => {
     const targetDay = todayDate || getClientTodayDate(rt.getServerData()?.timezone);
     return enqueueKeyed(taskQueues, 'rollover', async () => {
@@ -687,6 +734,7 @@ export function createTasksHabitsActions(rt: OSStoreRuntime) {
     setTaskPriority,
     updateTask,
     deleteTask,
+    reorderTasks,
     rolloverOpenTasks,
     createHabit,
     archiveHabit,

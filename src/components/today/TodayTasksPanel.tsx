@@ -1,6 +1,8 @@
 'use client';
 
-import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import type { Edge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge';
+import { GripVertical } from 'lucide-react';
 import { useOSActions, useOSData, useOSFocus } from '@/components/OSProvider';
 import {
   CARD_CLASS,
@@ -14,6 +16,13 @@ import {
 import { shiftDayDate } from '@/lib/analytics/insights';
 import { formatDateShort } from '@/lib/format';
 import { parseTaskNlpSync, preloadTaskDateParser } from '@/lib/tasks/nlp-parser';
+import {
+  bindPragmaticTaskRow,
+  monitorPragmaticTaskDrops,
+  reorderTasksByEdge,
+  reorderTasksByKeyboard,
+} from '@/lib/tasks/pragmatic-reorder';
+import { filterLowBatteryTasks } from '@/lib/v3/whoop-pacing';
 import type { Goal, Task } from '@/types/os';
 
 const CHECK_CLASS = `inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-on-surface transition-colors duration-100 ${FOCUS_CLASS}`;
@@ -120,7 +129,55 @@ function TaskMetaChips({
   );
 }
 
-export function TodayTasksPanel() {
+function DraggableInboxRow({
+  taskId,
+  onKeyboardMove,
+  children,
+}: {
+  taskId: string;
+  onKeyboardMove: (id: string, dir: 'up' | 'down') => void;
+  children: ReactNode;
+}) {
+  const rowRef = useRef<HTMLLIElement>(null);
+  const [closestEdge, setClosestEdge] = useState<Edge | null>(null);
+
+  useEffect(() => {
+    const el = rowRef.current;
+    if (!el) return;
+    return bindPragmaticTaskRow({
+      element: el,
+      taskId,
+      onEdgeChange: setClosestEdge,
+    });
+  }, [taskId]);
+
+  return (
+    <li
+      ref={rowRef}
+      onKeyDown={(event) => {
+        if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+        if (event.key === 'ArrowUp') {
+          event.preventDefault();
+          onKeyboardMove(taskId, 'up');
+        } else if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          onKeyboardMove(taskId, 'down');
+        }
+      }}
+      className={`relative transition-colors hover:bg-surface-container-low ${
+        closestEdge === 'top'
+          ? 'border-t-2 border-t-on-surface'
+          : closestEdge === 'bottom'
+            ? 'border-b-2 border-b-on-surface'
+            : ''
+      }`}
+    >
+      {children}
+    </li>
+  );
+}
+
+export function TodayTasksPanel({ lowBatteryOnly = false }: { lowBatteryOnly?: boolean } = {}) {
   const { data } = useOSData();
   const { activeFocus, startFocus } = useOSFocus();
   const {
@@ -129,6 +186,7 @@ export function TodayTasksPanel() {
     toggleTaskComplete,
     setTaskPriority,
     updateTask,
+    reorderTasks,
     rolloverOpenTasks,
     refresh,
   } = useOSActions();
@@ -186,7 +244,7 @@ export function TodayTasksPanel() {
 
   const inboxTasks = useMemo(() => {
     if (!data) return [];
-    return data.tasks
+    const base = data.tasks
       .filter(
         (task) =>
           task.status === 'todo' &&
@@ -194,7 +252,36 @@ export function TodayTasksPanel() {
           (task.scheduled_date == null || task.scheduled_date === todayDate),
       )
       .sort(sortInbox);
-  }, [data, todayDate]);
+    return lowBatteryOnly ? filterLowBatteryTasks(base) : base;
+  }, [data, lowBatteryOnly, todayDate]);
+
+  const commitInboxOrder = useCallback(
+    (nextList: Task[]) => {
+      const ids = nextList.map((item) => item.id);
+      if (ids.length > 0) {
+        void reorderTasks(ids);
+      }
+    },
+    [reorderTasks],
+  );
+
+  useEffect(() => {
+    if (inboxTasks.length < 2) return;
+    return monitorPragmaticTaskDrops((sourceId, targetId, edge) => {
+      const next = reorderTasksByEdge(inboxTasks, sourceId, targetId, edge);
+      if (next.some((item, idx) => item.id !== inboxTasks[idx]?.id)) {
+        commitInboxOrder(next);
+      }
+    });
+  }, [commitInboxOrder, inboxTasks]);
+
+  const handleInboxKeyboardMove = useCallback(
+    (taskId: string, dir: 'up' | 'down') => {
+      const next = reorderTasksByKeyboard(inboxTasks, taskId, dir);
+      if (next) commitInboxOrder(next);
+    },
+    [commitInboxOrder, inboxTasks],
+  );
 
   const doneToday = useMemo(() => {
     if (!data) return [];
@@ -982,7 +1069,12 @@ export function TodayTasksPanel() {
       ) : null}
 
       <div className="mt-5">
-        <h3 className="font-body text-[14px] font-semibold text-on-surface">Inbox</h3>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-body text-[14px] font-semibold text-on-surface">Inbox</h3>
+          <span className="font-mono text-[10px] text-on-surface-muted">
+            {lowBatteryOnly ? 'Low-Battery · ≤20m / ^shallow' : 'Drag or ⌥↑/⌥↓ to reorder'}
+          </span>
+        </div>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <input
             id="today-inbox-input"
@@ -1086,8 +1178,19 @@ export function TodayTasksPanel() {
               const goal = task.goal_id ? goalsById.get(task.goal_id) : undefined;
               const menuOpen = menuId === task.id;
               return (
-                <li key={task.id} className="hover:bg-surface-container-low">
+                <DraggableInboxRow
+                  key={task.id}
+                  taskId={task.id}
+                  onKeyboardMove={handleInboxKeyboardMove}
+                >
                   <div className="flex items-start gap-1">
+                    <span
+                      aria-hidden="true"
+                      title="Drag to reorder (or press ⌥↑ / ⌥↓)"
+                      className="inline-flex min-h-11 w-5 shrink-0 cursor-grab items-center justify-center text-on-surface-muted/60 hover:text-on-surface active:cursor-grabbing"
+                    >
+                      <GripVertical className="h-3.5 w-3.5" />
+                    </span>
                     <button
                       type="button"
                       role="checkbox"
@@ -1160,7 +1263,7 @@ export function TodayTasksPanel() {
                       </button>
                     </div>
                   ) : null}
-                </li>
+                </DraggableInboxRow>
               );
             })}
           </ul>

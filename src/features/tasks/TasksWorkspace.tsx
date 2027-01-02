@@ -22,8 +22,10 @@ export function TasksWorkspace({ data }: { data: OSPayload }) {
   const { rolloverOpenTasks } = useOSActions();
   const { showToast } = useToast();
   const [rolling, setRolling] = useState(false);
+  const [lowBatteryOnly, setLowBatteryOnly] = useState(false);
 
   const briefing = useMemo(() => computeAutopilotBriefing(data), [data]);
+  const pacing = briefing.pacingPlan;
   const todayDate = data.todayDate;
 
   const openTodayTasks = useMemo(() => {
@@ -151,6 +153,26 @@ export function TasksWorkspace({ data }: { data: OSPayload }) {
             />
           </div>
           <p className="font-body text-[12px] text-on-surface-muted">{budget.summary}</p>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-outline-subtle/60 pt-2">
+            <span className="font-mono text-[11px] text-on-surface-variant">
+              {pacing.headline}
+              {pacing.caffeineCutoffHint ? ` · ${pacing.caffeineCutoffHint}` : ''}
+            </span>
+            <button
+              type="button"
+              aria-pressed={lowBatteryOnly}
+              onClick={() => setLowBatteryOnly((v) => !v)}
+              className={`inline-flex min-h-7 items-center rounded-full border px-2.5 font-mono text-[11px] transition-colors ${
+                lowBatteryOnly
+                  ? 'border-outline bg-surface-container-high text-on-surface'
+                  : pacing.lowBatteryModeSuggested
+                    ? 'border-recovery-amber/50 bg-recovery-amber/10 text-recovery-amber hover:border-recovery-amber'
+                    : 'border-outline-subtle bg-surface-container-low text-on-surface-muted hover:text-on-surface'
+              }`}
+            >
+              {lowBatteryOnly ? 'Low-Battery Filter: On (≤20m ^shallow)' : 'Low-Battery Filter'}
+            </button>
+          </div>
         </div>
 
         <div className={`${CARD_CLASS} justify-between lg:col-span-5`}>
@@ -185,7 +207,7 @@ export function TasksWorkspace({ data }: { data: OSPayload }) {
         </div>
       </section>
 
-      <TodayTasksPanel />
+      <TodayTasksPanel lowBatteryOnly={lowBatteryOnly} />
     </div>
   );
 }

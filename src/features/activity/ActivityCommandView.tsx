@@ -23,6 +23,7 @@ import {
   SECONDARY_PILL_CLASS,
   TITLE_CLASS,
 } from '@/components/ui/tokens';
+import { ActivitySwimlaneGantt } from '@/components/activity/ActivitySwimlaneGantt';
 import { AttentionPulseCard } from '@/features/lockin/AttentionPulseCard';
 import { formatLastSyncedCompact, formatMinutes } from '@/lib/format';
 import { computeActivityIntelligence } from '@/lib/v3/autopilot';
@@ -446,7 +447,12 @@ export function ActivityCommandView({
         </article>
       </section>
 
-      {/* Detailed Block Timeline + WHOOP Physiology Link */}
+      {/* 24-Hour Swimlane Gantt + Detailed Block Timeline + WHOOP Physiology Link */}
+      <ActivitySwimlaneGantt
+        blocks={data.desktopActivity?.blocks ?? []}
+        dayDate={data.todayDate}
+        timezone={data.timezone}
+      />
       <AttentionPulseCard />
       <MacFocusPhysiologyCard
         todayDate={data.todayDate}

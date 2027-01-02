@@ -3,6 +3,7 @@
 import { useId, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { useOSActions } from '@/components/OSProvider';
+import { VolumeSparkline } from '@/components/workout/VolumeSparkline';
 import { formatDateRelative } from '@/lib/format';
 import type {
   ExerciseUnit,
@@ -485,8 +486,13 @@ export function RecentSessions({
                             <p className="flex flex-wrap items-baseline gap-x-2 font-body text-[13px] font-medium text-on-surface">
                               <span>{group.name}</span>
                               {trajectory ? (
-                                <span className="font-mono text-[12px] font-normal tabular-nums text-on-surface-muted">
-                                  {formatEst1rmCaption(trajectory)}
+                                <span className="inline-flex items-center gap-2 font-mono text-[12px] font-normal tabular-nums text-on-surface-muted">
+                                  <span>{formatEst1rmCaption(trajectory)}</span>
+                                  <VolumeSparkline
+                                    values={trajectory.points.map((pt) => pt.est1rm)}
+                                    width={68}
+                                    height={18}
+                                  />
                                 </span>
                               ) : null}
                             </p>

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { sanitizeAppName, sanitizeDomain } from '@/lib/desktop/schemas';
 import type { Database } from '@/types/database';
-import type { DesktopSnapItem } from '@/types/os';
+import type { DesktopSnapItem, DesktopSnapOcrBox } from '@/types/os';
 
 export const DESKTOP_SNAPS_BUCKET = 'desktop-snaps';
 export const MAX_SNAP_BYTES = 4_500_000;
@@ -120,6 +120,21 @@ export const DesktopSnapJsonUploadSchema = z
     height: z.number().int().min(0).max(16_384).optional().default(0),
     mimeType: z.enum(SNAP_ALLOWED_MIMES).optional(),
     imageBase64: z.string().min(16).max(7_000_000),
+    ocrBoxes: z
+      .array(
+        z.object({
+          t: z.string().max(400),
+          x: z.number().min(0).max(1),
+          y: z.number().min(0).max(1),
+          w: z.number().min(0).max(1),
+          h: z.number().min(0).max(1),
+        }),
+      )
+      .max(250)
+      .nullable()
+      .optional(),
+    dhash: z.string().regex(/^[0-9a-fA-F]{16}$/).nullable().optional(),
+    clusterId: z.string().trim().max(80).nullable().optional(),
   })
   .strict();
 
@@ -157,7 +172,20 @@ export function normalizeSnapMetadata(input: {
 
 type SnapRow = Database['public']['Tables']['desktop_snaps']['Row'];
 
-export function toDesktopSnapItem(row: SnapRow): DesktopSnapItem {
+export function toDesktopSnapItem(
+  row: SnapRow & { ocr_boxes?: unknown; dhash?: string | null; cluster_id?: string | null },
+): DesktopSnapItem {
+  const ocrBoxes = Array.isArray(row.ocr_boxes)
+    ? (row.ocr_boxes as unknown as DesktopSnapOcrBox[]).filter(
+        (b) =>
+          b &&
+          typeof b.t === "string" &&
+          typeof b.x === "number" &&
+          typeof b.y === "number" &&
+          typeof b.w === "number" &&
+          typeof b.h === "number",
+      )
+    : null;
   return {
     id: row.id,
     dayDate: row.day_date,
@@ -172,5 +200,8 @@ export function toDesktopSnapItem(row: SnapRow): DesktopSnapItem {
     height: row.height,
     byteSize: row.byte_size,
     imageUrl: `/api/desktop/snaps/${row.id}/image`,
+    ocrBoxes,
+    dhash: row.dhash ?? null,
+    clusterId: row.cluster_id ?? null,
   };
 }

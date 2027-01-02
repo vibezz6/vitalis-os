@@ -22,7 +22,7 @@ import { getDesktopOrSessionOwner, isUuid } from '@/lib/supabase/desktop-auth';
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const SNAP_COLUMNS =
-  'id, user_id, day_date, captured_at, source_app, domain, note, ocr_excerpt, destination, storage_path, mime_type, width, height, byte_size, created_at, updated_at';
+  'id, user_id, day_date, captured_at, source_app, domain, note, ocr_excerpt, ocr_boxes, dhash, cluster_id, destination, storage_path, mime_type, width, height, byte_size, created_at, updated_at';
 
 function parseDestination(raw: unknown): SnapDestination {
   if (typeof raw === 'string' && (SNAP_DESTINATIONS as readonly string[]).includes(raw)) {
@@ -107,6 +107,9 @@ export async function POST(request: Request) {
     let domainInput: string | null | undefined;
     let noteInput: string | null | undefined;
     let ocrExcerptInput: string | null | undefined;
+    let ocrBoxesInput: Array<{ t: string; x: number; y: number; w: number; h: number }> | null = null;
+    let dhashInput: string | null = null;
+    let clusterIdInput: string | null = null;
     let destination: SnapDestination = source === 'desktop' ? 'journal' : 'web';
     let width = 0;
     let height = 0;
@@ -164,6 +167,9 @@ export async function POST(request: Request) {
       domainInput = data.domain;
       noteInput = data.note;
       ocrExcerptInput = data.ocrExcerpt;
+      ocrBoxesInput = data.ocrBoxes ?? null;
+      dhashInput = data.dhash ?? null;
+      clusterIdInput = data.clusterId ?? null;
       destination = data.destination;
       width = data.width;
       height = data.height;
@@ -240,6 +246,9 @@ export async function POST(request: Request) {
           domain: meta.domain,
           note: meta.note,
           ocr_excerpt: meta.ocrExcerpt,
+          ocr_boxes: ocrBoxesInput,
+          dhash: dhashInput,
+          cluster_id: clusterIdInput,
           destination,
           storage_path: storagePath,
           mime_type: detectedMime,

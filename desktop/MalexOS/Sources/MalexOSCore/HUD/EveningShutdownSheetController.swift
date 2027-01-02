@@ -45,7 +45,7 @@ public final class EveningShutdownSheetController: NSObject, NSWindowDelegate {
 
         let view = EveningShutdownSheetView(
             model: model,
-            onInsertMacSummary: { [weak self] in self?.insertMacSummary() },
+            onInsertMacSummary: { [weak self] in self?.insertEvidenceSummary() },
             onHarvest: { [weak self] in self?.harvestUnlogged() },
             onCloseDay: { [weak self] in self?.closeDay() },
             onCancel: { [weak self] in self?.dismiss() }
@@ -91,15 +91,44 @@ public final class EveningShutdownSheetController: NSObject, NSWindowDelegate {
         panel.setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
     }
 
-    private func insertMacSummary() {
-        guard let mac = model.todayMac else { return }
-        let summary = HUDTitleFormatter.macEveningSummary(todayMac: mac)
+    private func insertEvidenceSummary() {
+        let summary = model.evidenceReviewDraft
+        guard !summary.isEmpty else { return }
         let trimmed = model.wins.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             model.wins = summary
         } else if !trimmed.contains(summary) {
-            model.wins = "\(trimmed) \(summary)"
+            model.wins = "\(trimmed)\n\(summary)"
         }
+    }
+
+    /// Pure deterministic evidence-backed 3-bullet review from real DesktopStatus counters (zero hallucination).
+    nonisolated public static func buildEvidenceReview(
+        mitCompleted: Int,
+        mitPlanned: Int,
+        loggedFocusMin: Int,
+        macDeepWorkMin: Int,
+        recoveryScore: Double?
+    ) -> String {
+        var bullets: [String] = []
+        if mitPlanned > 0 {
+            bullets.append("• Shipped: \(mitCompleted)/\(mitPlanned) Top-3 MITs completed.")
+        } else {
+            bullets.append("• Shipped: Focused execution logged.")
+        }
+        var energyParts: [String] = []
+        if let rec = recoveryScore {
+            energyParts.append("\(Int(rec.rounded()))% WHOOP recovery")
+        }
+        let focusTotal = max(loggedFocusMin, macDeepWorkMin)
+        if focusTotal > 0 {
+            energyParts.append("\(focusTotal)m deep work")
+        }
+        if !energyParts.isEmpty {
+            bullets.append("• Energy & Focus: \(energyParts.joined(separator: " · ")).")
+        }
+        bullets.append("• Tomorrow: Lock in #1 MIT before opening tabs.")
+        return bullets.joined(separator: "\n")
     }
 
     private func harvestUnlogged() {
@@ -182,6 +211,8 @@ final class EveningShutdownModel: ObservableObject {
     @Published var dayRating: Int?
     @Published var energyLevel: Int?
     @Published var todayMac: DesktopStatus.TodayMacRollup?
+    @Published var evidenceStrip: String = ""
+    @Published var evidenceReviewDraft: String = ""
     @Published var unloggedDeepWorkMin: Int = 0
     @Published var isSaving: Bool = false
     @Published var feedback: String?
@@ -199,8 +230,27 @@ final class EveningShutdownModel: ObservableObject {
         todayMac = status?.todayMac
         if let status {
             unloggedDeepWorkMin = HUDTitleFormatter.unloggedDeepWorkMinutes(status: status)
+            let mitDone = status.tasks.mitCompleted
+            let mitPlan = max(status.tasks.mitPlanned, mitDone + status.tasks.openMitCount)
+            let focusMin = status.focus.loggedMinToday ?? 0
+            let macDeep = Int((status.todayMac?.deepWorkMin ?? 0).rounded())
+            let rec = status.vitals.recoveryScore
+            var chips: [String] = []
+            chips.append("MIT \(mitDone)/\(max(mitPlan, 3))")
+            if max(focusMin, macDeep) > 0 { chips.append("\(max(focusMin, macDeep))m focus") }
+            if let rec { chips.append("\(Int(rec.rounded()))% WHOOP") }
+            evidenceStrip = chips.joined(separator: " · ")
+            evidenceReviewDraft = EveningShutdownSheetController.buildEvidenceReview(
+                mitCompleted: mitDone,
+                mitPlanned: mitPlan,
+                loggedFocusMin: focusMin,
+                macDeepWorkMin: macDeep,
+                recoveryScore: rec
+            )
         } else {
             unloggedDeepWorkMin = 0
+            evidenceStrip = ""
+            evidenceReviewDraft = ""
         }
         isSaving = false
         feedback = nil
@@ -269,7 +319,12 @@ struct EveningShutdownSheetView: View {
                 Text("Close the Day")
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(ObsidianTokens.primaryText)
-                if let mac = model.todayMac {
+                if !model.evidenceStrip.isEmpty {
+                    Text(model.evidenceStrip)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(ObsidianTokens.mutedText)
+                        .lineLimit(1)
+                } else if let mac = model.todayMac {
                     Text(HUDTitleFormatter.macEveningSummary(todayMac: mac))
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .foregroundStyle(ObsidianTokens.mutedText)
@@ -277,8 +332,8 @@ struct EveningShutdownSheetView: View {
                 }
             }
             Spacer(minLength: 0)
-            if model.todayMac != nil {
-                Button("Insert Mac summary", action: onInsertMacSummary)
+            if !model.evidenceReviewDraft.isEmpty {
+                Button("Insert 3-Bullet Review", action: onInsertMacSummary)
                     .buttonStyle(ObsidianPillButtonStyle(minHeight: 22))
             }
             if model.unloggedDeepWorkMin >= 25 {

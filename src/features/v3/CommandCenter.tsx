@@ -497,6 +497,13 @@ export function CommandCenter({
                 </div>
               </dl>
 
+              <p className="font-mono text-[11px] text-on-surface-muted">
+                {briefing.pacingPlan.headline}
+                {briefing.pacingPlan.hrv7dAvg != null && briefing.pacingPlan.hrv14dAvg != null
+                  ? ` · HRV 7d ${Math.round(briefing.pacingPlan.hrv7dAvg)} vs 14d ${Math.round(briefing.pacingPlan.hrv14dAvg)} ms`
+                  : ''}
+              </p>
+
               {illness?.active ? (
                 <p className="rounded-xl border border-recovery-amber/35 bg-recovery-amber/10 px-3 py-2 font-body text-[12px] text-recovery-amber">
                   {illness.consecutiveNights}-night physiological shift — keep blocks light.

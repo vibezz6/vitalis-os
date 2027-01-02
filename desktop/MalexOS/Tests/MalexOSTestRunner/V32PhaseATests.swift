@@ -12,21 +12,16 @@ enum V32PhaseATests {
         }
 
         runner.test("v3.2 LockInSessionEngine parks intrusive thoughts cleanly and resets on finish") {
-            let group = DispatchGroup()
-            group.enter()
-            var capturedCount = 0
-            var afterFinishCount = -1
-            Task { @MainActor in
+            let (capturedCount, afterFinishCount) = MainActor.assumeIsolated { () -> (Int, Int) in
                 let engine = LockInSessionEngine()
                 _ = engine.start(customSubject: "Deep coding")
                 _ = engine.parkThought("   Check PR #42   ")
                 _ = engine.parkThought("   ")
-                capturedCount = engine.parkingLotNotes.count
+                let c1 = engine.parkingLotNotes.count
                 _ = engine.finish()
-                afterFinishCount = engine.parkingLotNotes.count
-                group.leave()
+                let c2 = engine.parkingLotNotes.count
+                return (c1, c2)
             }
-            group.wait()
             try runner.expectEqual(capturedCount, 1)
             try runner.expectEqual(afterFinishCount, 0)
         }
@@ -94,6 +89,36 @@ enum V32PhaseATests {
             let res4 = SnapPrivacyRedactor.redactTextOnly(cardLine)
             try runner.expect(res4.text.contains("[REDACTED:PII]"))
             try runner.expect(!res4.text.contains("4111"))
+        }
+
+        runner.test("v3.3 DesktopSnapUploadRequest encodes ocrBoxes, dhash, and clusterId") {
+            let req = DesktopSnapUploadRequest(
+                dayDate: "2027-01-02",
+                capturedAt: "2027-01-02T14:00:00Z",
+                sourceApp: "Cursor",
+                imageBase64: "AQIDBAUGBwgJCgsMDQ4PEA==",
+                ocrBoxes: [NormalizedOCRBox(t: "let x = 1", x: 0.1, y: 0.2, w: 0.3, h: 0.04)],
+                dhash: "0123456789abcdef",
+                clusterId: "cl-abc12345"
+            )
+            let data = try JSONEncoder().encode(req)
+            let json = String(data: data, encoding: .utf8) ?? ""
+            try runner.expect(json.contains("\"dhash\":\"0123456789abcdef\""), "missing dhash")
+            try runner.expect(json.contains("\"clusterId\":\"cl-abc12345\""), "missing clusterId")
+            try runner.expect(json.contains("\"ocrBoxes\""), "missing ocrBoxes")
+        }
+
+        runner.test("v3.3 EveningShutdownSheetController builds deterministic 3-bullet evidence review") {
+            let review = EveningShutdownSheetController.buildEvidenceReview(
+                mitCompleted: 2,
+                mitPlanned: 3,
+                loggedFocusMin: 95,
+                macDeepWorkMin: 120,
+                recoveryScore: 84
+            )
+            try runner.expect(review.contains("2/3 Top-3 MITs"), "missing MIT ratio")
+            try runner.expect(review.contains("84% WHOOP recovery"), "missing WHOOP")
+            try runner.expect(review.contains("120m deep work"), "missing deep work minutes")
         }
     }
 }

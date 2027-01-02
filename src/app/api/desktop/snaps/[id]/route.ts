@@ -8,7 +8,7 @@ import {
 import { getDesktopOrSessionOwner, isUuid } from '@/lib/supabase/desktop-auth';
 
 const SNAP_COLUMNS =
-  'id, user_id, day_date, captured_at, source_app, domain, note, ocr_excerpt, destination, storage_path, mime_type, width, height, byte_size, created_at, updated_at';
+  'id, user_id, day_date, captured_at, source_app, domain, note, ocr_excerpt, ocr_boxes, dhash, cluster_id, destination, storage_path, mime_type, width, height, byte_size, created_at, updated_at';
 
 export async function PATCH(
   request: Request,

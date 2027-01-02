@@ -52,6 +52,16 @@ const ExperimentsPanel = dynamic(
   },
 );
 
+const WhoopDeepWorkRecharts = dynamic(
+  () => import('@/components/charts/WhoopDeepWorkRecharts'),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-72 animate-pulse rounded-2xl border border-outline-subtle bg-surface" />
+    ),
+  },
+);
+
 const DeepLabSection = dynamic(
   () => import('@/features/charts/DeepLabCharts').then((m) => m.DeepLabSection),
   {
@@ -356,7 +366,9 @@ function ChartsContent({
           />
         </>
       ) : (
-        <DeepLabSection
+        <>
+          <WhoopDeepWorkRecharts data={data} />
+          <DeepLabSection
           data={data}
           insights={insights}
           days={days}
@@ -367,6 +379,7 @@ function ChartsContent({
           navigableDates={navigableDates}
           onSelectDate={setChosenDate}
         />
+        </>
       )}
     </div>
   );

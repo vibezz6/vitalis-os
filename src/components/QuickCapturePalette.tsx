@@ -26,6 +26,7 @@ import {
   PRIMARY_PILL_CLASS,
   SEGMENTED_WRAP_CLASS,
 } from '@/components/ui/tokens';
+import { shiftDayDate } from '@/lib/analytics/insights';
 import { formatDateShort, getClientTodayDate } from '@/lib/format';
 import { DEFAULT_LOCK_IN_PRESETS, sanitizeLockInPresets } from '@/lib/lockin/presets';
 import { buildSearchIndex, querySearchIndex, type OSSearchResult } from '@/lib/os/search';
@@ -173,6 +174,27 @@ function taskCaptureTitle(text: string): string | null {
   return null;
 }
 
+function parseDecisionQuickCapture(text: string): { title: string; choice: string } | null {
+  const match = /^(?:\/decision|decision:|dec:)\s+(.+)$/i.exec(text.trim());
+  if (!match) return null;
+  const body = match[1].trim();
+  if (!body) return null;
+  const [rawTitle, ...rest] = body.split('|');
+  const title = rawTitle.trim().slice(0, 160);
+  const choice = (rest.join('|').trim() || title).slice(0, 400);
+  return title ? { title, choice } : null;
+}
+
+type DeepArchiveResult = {
+  kind: string;
+  source_id: string;
+  title: string;
+  snippet: string;
+  day_date: string | null;
+  href: string;
+  score: number;
+};
+
 function commandMatches(label: string, query: string): boolean {
   const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return true;
@@ -268,6 +290,7 @@ export function QuickCapturePalette({
     useOSFocus();
   const {
     appendQuickBullet,
+    createDecision,
     createTask,
     createVaultItem,
     logWater,
@@ -289,6 +312,7 @@ export function QuickCapturePalette({
   const [note, setNote] = useState('');
   const [noteError, setNoteError] = useState<string | null>(null);
   const [noteSaved, setNoteSaved] = useState(false);
+  const [decisionSaved, setDecisionSaved] = useState(false);
   const [addAsTop3, setAddAsTop3] = useState(true);
   const [taskGoalId, setTaskGoalId] = useState('');
   const [taskSavedAs, setTaskSavedAs] = useState<'top3' | 'inbox' | null>(null);
@@ -307,6 +331,9 @@ export function QuickCapturePalette({
   const [finishOpen, setFinishOpen] = useState(false);
   const [focusRating, setFocusRating] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [archiveResults, setArchiveResults] = useState<DeepArchiveResult[]>([]);
+  const [archiveLoading, setArchiveLoading] = useState(false);
+  const [archiveQueriedFor, setArchiveQueriedFor] = useState('');
   const [commandError, setCommandError] = useState<string | null>(null);
   const [listening, setListening] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -352,6 +379,7 @@ export function QuickCapturePalette({
   const liveFocusClock = Boolean(open && liveFocus);
   const nowMs = useLiveNowMs(liveFocusClock);
   const pendingTaskTitle = mode === 'note' ? taskCaptureTitle(note) : null;
+  const pendingDecision = mode === 'note' ? parseDecisionQuickCapture(note) : null;
   const parsedTask = useMemo(() => {
     void chronoReady;
     if (mode !== 'task' || !note.trim()) return null;
@@ -624,7 +652,11 @@ export function QuickCapturePalette({
     setFocusShort(false);
     setFinishOpen(false);
     setFocusRating(null);
+    setDecisionSaved(false);
     setSearchQuery('');
+    setArchiveResults([]);
+    setArchiveLoading(false);
+    setArchiveQueriedFor('');
     setCommandError(null);
     stopDictation();
   }
@@ -739,14 +771,57 @@ export function QuickCapturePalette({
     captureUrl(url);
   }
 
+  function runDeepArchiveSearch(rawQuery: string) {
+    const q = rawQuery.trim();
+    if (q.length < 2) return;
+    setArchiveLoading(true);
+    setCommandError(null);
+    setArchiveQueriedFor(q);
+    void fetch(`/api/search/hybrid?q=${encodeURIComponent(q)}&limit=12`, { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) throw new Error('Archive search unavailable.');
+        const body = (await res.json()) as { results?: DeepArchiveResult[] };
+        setArchiveResults(Array.isArray(body.results) ? body.results : []);
+      })
+      .catch((err: unknown) => {
+        setArchiveResults([]);
+        setCommandError(err instanceof Error ? err.message : 'Archive search failed.');
+      })
+      .finally(() => {
+        setArchiveLoading(false);
+      });
+  }
+
   function saveNote() {
     if (!data || !todayDate) return;
     stopDictation();
     const text = note.trim();
     if (!text) return;
 
+    const decision = parseDecisionQuickCapture(text);
+    if (decision) {
+      setNote('');
+      setNoteError(null);
+      setNoteSaved(false);
+      setDecisionSaved(true);
+      void createDecision({
+        decided_date: todayDate,
+        title: decision.title,
+        choice: decision.choice,
+        review_date: shiftDayDate(todayDate, 30),
+        confidence: 3,
+      }).then((result) => {
+        if (result.ok) return;
+        setNote((current) => (current === '' ? text : current));
+        setDecisionSaved(false);
+        setNoteError(result.error || 'Could not log decision.');
+      });
+      return;
+    }
+
     setNote('');
     setNoteError(null);
+    setDecisionSaved(false);
     setNoteSaved(true);
 
     void appendQuickBullet(todayDate, text).then((result) => {
@@ -994,12 +1069,16 @@ export function QuickCapturePalette({
                   value={searchQuery}
                   onValueChange={(value) => {
                     setSearchQuery(value);
+                    if (archiveResults.length > 0 || archiveQueriedFor) {
+                      setArchiveResults([]);
+                      setArchiveQueriedFor('');
+                    }
                     if (commandError) setCommandError(null);
                   }}
                   className={`${INPUT_CLASS} min-h-12 text-[16px] sm:text-[15px]`}
                 />
                 <Command.List className="flex max-h-80 flex-col gap-1 overflow-y-auto">
-                  {searchRows.length === 0 ? (
+                  {searchRows.length === 0 && archiveResults.length === 0 && deferredSearchQuery.trim().length < 2 ? (
                     <Command.Empty className="px-1 py-2 font-body text-[12px] text-on-surface-muted">
                       {searchQuery.trim() ? 'No matches' : 'No commands available'}
                     </Command.Empty>
@@ -1046,6 +1125,89 @@ export function QuickCapturePalette({
                       </Command.Group>
                     ))
                   )}
+                  {deferredSearchQuery.trim().length >= 2 &&
+                  parseDecisionQuickCapture(deferredSearchQuery) &&
+                  todayDate ? (
+                    <Command.Group
+                      heading="Quick Log"
+                      className="**:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:pt-2 **:[[cmdk-group-heading]]:pb-1 **:[[cmdk-group-heading]]:font-body **:[[cmdk-group-heading]]:text-[11px] **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:tracking-wide **:[[cmdk-group-heading]]:text-on-surface-muted"
+                    >
+                      <Command.Item
+                        value="cmd-log-decision-inline"
+                        onSelect={() => {
+                          const parsed = parseDecisionQuickCapture(deferredSearchQuery);
+                          if (!parsed || !todayDate) return;
+                          void createDecision({
+                            decided_date: todayDate,
+                            title: parsed.title,
+                            choice: parsed.choice,
+                            review_date: shiftDayDate(todayDate, 30),
+                            confidence: 3,
+                          }).then((res) => {
+                            if (res.ok) {
+                              router.push('/journal?view=decisions');
+                              close();
+                            } else {
+                              setCommandError(res.error || 'Could not log decision.');
+                            }
+                          });
+                        }}
+                        className={`flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2 text-left text-on-surface-variant transition-colors duration-100 select-none hover:bg-surface-container-low data-[selected=true]:bg-surface-container-high data-[selected=true]:text-on-surface ${FOCUS_CLASS}`}
+                      >
+                        <span className="min-w-0 flex-1 truncate font-body text-[14px]">
+                          Log Decision: “{parseDecisionQuickCapture(deferredSearchQuery)?.title}”
+                        </span>
+                        <span className={KEYCAP_CLASS}>30d review</span>
+                      </Command.Item>
+                    </Command.Group>
+                  ) : null}
+                  {deferredSearchQuery.trim().length >= 2 ? (
+                    <Command.Group
+                      heading="Deep Archive"
+                      className="**:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:pt-2 **:[[cmdk-group-heading]]:pb-1 **:[[cmdk-group-heading]]:font-body **:[[cmdk-group-heading]]:text-[11px] **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:tracking-wide **:[[cmdk-group-heading]]:text-on-surface-muted"
+                    >
+                      <Command.Item
+                        value="cmd-search-deep-archive"
+                        onSelect={() => runDeepArchiveSearch(deferredSearchQuery)}
+                        className={`flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2 text-left text-on-surface-variant transition-colors duration-100 select-none hover:bg-surface-container-low data-[selected=true]:bg-surface-container-high data-[selected=true]:text-on-surface ${FOCUS_CLASS}`}
+                      >
+                        <span className="min-w-0 flex-1 truncate font-body text-[13px]">
+                          {archiveLoading
+                            ? 'Searching full Postgres archive…'
+                            : `Search full archive for “${deferredSearchQuery.trim()}”`}
+                        </span>
+                        <span className={KEYCAP_CLASS}>Archive</span>
+                      </Command.Item>
+                      {archiveResults.map((hit) => (
+                        <Command.Item
+                          key={`archive-${hit.kind}-${hit.source_id}`}
+                          value={`archive-${hit.kind}-${hit.source_id}`}
+                          onSelect={() => {
+                            router.push(hit.href);
+                            close();
+                          }}
+                          className={`flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2 text-left text-on-surface-variant transition-colors duration-100 select-none hover:bg-surface-container-low data-[selected=true]:bg-surface-container-high data-[selected=true]:text-on-surface ${FOCUS_CLASS}`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate font-body text-[14px] text-on-surface">{hit.title}</p>
+                            {hit.snippet ? (
+                              <p className="truncate font-body text-[11px] text-on-surface-muted">
+                                {hit.snippet}
+                              </p>
+                            ) : null}
+                          </div>
+                          <span className={KEYCAP_CLASS}>{hit.kind}</span>
+                        </Command.Item>
+                      ))}
+                      {!archiveLoading &&
+                      archiveQueriedFor === deferredSearchQuery.trim() &&
+                      archiveResults.length === 0 ? (
+                        <p className="px-3 py-1.5 font-body text-[12px] text-on-surface-muted">
+                          No historical archive matches.
+                        </p>
+                      ) : null}
+                    </Command.Group>
+                  ) : null}
                 </Command.List>
                 {commandError ? (
                   <p role="alert" className="font-body text-[12px] text-on-surface-variant">
@@ -1152,7 +1314,7 @@ export function QuickCapturePalette({
                   autoComplete="off"
                   autoFocus
                   placeholder={
-                    mode === 'task' ? 'Add a task… #project ~30m ^deep tomorrow' : 'Drop a quick note… use #tags to organize'
+                    mode === 'task' ? 'Add a task… #project ~30m ^deep tomorrow' : 'Drop a quick note… #tags or decision: Title | Choice'
                   }
                   value={note}
                   onChange={(event) => {
@@ -1203,6 +1365,11 @@ export function QuickCapturePalette({
             {listening ? (
               <p role="status" className="font-body text-[12px] text-on-surface-muted">
                 Listening…
+              </p>
+            ) : null}
+            {mode === 'note' && pendingDecision ? (
+              <p className="inline-flex w-fit items-center gap-1.5 rounded-full border border-outline bg-surface-container-low px-3 py-1 font-mono text-[11px] text-on-surface-variant">
+                Decision log · “{pendingDecision.title}” · 30d review
               </p>
             ) : null}
             {mode === 'note' && pendingTaskTitle != null ? (
@@ -1261,6 +1428,18 @@ export function QuickCapturePalette({
                 ) : null}
                 <HorizonSelect goals={activeGoals} value={taskGoalId} onChange={setTaskGoalId} />
               </div>
+            ) : null}
+            {mode === 'note' && decisionSaved ? (
+              <p className="font-body text-[12px] text-on-surface-variant">
+                Decision logged with 30-day review reminder{' '}
+                <Link
+                  href="/journal?view=decisions"
+                  onClick={close}
+                  className={`inline-flex min-h-11 items-center text-on-surface underline-offset-2 hover:underline ${FOCUS_CLASS}`}
+                >
+                  Open Decisions →
+                </Link>
+              </p>
             ) : null}
             {mode === 'note' && noteSaved && todayDate ? (
               <p className="font-body text-[12px] text-on-surface-variant">

@@ -65,6 +65,11 @@ import {
 } from '@/lib/os/store/runtime';
 import { usePendingOverlays } from '@/lib/os/store/usePendingOverlays';
 import { createOSDomainStore } from '@/lib/os/store/create-store';
+import {
+  clearCacheEntry,
+  persistCacheEntry,
+  restoreCacheEntry,
+} from '@/lib/cache/idb-query-cache';
 import { writeStoredSimpleMode } from '@/lib/ui/simple-mode';
 import { postDesktopBridgeMessage } from '@/lib/desktop/bridge';
 import type {
@@ -288,6 +293,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
         }
         setServerData(payload);
         setError(null);
+        void persistCacheEntry('os-snapshot:v1', payload).catch(() => {});
       } catch (err) {
         if (controller.signal.aborted || seq !== fetchSeqRef.current) return;
         setError(err instanceof Error ? err.message : 'Unable to load MalexOS data');
@@ -432,6 +438,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       setServerData((prev) => prev ?? payload);
       setLoading(false);
       setError(null);
+      void persistCacheEntry('os-snapshot:v1', payload).catch(() => {});
       if (!payload.profile.timezone && getClientTimeZone() !== payload.timezone) {
         void fetchOS(true);
       }
@@ -520,10 +527,27 @@ export function OSProvider({ children }: { children: ReactNode }) {
     writeLocalActiveFocus(null);
     writeDismissedFocusId(null);
     writeUnconfirmedFocusId(null);
+    void clearCacheEntry('os-snapshot:v1').catch(() => {});
     setServerData(null);
     routerRef.current.push('/login');
     routerRef.current.refresh();
   }, []);
+
+  // Instant cold-boot IndexedDB cache hydration before network settles (single-user offline-first polish)
+  useEffect(() => {
+    if (isPublicRoute || hydratedFromServerRef.current || serverDataRef.current) return;
+    let active = true;
+    void restoreCacheEntry<OSPayload>('os-snapshot:v1', 1000 * 60 * 60 * 24 * 3)
+      .then((cached) => {
+        if (!active || !cached || hydratedFromServerRef.current || serverDataRef.current) return;
+        setServerData((prev) => prev ?? cached);
+        setLoading(false);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isPublicRoute]);
 
   // Initial load on protected routes (waits for streamed SSR bootstrap on first paint; fetches immediately on client nav)
   useEffect(() => {
@@ -910,6 +934,7 @@ export function OSProvider({ children }: { children: ReactNode }) {
       setTaskPriority: domainActions.setTaskPriority,
       updateTask: domainActions.updateTask,
       deleteTask: domainActions.deleteTask,
+      reorderTasks: domainActions.reorderTasks,
       rolloverOpenTasks: domainActions.rolloverOpenTasks,
       createHabit: domainActions.createHabit,
       archiveHabit: domainActions.archiveHabit,

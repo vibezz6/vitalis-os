@@ -189,6 +189,7 @@ export function DayHistorySnapsPanel({
   }>({ fromInitial: initialSnapId, id: initialSnapId });
   const [showAllTimeline, setShowAllTimeline] = useState(false);
   const [galleryQuery, setGalleryQuery] = useState('');
+  const [expandedClusters, setExpandedClusters] = useState<Set<string>>(() => new Set());
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const loading = loadedKey !== fetchKey;
@@ -335,6 +336,44 @@ export function DayHistorySnapsPanel({
     setSnaps((prev) => prev.filter((item) => item.id !== deletedId));
   }, []);
 
+  const toggleCluster = useCallback((clusterKey: string) => {
+    setExpandedClusters((prev) => {
+      const next = new Set(prev);
+      if (next.has(clusterKey)) next.delete(clusterKey);
+      else next.add(clusterKey);
+      return next;
+    });
+  }, []);
+
+  const collapseSnapsForGrid = useCallback(
+    (list: DesktopSnapItem[]) => {
+      const entries: Array<{ snap: DesktopSnapItem; clusterKey: string | null; hiddenCount: number }> = [];
+      const seenCluster = new Map<string, number>();
+      for (const snap of list) {
+        const cid = snap.clusterId;
+        if (!cid) {
+          entries.push({ snap, clusterKey: null, hiddenCount: 0 });
+          continue;
+        }
+        const key = `${snap.dayDate}:${cid}`;
+        const firstIdx = seenCluster.get(key);
+        if (firstIdx == null) {
+          seenCluster.set(key, entries.length);
+          entries.push({ snap, clusterKey: key, hiddenCount: 0 });
+        } else if (expandedClusters.has(key)) {
+          entries.push({ snap, clusterKey: key, hiddenCount: 0 });
+        } else {
+          entries[firstIdx] = {
+            ...entries[firstIdx],
+            hiddenCount: entries[firstIdx].hiddenCount + 1,
+          };
+        }
+      }
+      return entries;
+    },
+    [expandedClusters],
+  );
+
   const uploadControls = (
     <div className="flex flex-wrap items-center gap-1.5">
       <input
@@ -428,11 +467,14 @@ export function DayHistorySnapsPanel({
                   </span>
                 </div>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                  {daySnaps.map((snap) => (
+                  {collapseSnapsForGrid(daySnaps).map(({ snap, clusterKey, hiddenCount }) => (
                     <SnapThumbnailCard
                       key={snap.id}
                       snap={snap}
                       timezone={timezone}
+                      clusterHiddenCount={hiddenCount}
+                      clusterExpanded={clusterKey ? expandedClusters.has(clusterKey) : false}
+                      onToggleCluster={clusterKey ? () => toggleCluster(clusterKey) : undefined}
                       onOpen={() => setActiveSnapId(snap.id)}
                     />
                   ))}
@@ -687,32 +729,39 @@ function SnapThumbnailCard({
   snap,
   timezone,
   compact = false,
+  clusterHiddenCount = 0,
+  clusterExpanded = false,
+  onToggleCluster,
   onOpen,
 }: {
   snap: DesktopSnapItem;
   timezone: string;
   compact?: boolean;
+  clusterHiddenCount?: number;
+  clusterExpanded?: boolean;
+  onToggleCluster?: () => void;
   onOpen: () => void;
 }) {
   const caption = snap.note || snap.ocrExcerpt || snap.sourceApp;
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      className={`group flex flex-col overflow-hidden rounded-xl border border-outline-subtle bg-surface-container-low text-left transition-colors hover:border-outline ${FOCUS_CLASS}`}
-    >
-      <div className="relative aspect-[16/10] w-full overflow-hidden bg-surface-container-lowest">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={snap.imageUrl}
-          alt={caption}
-          loading="lazy"
-          className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
-        />
-        <span className="absolute right-1.5 bottom-1.5 rounded-md bg-black/70 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-on-surface">
-          {formatClock(snap.capturedAt, timezone)}
-        </span>
-      </div>
+    <div className="relative flex flex-col overflow-hidden rounded-xl border border-outline-subtle bg-surface-container-low transition-colors hover:border-outline">
+      <button
+        type="button"
+        onClick={onOpen}
+        className={`group flex flex-1 flex-col text-left ${FOCUS_CLASS}`}
+      >
+        <div className="relative aspect-[16/10] w-full overflow-hidden bg-surface-container-lowest">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={snap.imageUrl}
+            alt={caption}
+            loading="lazy"
+            className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
+          />
+          <span className="absolute right-1.5 bottom-1.5 rounded-md bg-black/70 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-on-surface">
+            {formatClock(snap.capturedAt, timezone)}
+          </span>
+        </div>
       <div className="flex flex-col gap-0.5 px-2.5 py-2">
         <p className="truncate font-body text-[12px] font-medium text-on-surface">
           {caption}
@@ -726,7 +775,17 @@ function SnapThumbnailCard({
             </span>
           </p>
         ) : null}
-      </div>
-    </button>
+        </div>
+      </button>
+      {onToggleCluster && (clusterHiddenCount > 0 || clusterExpanded) ? (
+        <button
+          type="button"
+          onClick={onToggleCluster}
+          className={`border-t border-outline-subtle/70 bg-surface px-2.5 py-1 text-left font-mono text-[10px] text-on-surface-muted hover:text-on-surface ${FOCUS_CLASS}`}
+        >
+          {clusterExpanded ? 'Collapse session stack' : `+${clusterHiddenCount} similar in session`}
+        </button>
+      ) : null}
+    </div>
   );
 }

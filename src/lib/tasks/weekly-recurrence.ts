@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { shiftDayDate } from '@/lib/analytics/insights';
 import { formatDateInTimeZone, isValidTimeZone } from '@/lib/format';
+import { computeNextOccurrenceServer } from '@/lib/tasks/recurrence-server';
 import type { Database } from '@/types/database';
 
 export type WeeklyRecurrenceClient = Pick<SupabaseClient<Database>, 'from'>;
@@ -47,24 +48,37 @@ function dayDelta(fromDate: string, toDate: string): number {
   );
 }
 
-async function loadUserToday(supabase: WeeklyRecurrenceClient, userId: string): Promise<string> {
+const ICAL_WEEKDAYS = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'] as const;
+
+async function loadUserTodayContext(
+  supabase: WeeklyRecurrenceClient,
+  userId: string,
+): Promise<{ today: string; timeZone: string }> {
   const { data: profile } = await supabase
     .from('profiles')
     .select('timezone')
     .eq('id', userId)
     .maybeSingle();
-  const tz = isValidTimeZone(profile?.timezone) ? profile.timezone : 'America/New_York';
-  return formatDateInTimeZone(new Date(), tz);
+  const timeZone = isValidTimeZone(profile?.timezone) ? profile.timezone : 'America/New_York';
+  return { today: formatDateInTimeZone(new Date(), timeZone), timeZone };
 }
 
 function computeWeeklyNextDate(
   task: RecurringTaskRow,
   today: string,
+  timeZone: string,
   completedDayDate?: string | null,
 ): string {
   const afterDate =
     maxDayDate(task.scheduled_date, completedDayDate ?? task.completed_day_date, today) ?? today;
-  return nextWeeklyDateAfter(afterDate, task.recur_weekday);
+  const weekday = task.recur_weekday ?? weekdayFromDayDate(afterDate);
+  const byDay = ICAL_WEEKDAYS[weekday] ?? 'MO';
+  const temporalNext = computeNextOccurrenceServer({
+    rrule: `FREQ=WEEKLY;BYDAY=${byDay}`,
+    anchorDayDate: afterDate,
+    timeZone,
+  });
+  return temporalNext ?? nextWeeklyDateAfter(afterDate, task.recur_weekday);
 }
 
 export async function spawnNextWeeklyTask(
@@ -74,8 +88,8 @@ export async function spawnNextWeeklyTask(
 ) {
   if (task.recur_rule !== 'weekly') return null;
 
-  const today = await loadUserToday(supabase, userId);
-  const nextDate = computeWeeklyNextDate(task, today);
+  const { today, timeZone } = await loadUserTodayContext(supabase, userId);
+  const nextDate = computeWeeklyNextDate(task, today, timeZone);
   const parentId = task.recur_parent_id ?? task.id;
 
   const { data: existing } = await supabase
@@ -129,8 +143,8 @@ export async function removeUntouchedWeeklySpawn(
 ): Promise<string | null> {
   if (task.recur_rule !== 'weekly') return null;
 
-  const today = await loadUserToday(supabase, userId);
-  const nextDate = computeWeeklyNextDate(task, today, completedDayDate);
+  const { today, timeZone } = await loadUserTodayContext(supabase, userId);
+  const nextDate = computeWeeklyNextDate(task, today, timeZone, completedDayDate);
   const parentId = task.recur_parent_id ?? task.id;
 
   const { data: spawned } = await supabase

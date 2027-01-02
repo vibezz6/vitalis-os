@@ -9,7 +9,10 @@ import {
   useState,
   type KeyboardEvent,
 } from 'react';
-import { ChevronDown, History, Star } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { ChevronDown, History, Sparkles, Star } from 'lucide-react';
+import { shiftDayDate } from '@/lib/analytics/insights';
+import { buildDailyEvidenceSummary } from '@/lib/journal/daily-evidence';
 import { useOSActions } from '@/components/OSProvider';
 import { FOCUS_CLASS } from '@/components/ui/tokens';
 import { formatDateLong } from '@/lib/format';
@@ -18,6 +21,7 @@ import type { DailyEntry, DaySummary, OSPayload, QuickNoteItem } from '@/types/o
 import { JournalDayContextLine } from './JournalDayContextLine';
 import { DayHistorySnapsPanel } from '@/features/snaps/DayHistorySnapsPanel';
 import { JournalQuickThoughts, type QuickThoughtUndo } from './JournalQuickThoughts';
+import { VoiceDumpButton } from './VoiceDumpButton';
 import {
   backupKey,
   cleanTags,
@@ -84,6 +88,7 @@ export function JournalWritePage({
   onSelectTag?: (tag: string) => void;
 }) {
   const uid = useId();
+  const router = useRouter();
   const { applyEntryUpdate, appendQuickBullet, enqueueJournalDay, createTask } = useOSActions();
   const todayDate = data.todayDate;
   const storageKey = backupKey(data.user.id, selectedDate);
@@ -558,6 +563,30 @@ export function JournalWritePage({
 
   const showCheckInBody = !simpleMode || simpleCheckInOpen || draft.mood != null || draft.day_rating != null;
   const saveLabel = saving ? 'Saving…' : dirty ? 'Unsaved' : 'Saved';
+  const evidence = buildDailyEvidenceSummary(data, selectedDate);
+
+  // Ctrl+Option+Left / Right flips journal days without losing keyboard flow
+  useEffect(() => {
+    const onFlip = (event: globalThis.KeyboardEvent) => {
+      if (!event.ctrlKey || !event.altKey || event.metaKey || event.shiftKey) return;
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        router.push(`/journal?date=${shiftDayDate(selectedDate, -1)}`);
+      } else if (event.key === "ArrowRight" && selectedDate < todayDate) {
+        event.preventDefault();
+        router.push(`/journal?date=${shiftDayDate(selectedDate, 1)}`);
+      }
+    };
+    window.addEventListener("keydown", onFlip);
+    return () => window.removeEventListener("keydown", onFlip);
+  }, [router, selectedDate, todayDate]);
+
+  function handleInsertEvidenceReview() {
+    const current = syncRef.current.draft.markdown.trim();
+    const next = current ? `${current}\n\n${evidence.markdownDraft}` : evidence.markdownDraft;
+    update({ markdown: next });
+    focusEditorAt(next.length);
+  }
 
   return (
     <article className="mx-auto flex w-full max-w-[680px] flex-col gap-6 rounded-2xl border border-outline-subtle bg-surface px-5 py-6 sm:px-9 sm:py-8">
@@ -626,6 +655,65 @@ export function JournalWritePage({
           timezone={data.timezone}
           simpleMode={simpleMode}
         />
+
+        {evidence.dueDecisions.length > 0 ? (
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-outline bg-surface-container-low px-3 py-2">
+            <span className="font-body text-[12px] text-on-surface">
+              {evidence.dueDecisions.length}{' '}
+              {evidence.dueDecisions.length === 1 ? 'decision' : 'decisions'} due for review:{' '}
+              <span className="text-on-surface-muted">
+                {evidence.dueDecisions
+                  .slice(0, 2)
+                  .map((d) => d.title)
+                  .join(' · ')}
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => router.push('/journal?view=decisions')}
+              className={`font-mono text-[11px] text-on-surface-variant hover:text-on-surface ${FOCUS_CLASS}`}
+            >
+              Review →
+            </button>
+          </div>
+        ) : null}
+
+        {/* Evidence-Backed 3-Bullet Review + Calm On-This-Day Callback */}
+        <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-start gap-2">
+            <button
+              type="button"
+              onClick={handleInsertEvidenceReview}
+              className={`inline-flex min-h-8 items-center gap-1.5 rounded-full border border-outline-subtle bg-surface-container-low px-3 font-body text-[12px] text-on-surface-variant transition-colors hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
+            >
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              Insert Today in Review (3 bullets)
+            </button>
+            <VoiceDumpButton
+              onInsertMarkdown={(md) => {
+                const current = syncRef.current.draft.markdown.trim();
+                const next = current ? `${current}\n\n${md}` : md;
+                update({ markdown: next });
+                focusEditorAt(next.length);
+              }}
+              onAddTasks={async (titles) => {
+                for (const title of titles) {
+                  await createTask({ title, scheduled_date: selectedDate });
+                }
+              }}
+            />
+          </div>
+          {evidence.onThisDay ? (
+            <button
+              type="button"
+              onClick={() => router.push(`/journal?date=${evidence.onThisDay?.dayDate}`)}
+              className={`max-w-full truncate font-mono text-[11px] text-on-surface-muted hover:text-on-surface ${FOCUS_CLASS}`}
+              title={evidence.onThisDay.excerpt}
+            >
+              {evidence.onThisDay.label}: “{evidence.onThisDay.excerpt}”
+            </button>
+          ) : null}
+        </div>
       </header>
 
       {saveError ? (

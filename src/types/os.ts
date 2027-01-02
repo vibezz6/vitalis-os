@@ -956,6 +956,14 @@ export interface OSPayload {
   desktopStatus?: DesktopStatusSummary;
 }
 
+export interface DesktopSnapOcrBox {
+  t: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface DesktopSnapItem {
   id: string;
   dayDate: string;
@@ -970,4 +978,7 @@ export interface DesktopSnapItem {
   height: number;
   byteSize: number;
   imageUrl: string;
+  ocrBoxes?: DesktopSnapOcrBox[] | null;
+  dhash?: string | null;
+  clusterId?: string | null;
 }

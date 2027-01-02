@@ -7,6 +7,8 @@ import {
   sessionVerifiedMinutes,
 } from '@/lib/lockin/analytics';
 import { computeLockInRecoveryGuidance, DEFAULT_LOCK_IN_PRESETS } from '@/lib/lockin/presets';
+import { computeWhoopPacingPlan, filterLowBatteryTasks, type WhoopPacingPlan } from '@/lib/v3/whoop-pacing';
+export { computeWhoopPacingPlan, filterLowBatteryTasks, type WhoopPacingPlan };
 import { toNum } from '@/lib/math';
 import type {
   DesktopActivityBlock,
@@ -80,6 +82,7 @@ export interface AutopilotBriefing {
   dueHabitsRemaining: number;
   targetBedtimeClock: string | null;
   isPastWindDown: boolean;
+  pacingPlan: WhoopPacingPlan;
   executionScore: ExecutionScoreBreakdown;
   nextBestAction: AutopilotAction;
   runnerUps: AutopilotAction[];
@@ -220,6 +223,7 @@ export function computeAutopilotBriefing(data: OSPayload, now: Date = new Date()
           : 'red';
 
   const guidance = computeLockInRecoveryGuidance(recoveryScore);
+  const pacingPlan = computeWhoopPacingPlan(data.allHistoryMetrics, primary);
   const dailyTargetMin = computeDailyLockInTargetMin(recoveryScore);
 
   const todayStudySessions = data.studySessions.filter((s) => s.day_date === todayDate);
@@ -492,6 +496,7 @@ export function computeAutopilotBriefing(data: OSPayload, now: Date = new Date()
     dueHabitsRemaining,
     targetBedtimeClock,
     isPastWindDown,
+    pacingPlan,
     executionScore: {
       overall,
       label: scoreLabel,

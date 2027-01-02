@@ -357,6 +357,7 @@ export interface OSContextValue {
     patch: UpdateTaskPatch,
   ) => Promise<{ ok: boolean; task?: Task; error?: string }>;
   deleteTask: (taskId: string) => Promise<{ ok: boolean; error?: string }>;
+  reorderTasks: (ids: string[]) => Promise<{ ok: boolean; tasks?: Task[]; error?: string }>;
   rolloverOpenTasks: (
     todayDate?: string,
   ) => Promise<{ ok: boolean; tasks?: Task[]; error?: string }>;

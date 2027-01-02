@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useId, useRef, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, Trash2, X } from 'lucide-react';
+import { BookmarkPlus, Check, CheckSquare, ChevronLeft, ChevronRight, Copy, ExternalLink, Trash2, X } from 'lucide-react';
+import { useOSActions } from '@/components/OSProvider';
 import { FOCUS_CLASS } from '@/components/ui/tokens';
 import { formatDateLong } from '@/lib/format';
 import type { DesktopSnapItem } from '@/types/os';
@@ -159,7 +160,44 @@ function SnapLightboxBody({
   const [copiedOcr, setCopiedOcr] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const { createTask, createVaultItem } = useOSActions();
+  const [selectedOcrText, setSelectedOcrText] = useState<string>('');
+  const [ocrActionFeedback, setOcrActionFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  function captureLiveTextSelection() {
+    const sel = typeof window !== "undefined" ? window.getSelection()?.toString().trim() ?? "" : "";
+    if (sel.length >= 2) {
+      setSelectedOcrText(sel.slice(0, 400));
+    }
+  }
+
+  async function promoteOcrToTask() {
+    const text = (selectedOcrText || activeSnap.ocrExcerpt || "").trim();
+    if (!text) return;
+    const title = text.split("\n")[0].trim().slice(0, 180);
+    const res = await createTask({ title, scheduled_date: activeSnap.dayDate, is_priority: false });
+    if (res.ok) {
+      setOcrActionFeedback("Added to Tasks");
+      window.setTimeout(() => setOcrActionFeedback(null), 1800);
+    }
+  }
+
+  async function promoteOcrToVault() {
+    const text = (selectedOcrText || activeSnap.ocrExcerpt || "").trim();
+    if (!text) return;
+    const title = text.split("\n")[0].trim().slice(0, 140) || `${activeSnap.sourceApp} snap`;
+    const res = await createVaultItem({
+      title,
+      url: activeSnap.domain ? `https://${activeSnap.domain}` : null,
+      kind: "reference",
+      notes: text.slice(0, 2000),
+    });
+    if (res.ok) {
+      setOcrActionFeedback("Saved to Vault");
+      window.setTimeout(() => setOcrActionFeedback(null), 1800);
+    }
+  }
 
   async function saveCaption() {
     if (savingNote) return;
@@ -289,13 +327,56 @@ function SnapLightboxBody({
       </header>
 
       <div className="flex flex-1 flex-col overflow-auto lg:flex-row">
-        <div className="flex flex-1 items-center justify-center bg-surface-container-lowest/90 p-4 sm:p-6">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={activeSnap.imageUrl}
-            alt={activeSnap.note || `Screenshot from ${activeSnap.sourceApp}`}
-            className="max-h-[66vh] w-auto max-w-full rounded-xl border border-outline-subtle object-contain"
-          />
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-surface-container-lowest/90 p-4 sm:p-6">
+          <div className="relative inline-block max-w-full" onMouseUp={captureLiveTextSelection}>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={activeSnap.imageUrl}
+              alt={activeSnap.note || `Screenshot from ${activeSnap.sourceApp}`}
+              className="max-h-[66vh] w-auto max-w-full rounded-xl border border-outline-subtle object-contain select-none"
+            />
+            {activeSnap.ocrBoxes && activeSnap.ocrBoxes.length > 0 ? (
+              <div className="absolute inset-0 overflow-hidden rounded-xl" aria-label="Selectable OCR text overlay">
+                {activeSnap.ocrBoxes.map((box, idx) => (
+                  <span
+                    key={idx}
+                    style={{
+                      left: `${box.x * 100}%`,
+                      top: `${box.y * 100}%`,
+                      width: `${box.w * 100}%`,
+                      height: `${box.h * 100}%`,
+                    }}
+                    className="absolute overflow-hidden whitespace-nowrap text-transparent select-text selection:bg-sky-400/35"
+                  >
+                    {box.t}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+          </div>
+          {selectedOcrText ? (
+            <div className="flex flex-wrap items-center gap-2 rounded-full border border-outline bg-surface px-3 py-1.5 text-xs">
+              <span className="max-w-[240px] truncate font-mono text-[11px] text-on-surface-variant">
+                “{selectedOcrText}”
+              </span>
+              <button
+                type="button"
+                onClick={() => void promoteOcrToTask()}
+                className={`inline-flex items-center gap-1 rounded-full border border-outline-subtle bg-surface-container-low px-2.5 py-0.5 text-[11px] text-on-surface hover:border-outline ${FOCUS_CLASS}`}
+              >
+                <CheckSquare className="h-3 w-3" aria-hidden="true" />
+                Task
+              </button>
+              <button
+                type="button"
+                onClick={() => void promoteOcrToVault()}
+                className={`inline-flex items-center gap-1 rounded-full border border-outline-subtle bg-surface-container-low px-2.5 py-0.5 text-[11px] text-on-surface hover:border-outline ${FOCUS_CLASS}`}
+              >
+                <BookmarkPlus className="h-3 w-3" aria-hidden="true" />
+                Vault
+              </button>
+            </div>
+          ) : null}
         </div>
 
         <aside className="flex w-full shrink-0 flex-col gap-4 border-t border-outline-subtle bg-surface p-5 lg:w-[320px] lg:border-t-0 lg:border-l">
@@ -351,9 +432,33 @@ function SnapLightboxBody({
                   {copiedOcr ? 'Copied' : 'Copy'}
                 </button>
               </div>
-              <p className="max-h-40 overflow-auto rounded-xl border border-outline-subtle bg-surface-container-low/70 p-3 font-mono text-[11px] leading-5 text-on-surface-variant whitespace-pre-wrap">
+              <p
+                onMouseUp={captureLiveTextSelection}
+                className="max-h-40 overflow-auto rounded-xl border border-outline-subtle bg-surface-container-low/70 p-3 font-mono text-[11px] leading-5 text-on-surface-variant whitespace-pre-wrap select-text"
+              >
                 {activeSnap.ocrExcerpt}
               </p>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void promoteOcrToTask()}
+                  className={`inline-flex min-h-7 items-center gap-1 rounded-full border border-outline-subtle bg-surface-container-low px-2.5 font-mono text-[11px] text-on-surface-variant hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
+                >
+                  <CheckSquare className="h-3 w-3" aria-hidden="true" />
+                  → Task
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void promoteOcrToVault()}
+                  className={`inline-flex min-h-7 items-center gap-1 rounded-full border border-outline-subtle bg-surface-container-low px-2.5 font-mono text-[11px] text-on-surface-variant hover:border-outline hover:text-on-surface ${FOCUS_CLASS}`}
+                >
+                  <BookmarkPlus className="h-3 w-3" aria-hidden="true" />
+                  → Vault
+                </button>
+                {ocrActionFeedback ? (
+                  <span className="font-mono text-[11px] text-recovery-green">{ocrActionFeedback}</span>
+                ) : null}
+              </div>
             </div>
           ) : null}
 

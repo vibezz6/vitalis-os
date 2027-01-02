@@ -58,9 +58,18 @@ function recoveryScore(day: DaySummary | undefined): number | null {
   return Number.isFinite(raw) ? raw : null;
 }
 
+function hasExemptHabitDay(day: DaySummary | undefined): boolean {
+  if (!day) return false;
+  return day.habitLogs.some((log) => log.exempt_reason != null && !log.completed);
+}
+
 function habitsCopy(day: DaySummary | undefined): string {
-  if (!day || day.habitLoggedCount <= 0) return '—';
-  return `${day.habitCompletedCount}/${day.habitLoggedCount}`;
+  if (!day) return '—';
+  if (day.habitLoggedCount <= 0) {
+    return hasExemptHabitDay(day) ? 'Rest' : '—';
+  }
+  const exemptSuffix = hasExemptHabitDay(day) ? ' · rest' : '';
+  return `${day.habitCompletedCount}/${day.habitLoggedCount}${exemptSuffix}`;
 }
 
 function focusCopy(day: DaySummary | undefined): string {
@@ -79,14 +88,20 @@ function recoveryFill(score: number | null): { className: string; hex?: string }
   return { className: '', hex: RECOVERY_RED };
 }
 
-function protocolFill(day: DaySummary | undefined): { className: string } {
-  if (!day || day.habitLoggedCount <= 0 || day.habitCompletionRate == null) return { className: NO_DATA };
+const EXEMPT_HATCH_BG =
+  'repeating-linear-gradient(135deg, rgba(255,255,255,0.22) 0px, rgba(255,255,255,0.22) 2px, transparent 2px, transparent 5px)';
+
+function protocolFill(day: DaySummary | undefined): { className: string; hatch?: boolean } {
+  const exempt = hasExemptHabitDay(day);
+  if (!day || day.habitLoggedCount <= 0 || day.habitCompletionRate == null) {
+    return { className: NO_DATA, hatch: exempt };
+  }
   const rate = day.habitCompletionRate;
-  if (rate <= 0) return { className: MONO_STEPS[1] };
-  if (rate < 0.34) return { className: MONO_STEPS[1] };
-  if (rate < 0.67) return { className: MONO_STEPS[2] };
-  if (rate < 1) return { className: MONO_STEPS[3] };
-  return { className: MONO_STEPS[4] };
+  if (rate <= 0) return { className: MONO_STEPS[1], hatch: exempt };
+  if (rate < 0.34) return { className: MONO_STEPS[1], hatch: exempt };
+  if (rate < 0.67) return { className: MONO_STEPS[2], hatch: exempt };
+  if (rate < 1) return { className: MONO_STEPS[3], hatch: exempt };
+  return { className: MONO_STEPS[4], hatch: exempt };
 }
 
 function focusFill(day: DaySummary | undefined, peakFocus: number): { className: string } {
@@ -104,7 +119,7 @@ function cellFill(
   mode: HeatmapMode,
   day: DaySummary | undefined,
   peakFocus: number,
-): { className: string; hex?: string } {
+): { className: string; hex?: string; hatch?: boolean } {
   if (mode === 'recovery') return recoveryFill(recoveryScore(day));
   if (mode === 'protocol') return protocolFill(day);
   return focusFill(day, peakFocus);
@@ -238,7 +253,13 @@ export function ConsistencyHeatmap({
                   className={`min-h-11 min-w-11 rounded-[3px] transition-opacity duration-100 sm:h-3.5 sm:w-3.5 sm:min-h-0 sm:min-w-0 ${FOCUS} ${
                     selected ? 'ring-1 ring-on-surface ring-offset-1 ring-offset-surface' : ''
                   } ${isToday && !selected ? 'ring-1 ring-outline' : ''} ${fill.className}`}
-                  style={fill.hex ? { backgroundColor: fill.hex } : undefined}
+                  style={
+                    fill.hex
+                      ? { backgroundColor: fill.hex }
+                      : fill.hatch
+                        ? { backgroundImage: EXEMPT_HATCH_BG }
+                        : undefined
+                  }
                 />
               );
             })}
@@ -282,6 +303,15 @@ export function ConsistencyHeatmap({
               <span key={cls} className={`h-2.5 w-2.5 rounded-[2px] ${cls}`} />
             ))}
             <span>More</span>
+            {mode === 'protocol' ? (
+              <span className="ml-2 inline-flex items-center gap-1">
+                <span
+                  className="h-2.5 w-2.5 rounded-[2px] bg-surface-container-low"
+                  style={{ backgroundImage: EXEMPT_HATCH_BG }}
+                />
+                Rest
+              </span>
+            ) : null}
           </div>
         )}
       </footer>

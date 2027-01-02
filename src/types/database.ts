@@ -392,14 +392,17 @@ export type Database = {
         Row: {
           byte_size: number
           captured_at: string
+          cluster_id: string | null
           created_at: string
           day_date: string
           destination: string
+          dhash: string | null
           domain: string | null
           height: number
           id: string
           mime_type: string
           note: string
+          ocr_boxes: Json | null
           ocr_excerpt: string | null
           source_app: string
           storage_path: string
@@ -411,14 +414,17 @@ export type Database = {
         Insert: {
           byte_size?: number
           captured_at?: string
+          cluster_id?: string | null
           created_at?: string
           day_date: string
           destination?: string
+          dhash?: string | null
           domain?: string | null
           height?: number
           id?: string
           mime_type?: string
           note?: string
+          ocr_boxes?: Json | null
           ocr_excerpt?: string | null
           source_app?: string
           storage_path: string
@@ -429,14 +435,17 @@ export type Database = {
         Update: {
           byte_size?: number
           captured_at?: string
+          cluster_id?: string | null
           created_at?: string
           day_date?: string
           destination?: string
+          dhash?: string | null
           domain?: string | null
           height?: number
           id?: string
           mime_type?: string
           note?: string
+          ocr_boxes?: Json | null
           ocr_excerpt?: string | null
           source_app?: string
           storage_path?: string

@@ -35,6 +35,11 @@ public final class ScreenOCRService: ScreenOCRControlling {
     private let composer: SnapNoteComposerController
     private var inFlight = false
     private var ocrJob: SnapOCRJob?
+    private var activeOCRResult: SnapOCRResult?
+    private var lastSnapHash: UInt64?
+    private var lastSnapApp: String?
+    private var lastSnapAt: Date?
+    private var lastClusterId: String?
     public private(set) var lastCaptureFailure: ScreenCaptureFailure?
 
     nonisolated public static let syncedSnapDefaultsKey = "malexos.v213.syncedSnapIds"
@@ -324,7 +329,7 @@ public final class ScreenOCRService: ScreenOCRControlling {
             }
         }
 
-        let prepared: (pngData: Data, thumbnail: NSImage, pixelWidth: Int, pixelHeight: Int, job: SnapOCRJob, skipOCR: Bool)?
+        let prepared: (pngData: Data, thumbnail: NSImage, pixelWidth: Int, pixelHeight: Int, job: SnapOCRJob, skipOCR: Bool, dhash: String?, clusterId: String?)?
         switch captureOutcome {
         case .cancelled:
             return
@@ -360,12 +365,39 @@ public final class ScreenOCRService: ScreenOCRControlling {
             }
             let thumbnail = NSImage(cgImage: encoded.thumbnail, size: encoded.thumbnailSize)
 
+            let computedHash = PerceptualDHash.compute(of: captured)
+            let dhashHex = computedHash.map { PerceptualDHash.hexString($0) }
+            let resolvedClusterId: String?
+            if let currentHash = computedHash {
+                let now = Date()
+                if let prevHash = lastSnapHash,
+                   let prevAt = lastSnapAt,
+                   let prevCluster = lastClusterId,
+                   case .sameCluster = PerceptualDHash.classify(
+                       previous: prevHash,
+                       current: currentHash,
+                       sameApp: lastSnapApp == sourceApp,
+                       elapsedSec: now.timeIntervalSince(prevAt)
+                   ) {
+                    resolvedClusterId = prevCluster
+                } else {
+                    resolvedClusterId = "cl-\(UUID().uuidString.prefix(8).lowercased())"
+                }
+                lastSnapHash = currentHash
+                lastSnapApp = sourceApp
+                lastSnapAt = now
+                lastClusterId = resolvedClusterId
+            } else {
+                resolvedClusterId = nil
+            }
+
             let job = SnapOCRJob()
             ocrJob = job
+            activeOCRResult = nil
             if !skipOCR {
                 startOCR(image: captured, job: job)
             }
-            prepared = (encoded.pngData, thumbnail, pixelWidth, pixelHeight, job, skipOCR)
+            prepared = (encoded.pngData, thumbnail, pixelWidth, pixelHeight, job, skipOCR, dhashHex, resolvedClusterId)
         }
 
         guard let prepared else { return }
@@ -393,11 +425,25 @@ public final class ScreenOCRService: ScreenOCRControlling {
         )
 
         let result = await composer.present(session: session)
+        let ocrResult = activeOCRResult
+        activeOCRResult = nil
         job.cancel()
         ocrJob = nil
 
-        guard let result else { return }
-        await saveSnap(result: result, sourceApp: sourceApp, domain: domain, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
+        guard var result else { return }
+        if let redactedPng = ocrResult?.redactedPngData, (ocrResult?.redactionCount ?? 0) > 0 {
+            result.pngData = redactedPng
+        }
+        await saveSnap(
+            result: result,
+            sourceApp: sourceApp,
+            domain: domain,
+            pixelWidth: pixelWidth,
+            pixelHeight: pixelHeight,
+            ocrBoxes: ocrResult?.boxes,
+            dhash: prepared.dhash,
+            clusterId: prepared.clusterId
+        )
     }
 
     private func handleCaptureFailure(_ failure: ScreenCaptureFailure, mode: SnapCaptureMode) {
@@ -420,7 +466,10 @@ public final class ScreenOCRService: ScreenOCRControlling {
         sourceApp: String,
         domain: String?,
         pixelWidth: Int,
-        pixelHeight: Int
+        pixelHeight: Int,
+        ocrBoxes: [NormalizedOCRBox]? = nil,
+        dhash: String? = nil,
+        clusterId: String? = nil
     ) async {
         var archived = false
         var savedEntry: SnapIndexEntry?
@@ -500,7 +549,10 @@ public final class ScreenOCRService: ScreenOCRControlling {
             ocrExcerpt: result.payload.indexOCRExcerpt,
             destination: result.draft.destination.rawValue,
             fallbackWidth: pixelWidth,
-            fallbackHeight: pixelHeight
+            fallbackHeight: pixelHeight,
+            ocrBoxes: ocrBoxes,
+            dhash: dhash,
+            clusterId: clusterId
         )
         if syncedImage {
             onSnapCloudSynced?()
@@ -521,7 +573,10 @@ public final class ScreenOCRService: ScreenOCRControlling {
         ocrExcerpt: String?,
         destination: String,
         fallbackWidth: Int,
-        fallbackHeight: Int
+        fallbackHeight: Int,
+        ocrBoxes: [NormalizedOCRBox]? = nil,
+        dhash: String? = nil,
+        clusterId: String? = nil
     ) async -> Bool {
         guard api.hasCredentials() else { return false }
         guard !PrivacyBlacklist.isRedacted(appName: sourceApp, bundleId: nil, domain: domain) else {
@@ -544,7 +599,10 @@ public final class ScreenOCRService: ScreenOCRControlling {
             width: encoded.width > 0 ? encoded.width : fallbackWidth,
             height: encoded.height > 0 ? encoded.height : fallbackHeight,
             mimeType: "image/jpeg",
-            imageBase64: encoded.data.base64EncodedString()
+            imageBase64: encoded.data.base64EncodedString(),
+            ocrBoxes: ocrBoxes?.isEmpty == false ? Array(ocrBoxes!.prefix(250)) : nil,
+            dhash: dhash,
+            clusterId: clusterId
         )
         do {
             let res = try await api.uploadSnap(req)
@@ -643,10 +701,11 @@ public final class ScreenOCRService: ScreenOCRControlling {
 
     private func startOCR(image: CGImage, job: SnapOCRJob) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let text = job.recognize(image)
+            let result = job.recognize(image)
             Task { @MainActor in
                 guard let self, self.ocrJob === job, !job.isCancelled else { return }
-                self.composer.updateOCR(text: text)
+                self.activeOCRResult = result
+                self.composer.updateOCR(text: result?.text)
             }
         }
     }
@@ -1101,7 +1160,7 @@ private final class SnapOCRJob: @unchecked Sendable {
         request?.cancel()
     }
 
-    func recognize(_ image: CGImage) -> String? {
+    func recognize(_ image: CGImage) -> SnapOCRResult? {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
@@ -1117,13 +1176,26 @@ private final class SnapOCRJob: @unchecked Sendable {
         do {
             try handler.perform([request])
             if isCancelled { return nil }
-            let lines = (request.results ?? []).compactMap { observation in
-                observation.topCandidates(1).first?.string
-            }
-            let joined = lines.joined(separator: "\n")
-            return joined.isEmpty ? nil : joined
+            let results = request.results ?? []
+            let redacted = SnapPrivacyRedactor.redact(image: image, observations: results)
+            let redactedPng: Data? = redacted.redactionCount > 0
+                ? NSBitmapImageRep(cgImage: redacted.image).representation(using: .png, properties: [:])
+                : nil
+            return SnapOCRResult(
+                text: redacted.redactedText.isEmpty ? nil : redacted.redactedText,
+                boxes: redacted.boxes,
+                redactedPngData: redactedPng,
+                redactionCount: redacted.redactionCount
+            )
         } catch {
             return nil
         }
     }
+}
+
+private struct SnapOCRResult: Sendable {
+    let text: String?
+    let boxes: [NormalizedOCRBox]
+    let redactedPngData: Data?
+    let redactionCount: Int
 }
