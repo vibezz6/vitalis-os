@@ -10,6 +10,26 @@ public enum DesktopActivityCategory: String, Codable, CaseIterable, Sendable {
     case `private` = "private"
 }
 
+public enum EngagementMode: String, Codable, CaseIterable, Sendable {
+    case activeCreation = "active_creation"
+    case activeReading = "active_reading"
+    case passiveMedia = "passive_media"
+    case activeCall = "active_call"
+    case trueAFK = "true_afk"
+    case locked = "locked"
+
+    public var displayLabel: String {
+        switch self {
+        case .activeCreation: return "Creating"
+        case .activeReading: return "Reading"
+        case .passiveMedia: return "Media"
+        case .activeCall: return "On Call"
+        case .trueAFK: return "Away"
+        case .locked: return "Locked"
+        }
+    }
+}
+
 public enum RecoveryZone: String, Codable, Sendable {
     case green
     case amber
@@ -553,6 +573,22 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         }
     }
 
+    public struct TopProjectEntry: Codable, Equatable, Sendable {
+        public let project: String
+        public let minutes: Int
+
+        public init(project: String, minutes: Int) {
+            self.project = project
+            self.minutes = minutes
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            project = try container.decode(String.self, forKey: .project)
+            minutes = try container.decodeFlexibleInt(forKey: .minutes)
+        }
+    }
+
     public struct TodayMacRollup: Codable, Equatable, Sendable {
         public let dayDate: String
         public let deepWorkMin: Double
@@ -564,6 +600,12 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
         public let contextSwitches: Int
         public let lateNightScreenMin: Double
         public let topApps: [TopAppEntry]?
+        public let microGlances: Int?
+        public let avgFocusQuality: Int?
+        public let creationMin: Double?
+        public let readingMin: Double?
+        public let passiveMediaMin: Double?
+        public let topProjects: [TopProjectEntry]?
 
         public init(
             dayDate: String,
@@ -575,7 +617,13 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
             activeMin: Double,
             contextSwitches: Int,
             lateNightScreenMin: Double,
-            topApps: [TopAppEntry]? = nil
+            topApps: [TopAppEntry]? = nil,
+            microGlances: Int? = nil,
+            avgFocusQuality: Int? = nil,
+            creationMin: Double? = nil,
+            readingMin: Double? = nil,
+            passiveMediaMin: Double? = nil,
+            topProjects: [TopProjectEntry]? = nil
         ) {
             self.dayDate = dayDate
             self.deepWorkMin = deepWorkMin
@@ -587,6 +635,12 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
             self.contextSwitches = contextSwitches
             self.lateNightScreenMin = lateNightScreenMin
             self.topApps = topApps
+            self.microGlances = microGlances
+            self.avgFocusQuality = avgFocusQuality
+            self.creationMin = creationMin
+            self.readingMin = readingMin
+            self.passiveMediaMin = passiveMediaMin
+            self.topProjects = topProjects
         }
 
         public init(from decoder: Decoder) throws {
@@ -601,6 +655,12 @@ public struct DesktopStatus: Codable, Equatable, Sendable {
             contextSwitches = try container.decodeFlexibleInt(forKey: .contextSwitches)
             lateNightScreenMin = try container.decode(Double.self, forKey: .lateNightScreenMin)
             topApps = try container.decodeIfPresent([TopAppEntry].self, forKey: .topApps)
+            microGlances = try container.decodeFlexibleIntIfPresent(forKey: .microGlances)
+            avgFocusQuality = try container.decodeFlexibleIntIfPresent(forKey: .avgFocusQuality)
+            creationMin = try container.decodeIfPresent(Double.self, forKey: .creationMin)
+            readingMin = try container.decodeIfPresent(Double.self, forKey: .readingMin)
+            passiveMediaMin = try container.decodeIfPresent(Double.self, forKey: .passiveMediaMin)
+            topProjects = try container.decodeIfPresent([TopProjectEntry].self, forKey: .topProjects)
         }
     }
 
@@ -812,6 +872,11 @@ public struct TelemetryBlock: Codable, Equatable, Sendable {
     public let context_switches: Int
     public let is_late_night: Bool
     public let is_lock_in: Bool?
+    public let engagement_mode: EngagementMode?
+    public let micro_glances: Int?
+    public let focus_quality: Int?
+    public let input_cadence_score: Int?
+    public let project_label: String?
 
     public init(
         started_at: String,
@@ -822,7 +887,12 @@ public struct TelemetryBlock: Codable, Equatable, Sendable {
         domain: String?,
         context_switches: Int,
         is_late_night: Bool,
-        is_lock_in: Bool? = nil
+        is_lock_in: Bool? = nil,
+        engagement_mode: EngagementMode? = nil,
+        micro_glances: Int? = nil,
+        focus_quality: Int? = nil,
+        input_cadence_score: Int? = nil,
+        project_label: String? = nil
     ) {
         self.started_at = started_at
         self.ended_at = ended_at
@@ -833,6 +903,30 @@ public struct TelemetryBlock: Codable, Equatable, Sendable {
         self.context_switches = context_switches
         self.is_late_night = is_late_night
         self.is_lock_in = is_lock_in
+        self.engagement_mode = engagement_mode
+        self.micro_glances = micro_glances
+        self.focus_quality = focus_quality
+        self.input_cadence_score = input_cadence_score
+        self.project_label = project_label
+    }
+
+    public var hasPrecisionFields: Bool {
+        engagement_mode != nil || micro_glances != nil || focus_quality != nil || input_cadence_score != nil || project_label != nil
+    }
+
+    /// Strips optional v3.1 precision fields for seamless fallback against pre-v3.1 strict schemas.
+    public func legacyCompatible() -> TelemetryBlock {
+        TelemetryBlock(
+            started_at: started_at,
+            ended_at: ended_at,
+            duration_sec: duration_sec,
+            category: category,
+            app_name: app_name,
+            domain: domain,
+            context_switches: context_switches,
+            is_late_night: is_late_night,
+            is_lock_in: is_lock_in
+        )
     }
 }
 
@@ -1122,8 +1216,24 @@ public struct LiveSampleSnapshot: Equatable, Sendable {
     public let isIdle: Bool
     public let continuousActiveSec: Int
     public let continuousDistractionSec: Int
+    public let engagementMode: EngagementMode?
+    public let focusQuality: Int?
+    public let projectLabel: String?
+    public let microGlances: Int?
 
-    public init(category: DesktopActivityCategory, appName: String, domain: String?, isCall: Bool, isIdle: Bool, continuousActiveSec: Int, continuousDistractionSec: Int) {
+    public init(
+        category: DesktopActivityCategory,
+        appName: String,
+        domain: String?,
+        isCall: Bool,
+        isIdle: Bool,
+        continuousActiveSec: Int,
+        continuousDistractionSec: Int,
+        engagementMode: EngagementMode? = nil,
+        focusQuality: Int? = nil,
+        projectLabel: String? = nil,
+        microGlances: Int? = nil
+    ) {
         self.category = category
         self.appName = appName
         self.domain = domain
@@ -1131,6 +1241,10 @@ public struct LiveSampleSnapshot: Equatable, Sendable {
         self.isIdle = isIdle
         self.continuousActiveSec = continuousActiveSec
         self.continuousDistractionSec = continuousDistractionSec
+        self.engagementMode = engagementMode
+        self.focusQuality = focusQuality
+        self.projectLabel = projectLabel
+        self.microGlances = microGlances
     }
 }
 

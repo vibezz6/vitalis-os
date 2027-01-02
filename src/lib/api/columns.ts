@@ -13,7 +13,7 @@ export const WHOOP_WORKOUT_COLUMNS =
   'id, user_id, whoop_workout_id, sport_id, sport_name, start_time, end_time, timezone_offset, duration_min, strain, avg_hr, max_hr, kilojoule, distance_meter, percent_recorded, zone_durations, time_of_day, created_at' as const;
 
 export const DESKTOP_ACTIVITY_BLOCK_COLUMNS =
-  'id, user_id, device_id, day_date, started_at, ended_at, duration_sec, app_name, domain, category, context_switches, is_late_night, created_at, updated_at' as const;
+  'id, user_id, device_id, day_date, started_at, ended_at, duration_sec, app_name, domain, category, context_switches, is_late_night, is_lock_in, engagement_mode, micro_glances, focus_quality, input_cadence_score, project_label, created_at, updated_at' as const;
 
 export const DAILY_ENTRY_COLUMNS =
   'id, user_id, day_date, quick_notes, journal_markdown, day_rating, mood, energy_level, focus_level, tags, pinned, revision, ritual_morning_done_at, ritual_evening_done_at, evening_wins, evening_open_loops, tomorrow_mit_drafts, deleted_at, created_at, updated_at' as const;

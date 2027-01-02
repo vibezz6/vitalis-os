@@ -24,6 +24,7 @@ let package = Package(
                 .linkedFramework("UserNotifications"),
                 .linkedFramework("ServiceManagement"),
                 .linkedFramework("CoreAudio"),
+                .linkedFramework("CoreMediaIO"),
                 .linkedFramework("ScreenCaptureKit"),
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("Security"),

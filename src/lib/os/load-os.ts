@@ -58,7 +58,7 @@ import type {
 
 const STALE_SYNC_MS = 30 * 60_000;
 const ERROR_BACKOFF_MS = 15 * 60_000;
-const TODAY_DESKTOP_BLOCK_LIMIT = 300;
+const TODAY_DESKTOP_BLOCK_LIMIT = 1200;
 const FALLBACK_DESKTOP_BLOCK_LIMIT = 1000;
 
 type DesktopDeviceStatusRow = Pick<
@@ -84,8 +84,8 @@ async function loadDesktopActivitySummary(
   error: { message: string } | null;
 }> {
   const windowStart = shiftDayDate(todayDate, -89);
-  const [rollupRes, todayBlocksRes] = await Promise.all([
-    supabase.rpc('get_desktop_activity_daily_rollups', {
+  const [v2RollupRes, todayBlocksRes] = await Promise.all([
+    supabase.rpc('get_desktop_activity_daily_rollups_v2', {
       p_start_date: windowStart,
       p_timezone: timezone,
     }),
@@ -98,6 +98,14 @@ async function loadDesktopActivitySummary(
       .order('id', { ascending: true })
       .limit(TODAY_DESKTOP_BLOCK_LIMIT),
   ]);
+
+  const rollupRes =
+    v2RollupRes.error && isMissingRpcError(v2RollupRes.error)
+      ? await supabase.rpc('get_desktop_activity_daily_rollups', {
+          p_start_date: windowStart,
+          p_timezone: timezone,
+        })
+      : v2RollupRes;
 
   if (!rollupRes.error) {
     if (todayBlocksRes.error) {

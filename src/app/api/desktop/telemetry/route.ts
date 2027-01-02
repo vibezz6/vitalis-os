@@ -140,7 +140,11 @@ export async function POST(request: Request) {
   }
 
   const outcome = auth.mode === 'desktop' && auth.trackingPaused ? 'lock_in_while_paused' : 'success';
+  const hasPrecision = blocks.some(
+    (b) => b.engagement_mode != null || b.focus_quality != null || b.project_label != null || b.micro_glances > 0,
+  );
   metric('desktop.telemetry', 1, { outcome });
+  metric('desktop.telemetry.precision', 1, { mode: hasPrecision ? 'v31' : 'legacy' });
   metric('desktop.telemetry.duration_ms', performance.now() - startedAt);
   return json({
     ok: true,

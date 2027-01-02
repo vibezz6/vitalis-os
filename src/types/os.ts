@@ -628,11 +628,24 @@ export type DesktopActivityCategory =
   | 'idle'
   | 'private';
 
+export type DesktopEngagementMode =
+  | 'active_creation'
+  | 'active_reading'
+  | 'passive_media'
+  | 'active_call'
+  | 'true_afk'
+  | 'locked';
+
 export type DesktopDevice = Tables<'desktop_devices'>;
 export type DesktopActivityBlock = Tables<'desktop_activity_blocks'>;
 
 export interface DesktopAppShare {
   appName: string;
+  minutes: number;
+}
+
+export interface DesktopProjectShare {
+  project: string;
   minutes: number;
 }
 
@@ -658,6 +671,12 @@ export interface DesktopDayRollup {
   topApps: DesktopAppShare[];
   blockCount: number;
   hourlyBuckets?: DesktopDayHourlyRaw[];
+  microGlances?: number;
+  avgFocusQuality?: number | null;
+  creationMin?: number;
+  readingMin?: number;
+  passiveMediaMin?: number;
+  topProjects?: DesktopProjectShare[];
 }
 
 export interface DesktopStatusSummary {

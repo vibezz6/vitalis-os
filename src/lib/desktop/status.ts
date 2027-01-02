@@ -122,13 +122,20 @@ async function loadRecentDesktopRollups(
   fallbackBlocks: DesktopActivityBlock[] | null;
   error: { message: string } | null;
 }> {
-  const { data: rpcData, error: rpcError } = await supabase.rpc(
-    'get_desktop_activity_daily_rollups',
+  const v2Res = await supabase.rpc(
+    'get_desktop_activity_daily_rollups_v2',
     {
       p_start_date: yesterdayDate,
       p_timezone: timezone,
     },
   );
+  const { data: rpcData, error: rpcError } =
+    v2Res.error && isMissingRpcError(v2Res.error)
+      ? await supabase.rpc('get_desktop_activity_daily_rollups', {
+          p_start_date: yesterdayDate,
+          p_timezone: timezone,
+        })
+      : v2Res;
   if (!rpcError) {
     return {
       days: normalizeDesktopRollupRows((rpcData ?? []) as DesktopRollupRpcRow[]),

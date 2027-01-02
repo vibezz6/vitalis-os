@@ -10,6 +10,7 @@ import { computeLockInRecoveryGuidance, DEFAULT_LOCK_IN_PRESETS } from '@/lib/lo
 import { toNum } from '@/lib/math';
 import type {
   DesktopActivityBlock,
+  DesktopProjectShare,
   Habit,
   HabitTimeOfDay,
   OSPayload,
@@ -115,6 +116,12 @@ export interface ActivityIntelligence {
   todayDeepSharePct: number | null;
   todayLateNightMin: number;
   todayContextSwitchesPerHr: number | null;
+  todayFocusQuality: number | null;
+  todayMicroGlances: number;
+  todayCreationMin: number;
+  todayReadingMin: number;
+  todayPassiveMediaMin: number;
+  topProjects: DesktopProjectShare[];
   weeklyDeepAvgMin: number | null;
   unloggedDeepWorkMin: number;
 }
@@ -662,6 +669,12 @@ export function computeActivityIntelligence(data: OSPayload): ActivityIntelligen
     todayDeepSharePct: todaySummary.deepWorkPct,
     todayLateNightMin: Math.round(todayRollup?.lateNightScreenMin ?? 0),
     todayContextSwitchesPerHr: todaySummary.contextSwitchesPerHour,
+    todayFocusQuality: todaySummary.avgFocusQuality,
+    todayMicroGlances: todaySummary.microGlances,
+    todayCreationMin: todaySummary.creationMin,
+    todayReadingMin: todaySummary.readingMin,
+    todayPassiveMediaMin: todaySummary.passiveMediaMin,
+    topProjects: todaySummary.topProjects,
     weeklyDeepAvgMin,
     unloggedDeepWorkMin: todaySummary.unloggedDeepWorkMin,
   };

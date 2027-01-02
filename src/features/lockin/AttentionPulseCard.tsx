@@ -195,7 +195,7 @@ export function AttentionPulseCard() {
         <div className={`${INSET_CLASS} flex flex-wrap items-center justify-between gap-3 px-4 py-3.5`}>
           <p className="font-body text-[13px] leading-5 text-on-surface-muted text-pretty">
             {desktopConnected
-              ? 'No Mac activity logged yet today. Blocks roll in every 5 minutes as you work.'
+              ? 'No Mac activity logged yet today. Precision spans sync automatically as you work.'
               : 'Connect the Mac app to see your daily timeline, top apps, and focus rhythm here.'}
           </p>
           {!desktopConnected ? (
@@ -291,7 +291,7 @@ export function AttentionPulseCard() {
 
               {activeSegment ? (
                 <div className={`${INSET_CLASS} flex flex-wrap items-center justify-between gap-2 px-3 py-2 font-mono text-[11px] tabular-nums`}>
-                  <div className="flex min-w-0 items-center gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <span className={CATEGORY_META[activeSegment.category].textClass}>
                       {CATEGORY_META[activeSegment.category].label}
                     </span>
@@ -300,12 +300,34 @@ export function AttentionPulseCard() {
                       {activeSegment.appName}
                       {activeSegment.domain ? ` (${activeSegment.domain})` : ''}
                     </span>
+                    {activeSegment.projectLabel ? (
+                      <span className="rounded-full border border-outline-subtle bg-surface px-2 py-0.5 text-[10px] text-on-surface-variant">
+                        {activeSegment.projectLabel}
+                      </span>
+                    ) : null}
+                    {activeSegment.engagementMode && activeSegment.engagementMode !== 'true_afk' ? (
+                      <span className="text-[10px] text-on-surface-muted">
+                        {activeSegment.engagementMode === 'active_creation'
+                          ? 'Creating'
+                          : activeSegment.engagementMode === 'active_reading'
+                            ? 'Reading'
+                            : activeSegment.engagementMode === 'passive_media'
+                              ? 'Media'
+                              : activeSegment.engagementMode === 'active_call'
+                                ? 'On Call'
+                                : null}
+                      </span>
+                    ) : null}
                   </div>
                   <span className="shrink-0 text-on-surface-muted">
                     {activeSegment.timeRangeLabel ? `${activeSegment.timeRangeLabel} · ` : ''}
                     {activeSegment.durationMin}m
+                    {activeSegment.focusQuality != null ? ` · Q${activeSegment.focusQuality}` : ''}
                     {activeSegment.contextSwitches > 0
                       ? ` · ${activeSegment.contextSwitches} ${activeSegment.contextSwitches === 1 ? 'switch' : 'switches'}`
+                      : ''}
+                    {activeSegment.microGlances > 0
+                      ? ` · ${activeSegment.microGlances} ${activeSegment.microGlances === 1 ? 'glance' : 'glances'}`
                       : ''}
                   </span>
                 </div>
@@ -481,7 +503,7 @@ export function AttentionPulseCard() {
       <p className="flex flex-wrap items-center justify-between gap-2 border-t border-outline-subtle/70 pt-3 font-body text-[12px] text-on-surface-muted">
         <span className="inline-flex items-center gap-1.5">
           <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-          Private · app names only, no window titles
+          Private · app & project basenames only, zero titles or keystrokes
         </span>
         <Link
           href="/settings#malexos-desktop"

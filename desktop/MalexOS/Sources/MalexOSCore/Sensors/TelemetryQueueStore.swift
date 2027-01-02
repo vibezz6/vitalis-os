@@ -98,7 +98,13 @@ public final class TelemetryQueueStore: @unchecked Sendable {
                 app_name: "Private",
                 domain: nil,
                 context_switches: block.context_switches,
-                is_late_night: block.is_late_night
+                is_late_night: block.is_late_night,
+                is_lock_in: block.is_lock_in,
+                engagement_mode: block.engagement_mode,
+                micro_glances: block.micro_glances,
+                focus_quality: nil,
+                input_cadence_score: nil,
+                project_label: nil
             )
         }
         return block

@@ -186,6 +186,23 @@ extension MenuBarPopoverView {
                         metric(label: "Active", value: HUDTitleFormatter.formatMacDuration(minutes: mac.activeMin))
                         metric(label: "Late-night", value: HUDTitleFormatter.formatMacDuration(minutes: mac.lateNightScreenMin))
                     }
+                    if mac.avgFocusQuality != nil || (mac.topProjects?.isEmpty == false) {
+                        HStack(spacing: 8) {
+                            if let quality = mac.avgFocusQuality {
+                                Text("Focus Q\(quality)")
+                                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(quality >= 75 ? ObsidianTokens.recoveryGreen : ObsidianTokens.secondaryText)
+                                    .monospacedDigit()
+                            }
+                            if let topProj = mac.topProjects?.first {
+                                Text("· \(topProj.project) \(topProj.minutes)m")
+                                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(ObsidianTokens.mutedText)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
                     ForEach(Array(topApps.enumerated()), id: \.offset) { _, app in
                         VStack(alignment: .leading, spacing: 3) {
                             HStack {

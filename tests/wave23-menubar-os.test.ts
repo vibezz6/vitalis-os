@@ -28,6 +28,7 @@ const KNOWN_MIGRATIONS = [
   '20270101000019_v212_backend_hardening.sql',
     '20270101000020_v212_drop_redundant_indexes.sql',
   '20270101000021_v213_desktop_snaps.sql',
+  '20270102000022_v31_precision_telemetry.sql',
 ];
 
 describe('wave 23 menubar OS contracts', () => {

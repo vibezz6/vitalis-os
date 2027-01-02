@@ -6,6 +6,7 @@ import type {
   DesktopAppShare,
   DesktopDayHourlyRaw,
   DesktopDayRollup,
+  DesktopProjectShare,
   DesktopHourlyFocusBucket,
   DesktopLateNightSleepCorrelation,
   DesktopPhysiology,
@@ -203,6 +204,20 @@ function topAppsForDay(blocks: DesktopActivityBlock[]): DesktopDayRollup['topApp
     .slice(0, TOP_APP_LIMIT);
 }
 
+function topProjectsForDay(blocks: DesktopActivityBlock[]): DesktopProjectShare[] {
+  const secondsByProject = new Map<string, number>();
+  for (const block of blocks) {
+    if (block.category === 'idle' || block.category === 'private') continue;
+    const project = typeof block.project_label === 'string' ? block.project_label.trim() : '';
+    if (!project) continue;
+    secondsByProject.set(project, (secondsByProject.get(project) ?? 0) + block.duration_sec);
+  }
+  return Array.from(secondsByProject.entries())
+    .map(([project, seconds]) => ({ project, minutes: minutesFromSeconds(seconds) }))
+    .sort((a, b) => b.minutes - a.minutes || a.project.localeCompare(b.project))
+    .slice(0, TOP_APP_LIMIT);
+}
+
 function rollupOneDay(
   dayDate: string,
   dayBlocks: DesktopActivityBlock[],
@@ -218,11 +233,26 @@ function rollupOneDay(
     private: 0,
   };
   let contextSwitches = 0;
+  let microGlances = 0;
+  let qualityWeightedSum = 0;
+  let qualityWeightSec = 0;
+  let creationSec = 0;
+  let readingSec = 0;
+  let passiveMediaSec = 0;
+
   for (const block of dayBlocks) {
     if (isCategory(block.category)) {
       seconds[block.category] += block.duration_sec;
     }
     contextSwitches += block.context_switches;
+    microGlances += Math.max(0, block.micro_glances ?? 0);
+    if (block.focus_quality != null && Number.isFinite(block.focus_quality)) {
+      qualityWeightedSum += block.focus_quality * block.duration_sec;
+      qualityWeightSec += block.duration_sec;
+    }
+    if (block.engagement_mode === 'active_creation') creationSec += block.duration_sec;
+    else if (block.engagement_mode === 'active_reading') readingSec += block.duration_sec;
+    else if (block.engagement_mode === 'passive_media') passiveMediaSec += block.duration_sec;
   }
 
   const deepWorkMin = minutesFromSeconds(seconds.deep_work);
@@ -235,6 +265,9 @@ function rollupOneDay(
   const activeMin = round1(
     deepWorkMin + shallowMin + commsMin + callMin + distractionMin + privateMin,
   );
+  const avgFocusQuality =
+    qualityWeightSec > 0 ? Math.round(qualityWeightedSum / qualityWeightSec) : null;
+  const topProjects = topProjectsForDay(dayBlocks);
 
   return {
     dayDate,
@@ -254,6 +287,12 @@ function rollupOneDay(
     lateNightScreenMin,
     topApps: topAppsForDay(dayBlocks),
     blockCount: dayBlocks.length,
+    ...(microGlances > 0 ? { microGlances } : {}),
+    ...(avgFocusQuality != null ? { avgFocusQuality } : {}),
+    ...(creationSec > 0 ? { creationMin: minutesFromSeconds(creationSec) } : {}),
+    ...(readingSec > 0 ? { readingMin: minutesFromSeconds(readingSec) } : {}),
+    ...(passiveMediaSec > 0 ? { passiveMediaMin: minutesFromSeconds(passiveMediaSec) } : {}),
+    ...(topProjects.length > 0 ? { topProjects } : {}),
   };
 }
 
@@ -298,9 +337,15 @@ export interface DesktopRollupRpcRow {
   idle_sec: number | string | null;
   private_sec: number | string | null;
   context_switches: number | string | null;
+  micro_glances?: number | string | null;
+  avg_focus_quality?: number | string | null;
+  creation_sec?: number | string | null;
+  reading_sec?: number | string | null;
+  passive_media_sec?: number | string | null;
   block_count: number | string | null;
   late_night_sec: number | string | null;
   top_apps: unknown;
+  top_projects?: unknown;
   hourly_buckets: unknown;
 }
 
@@ -314,6 +359,20 @@ function parseTopAppsJson(raw: unknown): DesktopAppShare[] {
     const minutes = toNum(rec.minutes as number | string | null | undefined);
     if (!appName || minutes == null || minutes < 0) continue;
     items.push({ appName, minutes: round1(minutes) });
+  }
+  return items.slice(0, TOP_APP_LIMIT);
+}
+
+function parseTopProjectsJson(raw: unknown): DesktopProjectShare[] {
+  if (!Array.isArray(raw)) return [];
+  const items: DesktopProjectShare[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    const project = typeof rec.project === 'string' ? rec.project.trim() : '';
+    const minutes = toNum(rec.minutes as number | string | null | undefined);
+    if (!project || minutes == null || minutes < 0) continue;
+    items.push({ project, minutes: round1(minutes) });
   }
   return items.slice(0, TOP_APP_LIMIT);
 }
@@ -360,6 +419,14 @@ export function normalizeDesktopRollupRows(
       deepWorkMin + shallowMin + commsMin + callMin + distractionMin + privateMin,
     );
     const contextSwitches = Math.max(0, Math.round(toNum(row.context_switches) ?? 0));
+    const microGlances = Math.max(0, Math.round(toNum(row.micro_glances) ?? 0));
+    const rawFocusQuality = toNum(row.avg_focus_quality);
+    const avgFocusQuality =
+      rawFocusQuality != null ? Math.max(0, Math.min(100, Math.round(rawFocusQuality))) : null;
+    const creationSec = Math.max(0, toNum(row.creation_sec) ?? 0);
+    const readingSec = Math.max(0, toNum(row.reading_sec) ?? 0);
+    const passiveMediaSec = Math.max(0, toNum(row.passive_media_sec) ?? 0);
+    const topProjects = parseTopProjectsJson(row.top_projects);
     const lateNightScreenMin = minutesFromSeconds(Math.max(0, toNum(row.late_night_sec) ?? 0));
 
     rollups.push({
@@ -381,6 +448,12 @@ export function normalizeDesktopRollupRows(
       topApps: parseTopAppsJson(row.top_apps),
       blockCount,
       hourlyBuckets: parseHourlyBucketsJson(row.hourly_buckets),
+      ...(microGlances > 0 ? { microGlances } : {}),
+      ...(avgFocusQuality != null ? { avgFocusQuality } : {}),
+      ...(creationSec > 0 ? { creationMin: minutesFromSeconds(creationSec) } : {}),
+      ...(readingSec > 0 ? { readingMin: minutesFromSeconds(readingSec) } : {}),
+      ...(passiveMediaSec > 0 ? { passiveMediaMin: minutesFromSeconds(passiveMediaSec) } : {}),
+      ...(topProjects.length > 0 ? { topProjects } : {}),
     });
   }
   rollups.sort((a, b) => a.dayDate.localeCompare(b.dayDate));

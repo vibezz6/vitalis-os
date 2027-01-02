@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import CoreGraphics
 import Foundation
 
@@ -10,7 +11,7 @@ public final class ActivityMonitorService: TrackingControlling {
     public private(set) var lastFrontmostCoversScreen = false
     public private(set) var lastFrontmostBundleID: String?
     public private(set) var currentSampleIntervalSec: Int = 5
-    public private(set) var sensorModeLabel: String = "5s active"
+    public private(set) var sensorModeLabel: String = "5s precision"
 
     private let deviceIdProvider: () -> String
     private let idleThresholdProvider: () -> Int
@@ -22,7 +23,7 @@ public final class ActivityMonitorService: TrackingControlling {
         set { uploader.onUploaded = newValue }
     }
 
-    private let aggregator = ActivityBlockAggregator()
+    private let aggregator = ActivitySpanAggregator()
     private let queue = TelemetryQueueStore()
     private let uploader: TelemetryUploader
     private let sensorQueue = DispatchQueue(label: "app.malexos.sensor", qos: .utility)
@@ -38,6 +39,18 @@ public final class ActivityMonitorService: TrackingControlling {
     private var lastActivationTickAt: Date?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var powerObserver: NSObjectProtocol?
+
+    // Event-driven AXObserver for frontmost window/title changes (zero polling overhead).
+    private var axObserver: AXObserver?
+    private var axObservedPID: pid_t = 0
+    private var axObservedElement: AXUIElement?
+    private var lastAXNotificationTickAt: Date?
+
+    // Local-only sensor state (never leaves RAM).
+    private var previousHIDSnapshot: HIDModalitySnapshot?
+    private var passiveMediaStartedAt: Date?
+    private var lastDeepWorkCompanionAt: Date?
+    private var recentYouTubeTitles: [(title: String, seenAt: Date)] = []
 
     public init(
         api: DesktopAPIClienting,
@@ -79,7 +92,8 @@ public final class ActivityMonitorService: TrackingControlling {
         ensureWakeObserver()
         prefetchFrontmostBrowserContext()
         refreshCadenceLabels()
-        if !isPaused && !isScreenLocked {
+        if shouldSampleNow {
+            bindFrontmostAXObserver()
             startTimer()
             flushUploader(force: true)
         }
@@ -88,6 +102,7 @@ public final class ActivityMonitorService: TrackingControlling {
     public func stop() {
         isRunning = false
         stopTimer()
+        unbindAXObserver()
         stopWorkspaceObservers()
         stopPowerObserver()
         CallDetector.stopMonitoring()
@@ -105,8 +120,10 @@ public final class ActivityMonitorService: TrackingControlling {
     public func setPaused(_ paused: Bool) {
         isPaused = paused
         if shouldSampleNow {
+            bindFrontmostAXObserver()
             if timer == nil { startTimer() }
         } else {
+            unbindAXObserver()
             stopTimer()
         }
         refreshCadenceLabels()
@@ -118,11 +135,13 @@ public final class ActivityMonitorService: TrackingControlling {
         guard active != isLockInActive else { return }
         isLockInActive = active
         if shouldSampleNow {
+            bindFrontmostAXObserver()
             if timer == nil { startTimer() }
         } else {
             let closed = aggregator.flush(at: Date())
             queue.enqueue(closed)
             flushUploader(force: true)
+            unbindAXObserver()
             stopTimer()
         }
         refreshCadenceLabels()
@@ -136,14 +155,16 @@ public final class ActivityMonitorService: TrackingControlling {
             let closed = aggregator.flush(at: Date())
             queue.enqueue(closed)
             flushUploader(force: true)
+            unbindAXObserver()
             stopTimer()
         } else if shouldSampleNow {
+            bindFrontmostAXObserver()
             startTimer()
         }
         refreshCadenceLabels()
     }
 
-    /// Distinct from user-facing `isPaused`. Lock flushes the open bucket and stops sampling.
+    /// Distinct from user-facing `isPaused`. Lock flushes the open span cleanly and stops sampling.
     public func setScreenLocked(_ locked: Bool) {
         guard locked != isScreenLocked else { return }
         isScreenLocked = locked
@@ -151,8 +172,12 @@ public final class ActivityMonitorService: TrackingControlling {
             let closed = aggregator.flush(at: Date())
             queue.enqueue(closed)
             flushUploader(force: true)
+            unbindAXObserver()
             stopTimer()
         } else if shouldSampleNow {
+            previousHIDSnapshot = nil
+            passiveMediaStartedAt = nil
+            bindFrontmostAXObserver()
             startTimer()
         }
         refreshCadenceLabels()
@@ -233,22 +258,40 @@ public final class ActivityMonitorService: TrackingControlling {
         }
 
         isSampling = true
+        let now = Date()
         let idleThreshold = idleThresholdProvider()
         let customRules = customRulesProvider()
         let frontmost = NSWorkspace.shared.frontmostApplication
         let appName = frontmost?.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let bundleId = frontmost?.bundleIdentifier
         let pid = frontmost?.processIdentifier ?? 0
-        let idleSeconds = IdleMonitor.secondsSinceLastInput()
+        let hidSnapshot = IdleMonitor.modalitySnapshot(now: now)
+        let hidDelta = HIDModalityDelta.between(previous: previousHIDSnapshot, current: hidSnapshot)
+        previousHIDSnapshot = hidSnapshot
+
+        if hidDelta.hasDeliberateInput {
+            passiveMediaStartedAt = nil
+        }
+
+        let passiveContinuousSec: TimeInterval = passiveMediaStartedAt.map { now.timeIntervalSince($0) } ?? 0
+        let recentDeepWorkCompanion = lastDeepWorkCompanionAt.map { now.timeIntervalSince($0) <= 600 } ?? false
+        let recentYTHops = countRecentYouTubeHops(now: now)
+        let screenLocked = isScreenLocked
 
         sensorQueue.async { [weak self] in
             let collected = Self.collectSample(
+                now: now,
                 appName: appName,
                 bundleId: bundleId,
                 pid: pid,
-                idleSeconds: idleSeconds,
+                hidSnapshot: hidSnapshot,
+                hidDelta: hidDelta,
                 idleThreshold: idleThreshold,
-                customRules: customRules
+                customRules: customRules,
+                isScreenLocked: screenLocked,
+                passiveMediaContinuousSec: passiveContinuousSec,
+                recentDeepWorkCompanion: recentDeepWorkCompanion,
+                rapidVideoHops: recentYTHops
             )
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -265,15 +308,47 @@ public final class ActivityMonitorService: TrackingControlling {
         lastFrontmostBundleID = collected.frontmostBundleID
         lastSampleWasIdle = collected.isIdle
         lastSampleWasCall = collected.isCall
-        let closed = aggregator.ingest(collected.asActivitySample(isLockIn: isLockInActive))
+
+        if collected.engagementMode == .passiveMedia {
+            if passiveMediaStartedAt == nil {
+                passiveMediaStartedAt = collected.timestamp
+            }
+        } else {
+            passiveMediaStartedAt = nil
+        }
+
+        if collected.category == .deepWork && collected.domain != "youtube.com" {
+            lastDeepWorkCompanionAt = collected.timestamp
+        }
+
+        if collected.domain == "youtube.com", let ytTitle = collected.localYouTubeTitle {
+            recordYouTubeTitle(ytTitle, at: collected.timestamp)
+        }
+
+        let precisionSample = collected.asPrecisionSample(isLockIn: isLockInActive)
+        let closed = aggregator.ingest(precisionSample)
         if !closed.isEmpty {
             queue.enqueue(closed)
             flushUploader(force: false)
         }
-        let snapshot = aggregator.snapshot(from: collected.asActivitySample(isLockIn: isLockInActive))
+        let snapshot = aggregator.snapshot(from: precisionSample)
         latestSample = snapshot
         onSample(snapshot)
         refreshCadenceLabels()
+    }
+
+    private func recordYouTubeTitle(_ title: String, at now: Date) {
+        let cutoff = now.addingTimeInterval(-300)
+        recentYouTubeTitles.removeAll { $0.seenAt < cutoff }
+        if recentYouTubeTitles.last?.title != title {
+            recentYouTubeTitles.append((title: title, seenAt: now))
+        }
+    }
+
+    private func countRecentYouTubeHops(now: Date) -> Int {
+        let cutoff = now.addingTimeInterval(-300)
+        let valid = recentYouTubeTitles.filter { $0.seenAt >= cutoff }
+        return Set(valid.map(\.title)).count
     }
 
     private func maybeRetuneTimer() {
@@ -343,6 +418,8 @@ public final class ActivityMonitorService: TrackingControlling {
     }
 
     private func handleDidWake() {
+        previousHIDSnapshot = nil
+        passiveMediaStartedAt = nil
         if !isPaused || isLockInActive {
             flushUploader(force: true)
         }
@@ -355,6 +432,71 @@ public final class ActivityMonitorService: TrackingControlling {
                 await uploader.flush(force: force)
             }
         }
+    }
+
+    // MARK: - Event-Driven AXObserver (Push Window & Tab Title Changes)
+
+    private func bindFrontmostAXObserver() {
+        guard shouldSampleNow, AXIsProcessTrusted() else {
+            unbindAXObserver()
+            return
+        }
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid > 0 else {
+            unbindAXObserver()
+            return
+        }
+        if pid == axObservedPID, axObserver != nil {
+            return
+        }
+
+        unbindAXObserver()
+
+        var observer: AXObserver?
+        let callback: AXObserverCallback = { _, _, _, refcon in
+            guard let refcon else { return }
+            let service = Unmanaged<ActivityMonitorService>.fromOpaque(refcon).takeUnretainedValue()
+            Task { @MainActor in
+                service.handleAXWindowChange()
+            }
+        }
+        guard AXObserverCreate(pid, callback, &observer) == .success, let observer else {
+            return
+        }
+
+        let appElement = AXUIElementCreateApplication(pid)
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        _ = AXObserverAddNotification(observer, appElement, kAXFocusedWindowChangedNotification as CFString, refcon)
+        _ = AXObserverAddNotification(observer, appElement, kAXTitleChangedNotification as CFString, refcon)
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+
+        axObserver = observer
+        axObservedPID = pid
+        axObservedElement = appElement
+    }
+
+    private func unbindAXObserver() {
+        if let observer = axObserver {
+            if let appElement = axObservedElement {
+                _ = AXObserverRemoveNotification(observer, appElement, kAXFocusedWindowChangedNotification as CFString)
+                _ = AXObserverRemoveNotification(observer, appElement, kAXTitleChangedNotification as CFString)
+            }
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        }
+        axObserver = nil
+        axObservedPID = 0
+        axObservedElement = nil
+    }
+
+    private func handleAXWindowChange() {
+        guard shouldSampleNow else { return }
+        BrowserDomainReader.invalidateTelemetryCache()
+        TerminalProjectDetector.invalidateCache()
+        let now = Date()
+        if let last = lastAXNotificationTickAt, now.timeIntervalSince(last) < 1.2 {
+            return
+        }
+        lastAXNotificationTickAt = now
+        tick()
     }
 
     private func startWorkspaceObservers() {
@@ -381,17 +523,19 @@ public final class ActivityMonitorService: TrackingControlling {
 
     private func handleApplicationActivated() {
         BrowserDomainReader.invalidateTelemetryCache()
+        TerminalProjectDetector.invalidateCache()
         lastSampleWasIdle = false
         refreshCadenceLabels()
         guard shouldSampleNow else { return }
+        bindFrontmostAXObserver()
         let now = Date()
-        if timer == nil || currentSampleIntervalSec != 5 && !ProcessInfo.processInfo.isLowPowerModeEnabled {
+        if timer == nil || (currentSampleIntervalSec != 5 && !ProcessInfo.processInfo.isLowPowerModeEnabled) {
             lastActivationTickAt = now
             startTimer()
             return
         }
         // Coalesce rapid Cmd+Tab bursts instead of destroying/rebuilding the repeating Timer every switch.
-        if let last = lastActivationTickAt, now.timeIntervalSince(last) < 1.5 {
+        if let last = lastActivationTickAt, now.timeIntervalSince(last) < 1.0 {
             return
         }
         lastActivationTickAt = now
@@ -407,7 +551,7 @@ public final class ActivityMonitorService: TrackingControlling {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.refreshCadenceLabels()
-                if self?.isRunning == true, self?.isPaused == false, self?.isScreenLocked == false {
+                if self?.shouldSampleNow == true {
                     self?.startTimer()
                 }
             }
@@ -422,18 +566,30 @@ public final class ActivityMonitorService: TrackingControlling {
     }
 
     nonisolated private static func collectSample(
+        now: Date,
         appName: String?,
         bundleId: String?,
         pid: pid_t,
-        idleSeconds: TimeInterval,
+        hidSnapshot: HIDModalitySnapshot,
+        hidDelta: HIDModalityDelta,
         idleThreshold: Int,
-        customRules: [CustomCategoryRule]
+        customRules: [CustomCategoryRule],
+        isScreenLocked: Bool,
+        passiveMediaContinuousSec: TimeInterval,
+        recentDeepWorkCompanion: Bool,
+        rapidVideoHops: Int
     ) -> CollectedSensorSample {
+        let resolvedAppName = (appName?.isEmpty == false) ? appName! : "Unknown"
         let inspection = PresentationGuard.inspectFrontmostWindows(pid: pid)
         var windowTitle = inspection.title
+        var projectLabel: String?
 
-        let isIdle = idleSeconds >= TimeInterval(max(1, idleThreshold))
-        let isCall = CallDetector.isAnyInputDeviceActive()
+        let mediaAndCall = CallDetector.currentMediaAndCallSnapshot(
+            frontmostPID: pid,
+            frontmostBundleID: bundleId,
+            frontmostCoversScreen: inspection.coversScreen,
+            now: now
+        )
 
         var rawURL: String?
         var browserPrivate = false
@@ -453,35 +609,76 @@ public final class ActivityMonitorService: TrackingControlling {
             browserPrivate = browser.isPrivate
             storedDomain = browser.domain
             classifyDomain = browser.domain ?? PrivacyBlacklist.hostnameForClassification(browser.rawURL)
+        } else {
+            // Native document & terminal project attribution (returns ONLY sanitized basename; zero raw paths uploaded).
+            let nativeContext = NativeDocumentReader.inspectFrontmostWindow(pid: pid, appName: resolvedAppName)
+            if (windowTitle?.isEmpty ?? true), let axTitle = nativeContext.windowTitle, !axTitle.isEmpty {
+                windowTitle = axTitle
+            }
+            if TerminalProjectDetector.isTerminalApp(bundleId: bundleId, appName: resolvedAppName) {
+                projectLabel = TerminalProjectDetector.detectProject(pid: pid, windowTitle: windowTitle)
+                    ?? nativeContext.projectLabel
+            } else {
+                projectLabel = nativeContext.projectLabel
+            }
         }
 
         let redacted = browserPrivate || PrivacyBlacklist.isRedacted(
-            appName: appName,
+            appName: resolvedAppName,
             bundleId: bundleId,
             windowTitle: windowTitle,
             domain: rawURL ?? storedDomain
         )
 
-        let category = ActivityClassifier.classify(
-            appName: appName ?? "Unknown",
+        let engagement = EngagementClassifier.classify(
+            now: now,
+            snapshot: hidSnapshot,
+            delta: hidDelta,
+            appName: resolvedAppName,
+            domain: classifyDomain,
+            baseIdleThresholdSec: idleThreshold,
+            isScreenLocked: isScreenLocked,
+            isCallActive: mediaAndCall.isCallActive,
+            isPassiveMediaActive: mediaAndCall.isPassiveMediaLikely,
+            passiveMediaContinuousSec: passiveMediaContinuousSec
+        )
+
+        let category = ActivityClassifier.classifyWithContext(
+            appName: resolvedAppName,
             bundleId: bundleId,
             domain: classifyDomain,
-            isCall: isCall,
-            isIdle: isIdle,
+            windowTitle: redacted ? nil : windowTitle,
+            rawURL: redacted ? nil : rawURL,
+            isCall: mediaAndCall.isCallActive,
+            isIdle: engagement.isIdle,
             isPrivate: redacted,
-            customRules: customRules
+            customRules: customRules,
+            recentDeepWorkCompanion: recentDeepWorkCompanion,
+            rapidVideoHops: rapidVideoHops
         )
 
         let emitPrivate = redacted || category == .private
+        let isTier0 = ActivityClassifier.isTier0OSUtility(appName: resolvedAppName, bundleId: bundleId)
+        let localYTTitle = (!emitPrivate && storedDomain == "youtube.com")
+            ? ActivityClassifier.stripUnreadPrefix(windowTitle)
+            : nil
+
         return CollectedSensorSample(
-            timestamp: Date(),
+            timestamp: now,
             category: category,
-            appName: emitPrivate ? "Private" : (appName?.isEmpty == false ? appName! : "Unknown"),
+            appName: emitPrivate ? "Private" : resolvedAppName,
+            bundleId: emitPrivate ? nil : bundleId,
             domain: emitPrivate ? nil : storedDomain,
-            isCall: isCall,
-            isIdle: isIdle && !isCall,
+            projectLabel: emitPrivate ? nil : projectLabel,
+            engagementMode: engagement.mode,
+            inputCadenceScore: emitPrivate ? 0 : engagement.inputCadenceScore,
+            isCall: mediaAndCall.isCallActive,
+            isIdle: engagement.isIdle && !mediaAndCall.isCallActive,
+            isTier0Utility: isTier0,
+            lastRealActivityAt: engagement.lastRealActivityAt,
             frontmostCoversScreen: inspection.coversScreen,
-            frontmostBundleID: bundleId
+            frontmostBundleID: bundleId,
+            localYouTubeTitle: localYTTitle
         )
     }
 }
@@ -490,21 +687,34 @@ private struct CollectedSensorSample: Sendable {
     let timestamp: Date
     let category: DesktopActivityCategory
     let appName: String
+    let bundleId: String?
     let domain: String?
+    let projectLabel: String?
+    let engagementMode: EngagementMode
+    let inputCadenceScore: Int
     let isCall: Bool
     let isIdle: Bool
+    let isTier0Utility: Bool
+    let lastRealActivityAt: Date
     let frontmostCoversScreen: Bool
     let frontmostBundleID: String?
+    let localYouTubeTitle: String?
 
-    func asActivitySample(isLockIn: Bool = false) -> ActivitySample {
-        ActivitySample(
+    func asPrecisionSample(isLockIn: Bool = false) -> PrecisionActivitySample {
+        PrecisionActivitySample(
             timestamp: timestamp,
             category: category,
             appName: appName,
+            bundleId: bundleId,
             domain: domain,
+            projectLabel: projectLabel,
+            engagementMode: engagementMode,
+            inputCadenceScore: inputCadenceScore,
             isCall: isCall,
             isIdle: isIdle,
-            isLockIn: isLockIn
+            isLockIn: isLockIn,
+            isTier0Utility: isTier0Utility,
+            lastRealActivityAt: lastRealActivityAt
         )
     }
 }

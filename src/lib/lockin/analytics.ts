@@ -5,6 +5,8 @@ import type {
   DesktopActivityBlock,
   DesktopActivityCategory,
   DesktopDayRollup,
+  DesktopEngagementMode,
+  DesktopProjectShare,
   StudySession,
 } from '@/types/os';
 
@@ -26,6 +28,10 @@ export interface AttentionTimelineSegment {
   durationSec: number;
   durationMin: number;
   contextSwitches: number;
+  engagementMode: DesktopEngagementMode | null;
+  focusQuality: number | null;
+  microGlances: number;
+  projectLabel: string | null;
 }
 
 export interface AttentionTopApp {
@@ -47,6 +53,12 @@ export interface TodayAttentionSummary {
   contextSwitchesPerHour: number | null;
   longestDeepRunMin: number;
   unloggedDeepWorkMin: number;
+  avgFocusQuality: number | null;
+  microGlances: number;
+  creationMin: number;
+  readingMin: number;
+  passiveMediaMin: number;
+  topProjects: DesktopProjectShare[];
   segments: AttentionTimelineSegment[];
   topApps: AttentionTopApp[];
 }
@@ -205,26 +217,50 @@ export function buildTodayAttentionSummary(params: {
       contextSwitchesPerHour: null,
       longestDeepRunMin: 0,
       unloggedDeepWorkMin: 0,
+      avgFocusQuality: null,
+      microGlances: 0,
+      creationMin: 0,
+      readingMin: 0,
+      passiveMediaMin: 0,
+      topProjects: [],
       segments: [],
       topApps: [],
     };
   }
 
+  const VALID_ENGAGEMENT = new Set<DesktopEngagementMode>([
+    'active_creation',
+    'active_reading',
+    'passive_media',
+    'active_call',
+    'true_afk',
+    'locked',
+  ]);
   const segments: AttentionTimelineSegment[] = todayBlocks.map((b) => {
     const startLabel = formatShortClock(b.started_at, timezone);
     const endLabel = formatShortClock(b.ended_at, timezone);
     const timeRangeLabel = startLabel && endLabel ? `${startLabel}–${endLabel}` : startLabel || '';
+    const isPrivate = b.category === 'private';
+    const rawMode = typeof b.engagement_mode === 'string' ? b.engagement_mode : null;
+    const engagementMode =
+      rawMode && VALID_ENGAGEMENT.has(rawMode as DesktopEngagementMode)
+        ? (rawMode as DesktopEngagementMode)
+        : null;
     return {
       id: b.id,
       startedAt: b.started_at,
       endedAt: b.ended_at,
       timeRangeLabel,
       category: normalizeDesktopCategory(b.category),
-      appName: b.category === 'private' ? 'Private' : b.app_name,
-      domain: b.category === 'private' ? null : b.domain,
+      appName: isPrivate ? 'Private' : b.app_name,
+      domain: isPrivate ? null : b.domain,
       durationSec: b.duration_sec,
       durationMin: Math.max(1, Math.round(b.duration_sec / 60)),
       contextSwitches: b.context_switches,
+      engagementMode,
+      focusQuality: isPrivate || b.focus_quality == null ? null : b.focus_quality,
+      microGlances: Math.max(0, b.micro_glances ?? 0),
+      projectLabel: isPrivate ? null : (b.project_label ?? null),
     };
   });
 
@@ -301,6 +337,48 @@ export function buildTodayAttentionSummary(params: {
   const deepWorkPct = activeMin >= 5 ? Math.min(100, Math.round((deepWorkMin / activeMin) * 100)) : null;
   const unloggedDeepWorkMin = Math.max(0, deepWorkMin - Math.max(0, Math.round(loggedStudyMinToday)));
 
+  // Precision engagement aggregates (prefer server rollup v2, fall back to today's raw blocks).
+  let blockQualitySum = 0;
+  let blockQualitySec = 0;
+  let blockGlances = 0;
+  let blockCreationSec = 0;
+  let blockReadingSec = 0;
+  let blockPassiveSec = 0;
+  const projectSecMap = new Map<string, number>();
+
+  for (const b of todayBlocks) {
+    blockGlances += Math.max(0, b.micro_glances ?? 0);
+    if (b.focus_quality != null && Number.isFinite(b.focus_quality)) {
+      blockQualitySum += b.focus_quality * b.duration_sec;
+      blockQualitySec += b.duration_sec;
+    }
+    if (b.engagement_mode === 'active_creation') blockCreationSec += b.duration_sec;
+    else if (b.engagement_mode === 'active_reading') blockReadingSec += b.duration_sec;
+    else if (b.engagement_mode === 'passive_media') blockPassiveSec += b.duration_sec;
+    if (b.category !== 'idle' && b.category !== 'private' && b.project_label) {
+      const label = b.project_label.trim();
+      if (label) projectSecMap.set(label, (projectSecMap.get(label) ?? 0) + b.duration_sec);
+    }
+  }
+
+  const avgFocusQuality =
+    todayRollup?.avgFocusQuality != null
+      ? todayRollup.avgFocusQuality
+      : blockQualitySec > 0
+        ? Math.round(blockQualitySum / blockQualitySec)
+        : null;
+  const microGlances = Math.max(todayRollup?.microGlances ?? 0, blockGlances);
+  const creationMin = Math.round(todayRollup?.creationMin ?? blockCreationSec / 60);
+  const readingMin = Math.round(todayRollup?.readingMin ?? blockReadingSec / 60);
+  const passiveMediaMin = Math.round(todayRollup?.passiveMediaMin ?? blockPassiveSec / 60);
+  const topProjects: DesktopProjectShare[] =
+    todayRollup?.topProjects && todayRollup.topProjects.length > 0
+      ? todayRollup.topProjects
+      : Array.from(projectSecMap.entries())
+          .map(([project, sec]) => ({ project, minutes: Math.max(1, Math.round(sec / 60)) }))
+          .sort((a, b) => b.minutes - a.minutes || a.project.localeCompare(b.project))
+          .slice(0, 5);
+
   return {
     hasData: todayBlocks.length > 0 || activeMin > 0,
     deepWorkMin,
@@ -312,6 +390,12 @@ export function buildTodayAttentionSummary(params: {
     contextSwitchesPerHour: todayRollup?.contextSwitchesPerHour ?? null,
     longestDeepRunMin: Math.round(longestDeepSec / 60),
     unloggedDeepWorkMin,
+    avgFocusQuality,
+    microGlances,
+    creationMin,
+    readingMin,
+    passiveMediaMin,
+    topProjects,
     segments,
     topApps,
   };

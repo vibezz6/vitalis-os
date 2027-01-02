@@ -13,6 +13,8 @@ public final class TelemetryUploader: @unchecked Sendable {
     private var nextAttemptAt: Date = .distantPast
     private var storedLastUploadedAt: Date?
     private var storedLastUploadError: String?
+    /// Automatically enabled if the remote server still runs a strict pre-v3.1 telemetry schema.
+    private var legacyWireMode = false
     public var onUploaded: ((Int) -> Void)?
 
     public var pendingCount: Int {
@@ -68,10 +70,13 @@ public final class TelemetryUploader: @unchecked Sendable {
             guard let deviceId = sanitizedDeviceId(deviceIdProvider()) else {
                 return
             }
+
+            let useLegacy = stateQueue.sync { legacyWireMode }
+            let wireBlocks = useLegacy ? batch.map { $0.legacyCompatible() } : batch
             let request = TelemetryRequest(
                 deviceId: deviceId,
                 sentAt: ActivityBlockAggregator.isoString(Date()),
-                blocks: batch
+                blocks: wireBlocks
             )
 
             do {
@@ -85,6 +90,36 @@ public final class TelemetryUploader: @unchecked Sendable {
                 if response.upserted > 0 {
                     onUploaded?(response.upserted)
                 }
+            } catch let error as DesktopAPIError {
+                // Seamless downgrade when talking to a pre-v3.1 strict schema backend.
+                if !useLegacy,
+                   case .badRequest(let msg) = error,
+                   msg.localizedCaseInsensitiveContains("invalid telemetry payload"),
+                   batch.contains(where: \.hasPrecisionFields)
+                {
+                    let fallbackRequest = TelemetryRequest(
+                        deviceId: deviceId,
+                        sentAt: ActivityBlockAggregator.isoString(Date()),
+                        blocks: batch.map { $0.legacyCompatible() }
+                    )
+                    do {
+                        let fallbackResponse = try await api.postTelemetry(fallbackRequest)
+                        if fallbackResponse.ok {
+                            stateQueue.sync { legacyWireMode = true }
+                            queue.removeUploaded(batch)
+                            registerSuccess()
+                            if fallbackResponse.upserted > 0 {
+                                onUploaded?(fallbackResponse.upserted)
+                            }
+                            continue
+                        }
+                    } catch {
+                        registerFailure(message: error.localizedDescription)
+                        return
+                    }
+                }
+                registerFailure(message: error.localizedDescription)
+                return
             } catch {
                 registerFailure(message: error.localizedDescription)
                 return

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { formatDateInTimeZone, getHourInTimeZone } from '@/lib/format';
-import type { DesktopActivityCategory } from '@/types/os';
+import type { DesktopActivityCategory, DesktopEngagementMode } from '@/types/os';
 
 export const PRIVACY_FORBIDDEN_KEYS = [
   'screenshot',
@@ -47,6 +47,15 @@ const DESKTOP_CATEGORIES = [
   'private',
 ] as const;
 
+const DESKTOP_ENGAGEMENT_MODES = [
+  'active_creation',
+  'active_reading',
+  'passive_media',
+  'active_call',
+  'true_afk',
+  'locked',
+] as const;
+
 const HOSTNAME_RE =
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
@@ -61,6 +70,11 @@ export type NormalizedDesktopBlock = {
   context_switches: number;
   is_late_night: boolean;
   is_lock_in: boolean;
+  engagement_mode: DesktopEngagementMode | null;
+  micro_glances: number;
+  focus_quality: number | null;
+  input_cadence_score: number | null;
+  project_label: string | null;
 };
 
 export class DesktopTelemetryError extends Error {
@@ -97,6 +111,13 @@ export function hasForbiddenPrivacyKey(obj: unknown): string | null {
 export function sanitizeAppName(raw: string): string | null {
   const cleaned = raw.replace(/[/\\]/g, '').replace(/\s+/g, ' ').trim();
   if (!cleaned) return null;
+  return cleaned.slice(0, 64);
+}
+
+export function sanitizeProjectLabel(raw: string | null | undefined): string | null {
+  if (raw == null) return null;
+  const cleaned = raw.replace(/[/\\]/g, '').replace(/\s+/g, ' ').trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned.startsWith('~')) return null;
   return cleaned.slice(0, 64);
 }
 
@@ -137,6 +158,11 @@ const DesktopTelemetryBlockSchema = z
     day_date: DateString.optional(),
     is_late_night: z.boolean().optional(),
     is_lock_in: z.boolean().optional(),
+    engagement_mode: z.enum(DESKTOP_ENGAGEMENT_MODES).nullable().optional(),
+    micro_glances: z.number().int().min(0).max(500).nullable().optional(),
+    focus_quality: z.number().int().min(0).max(100).nullable().optional(),
+    input_cadence_score: z.number().int().min(0).max(100).nullable().optional(),
+    project_label: z.string().max(96).nullable().optional(),
   })
   .strict();
 
@@ -502,6 +528,14 @@ export function normalizeTelemetryBlocks(
       context_switches: block.context_switches ?? 0,
       is_late_night: localHour >= 22 || localHour < 5,
       is_lock_in: isLockIn,
+      engagement_mode: block.engagement_mode ?? null,
+      micro_glances: Math.max(0, Math.min(500, block.micro_glances ?? 0)),
+      focus_quality: isPrivate || block.focus_quality == null ? null : Math.max(0, Math.min(100, block.focus_quality)),
+      input_cadence_score:
+        isPrivate || block.input_cadence_score == null
+          ? null
+          : Math.max(0, Math.min(100, block.input_cadence_score)),
+      project_label: isPrivate ? null : sanitizeProjectLabel(block.project_label),
     };
 
     byStartedAt.set(normalized.started_at, normalized);

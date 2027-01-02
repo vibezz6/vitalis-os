@@ -321,8 +321,14 @@ export type Database = {
           domain: string | null
           duration_sec: number
           ended_at: string
+          engagement_mode?: string | null
+          focus_quality?: number | null
           id: string
+          input_cadence_score?: number | null
           is_late_night: boolean
+          is_lock_in?: boolean
+          micro_glances?: number
+          project_label?: string | null
           started_at: string
           updated_at: string
           user_id: string
@@ -338,9 +344,14 @@ export type Database = {
           domain?: string | null
           duration_sec: number
           ended_at: string
+          engagement_mode?: string | null
+          focus_quality?: number | null
           id?: string
+          input_cadence_score?: number | null
           is_late_night?: boolean
           is_lock_in?: boolean
+          micro_glances?: number
+          project_label?: string | null
           started_at: string
           updated_at?: string
           user_id: string
@@ -355,9 +366,14 @@ export type Database = {
           domain?: string | null
           duration_sec?: number
           ended_at?: string
+          engagement_mode?: string | null
+          focus_quality?: number | null
           id?: string
+          input_cadence_score?: number | null
           is_late_night?: boolean
           is_lock_in?: boolean
+          micro_glances?: number
+          project_label?: string | null
           started_at?: string
           updated_at?: string
           user_id?: string
@@ -2376,6 +2392,30 @@ export type Database = {
           private_sec: number
           shallow_sec: number
           top_apps: Json
+        }[]
+      }
+      get_desktop_activity_daily_rollups_v2: {
+        Args: { p_start_date: string; p_timezone?: string }
+        Returns: {
+          avg_focus_quality: number | null
+          block_count: number
+          call_sec: number
+          comms_sec: number
+          context_switches: number
+          creation_sec: number
+          day_date: string
+          deep_work_sec: number
+          distraction_sec: number
+          hourly_buckets: Json
+          idle_sec: number
+          late_night_sec: number
+          micro_glances: number
+          passive_media_sec: number
+          private_sec: number
+          reading_sec: number
+          shallow_sec: number
+          top_apps: Json
+          top_projects: Json
         }[]
       }
       upsert_desktop_activity_blocks: {

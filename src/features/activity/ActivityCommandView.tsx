@@ -202,6 +202,111 @@ export function ActivityCommandView({
         </div>
       </dl>
 
+      {/* Precision Sensor Intelligence (v3.1: Focus Quality, Engagement Mode & Auto-Projects) */}
+      {intel.todayFocusQuality != null ||
+      intel.todayCreationMin > 0 ||
+      intel.todayReadingMin > 0 ||
+      intel.todayPassiveMediaMin > 0 ||
+      intel.topProjects.length > 0 ? (
+        <section aria-label="Precision sensor telemetry" className={CARD_CLASS}>
+          <header className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className={TITLE_CLASS}>Precision Signal Today</h2>
+              <p className="mt-0.5 font-body text-[12px] text-on-surface-muted">
+                Event-driven spans · zero-keylog HID cadence · 3-tier glance filtering
+              </p>
+            </div>
+            {intel.todayFocusQuality != null ? (
+              <div className="flex items-center gap-2.5">
+                <span className="font-body text-[11px] text-on-surface-muted">Focus quality</span>
+                <span
+                  className={`rounded-full border px-2.5 py-0.5 font-mono text-[12px] tabular-nums ${
+                    intel.todayFocusQuality >= 75
+                      ? 'border-recovery-green/40 bg-recovery-green/10 text-recovery-green'
+                      : intel.todayFocusQuality >= 50
+                        ? 'border-outline-subtle bg-surface-container-low text-on-surface'
+                        : 'border-recovery-amber/40 bg-recovery-amber/10 text-recovery-amber'
+                  }`}
+                >
+                  {intel.todayFocusQuality}/100
+                </span>
+              </div>
+            ) : null}
+          </header>
+
+          {(() => {
+            const totalEng =
+              intel.todayCreationMin + intel.todayReadingMin + intel.todayPassiveMediaMin;
+            const createPct = totalEng > 0 ? Math.round((intel.todayCreationMin / totalEng) * 100) : 0;
+            const readPct = totalEng > 0 ? Math.round((intel.todayReadingMin / totalEng) * 100) : 0;
+            const mediaPct = totalEng > 0 ? Math.max(0, 100 - createPct - readPct) : 0;
+            return (
+              <div className="flex flex-col gap-3">
+                {totalEng > 0 ? (
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] tabular-nums text-on-surface-muted">
+                      <span className="text-recovery-green">
+                        Creating {formatMinutes(intel.todayCreationMin)} ({createPct}%)
+                      </span>
+                      <span className="text-on-surface">
+                        Reading {formatMinutes(intel.todayReadingMin)} ({readPct}%)
+                      </span>
+                      {intel.todayPassiveMediaMin > 0 ? (
+                        <span className="text-sleep-indigo">
+                          Media {formatMinutes(intel.todayPassiveMediaMin)} ({mediaPct}%)
+                        </span>
+                      ) : null}
+                    </div>
+                    <div
+                      role="img"
+                      aria-label={`Engagement split: ${createPct}% creating, ${readPct}% reading, ${mediaPct}% media`}
+                      className="flex h-2 w-full overflow-hidden rounded-full bg-surface-container-high"
+                    >
+                      {createPct > 0 ? (
+                        <div className="h-full bg-recovery-green/85" style={{ width: `${createPct}%` }} />
+                      ) : null}
+                      {readPct > 0 ? (
+                        <div className="h-full bg-on-surface/65" style={{ width: `${readPct}%` }} />
+                      ) : null}
+                      {mediaPct > 0 ? (
+                        <div className="h-full bg-sleep-indigo/80" style={{ width: `${mediaPct}%` }} />
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="flex flex-wrap items-center justify-between gap-3 font-mono text-[11px] tabular-nums text-on-surface-muted">
+                  <span>
+                    True switches:{' '}
+                    <span className="text-on-surface">
+                      {intel.todayContextSwitchesPerHr != null
+                        ? `${intel.todayContextSwitchesPerHr.toFixed(1)}/hr`
+                        : '—'}
+                    </span>
+                    {intel.todayMicroGlances > 0 ? (
+                      <span> · {intel.todayMicroGlances} brief glances absorbed</span>
+                    ) : null}
+                  </span>
+
+                  {intel.topProjects.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {intel.topProjects.map((proj) => (
+                        <span
+                          key={proj.project}
+                          className="rounded-full border border-outline-subtle bg-surface-container-low px-2.5 py-0.5 text-[11px] text-on-surface"
+                        >
+                          {proj.project} · {formatMinutes(proj.minutes)}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })()}
+        </section>
+      ) : null}
+
       {/* 14-Day 24-Hour Biological Focus Rhythm */}
       <section aria-label="Hourly focus rhythm" className={CARD_CLASS}>
         <header className="flex flex-wrap items-center justify-between gap-2">
